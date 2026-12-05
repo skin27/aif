@@ -1,0 +1,298 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/skin27/aif/internal/runtimetest"
+	"github.com/skin27/aif/internal/testutil"
+)
+
+// TestMain turns this test binary into the fake runtime when serve starts
+// it as its "dif".
+func TestMain(m *testing.M) {
+	if os.Getenv(runtimetest.Env) != "" {
+		os.Exit(runtimetest.Main(os.Args[1:], os.Stdout, os.Stderr))
+	}
+	os.Exit(m.Run())
+}
+
+func env(vars map[string]string) func(string) string {
+	return func(name string) string { return vars[name] }
+}
+
+func TestParseServe(t *testing.T) {
+	tests := []struct {
+		name    string
+		args    []string
+		env     map[string]string
+		check   func(t *testing.T, o options)
+		wantErr string
+	}{
+		{name: "defaults", check: func(t *testing.T, o options) {
+			if o.addr != "127.0.0.1:8080" || o.dataDir != "./data" || o.pollInterval != 2*time.Second || o.difBin != "" || o.webDir != "" || o.allowRemote {
+				t.Errorf("options: %+v", o)
+			}
+		}},
+		{name: "environment", env: map[string]string{
+			"AIF_ADDR": "127.0.0.1:9000", "AIF_DATA_DIR": "/d", "AIF_DIF_BIN": "/bin/dif", "AIF_WEB_DIR": "/w",
+		}, check: func(t *testing.T, o options) {
+			if o.addr != "127.0.0.1:9000" || o.dataDir != "/d" || o.difBin != "/bin/dif" || o.webDir != "/w" {
+				t.Errorf("options: %+v", o)
+			}
+		}},
+		{name: "flags win over the environment",
+			args: []string{"--addr", "localhost:1", "--data", "x", "--dif-bin", "y", "--web-dir", "z", "--poll-interval", "500ms"},
+			env:  map[string]string{"AIF_ADDR": "127.0.0.1:9000", "AIF_DATA_DIR": "/d", "AIF_DIF_BIN": "/bin/dif", "AIF_WEB_DIR": "/w"},
+			check: func(t *testing.T, o options) {
+				if o.addr != "localhost:1" || o.dataDir != "x" || o.difBin != "y" || o.webDir != "z" || o.pollInterval != 500*time.Millisecond {
+					t.Errorf("options: %+v", o)
+				}
+			}},
+		{name: "seeds", args: []string{"--seed", "orders=a.dil", "--seed", "billing=b=c.json"}, check: func(t *testing.T, o options) {
+			if len(o.seeds) != 2 || o.seeds[0] != (seed{"orders", "a.dil"}) || o.seeds[1] != (seed{"billing", "b=c.json"}) {
+				t.Errorf("seeds: %+v", o.seeds)
+			}
+		}},
+		{name: "a remote address with --allow-remote", args: []string{"--addr", "0.0.0.0:8080", "--allow-remote"}, check: func(t *testing.T, o options) {
+			if !o.allowRemote {
+				t.Error("allowRemote not set")
+			}
+		}},
+		{name: "IPv6 loopback", args: []string{"--addr", "[::1]:8080"}},
+		{name: "a remote address", args: []string{"--addr", "0.0.0.0:8080"}, wantErr: "not a loopback address"},
+		{name: "every interface", args: []string{"--addr", ":8080"}, wantErr: "not a loopback address"},
+		{name: "a remote address from the environment", env: map[string]string{"AIF_ADDR": "192.168.1.5:80"}, wantErr: "not a loopback address"},
+		{name: "an address without a port", args: []string{"--addr", "127.0.0.1"}, wantErr: "--addr"},
+		{name: "a seed without a path", args: []string{"--seed", "orders"}, wantErr: "bad arguments"},
+		{name: "a seed with a bad id", args: []string{"--seed", "Orders=x"}, wantErr: "bad arguments"},
+		{name: "a seed twice", args: []string{"--seed", "a=x", "--seed", "a=y"}, wantErr: "bad arguments"},
+		{name: "an unknown flag", args: []string{"--nope"}, wantErr: "bad arguments"},
+		{name: "an argument", args: []string{"extra"}, wantErr: "unexpected argument"},
+		{name: "a poll interval too short", args: []string{"--poll-interval", "10ms"}, wantErr: "--poll-interval"},
+		{name: "an empty data directory", args: []string{"--data", ""}, wantErr: "--data"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			o, err := parseServe(tt.args, env(tt.env), io.Discard)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want one containing %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.check != nil {
+				tt.check(t, o)
+			}
+		})
+	}
+	if _, err := parseServe([]string{"--help"}, env(nil), io.Discard); !errors.Is(err, flag.ErrHelp) {
+		t.Errorf("--help: %v", err)
+	}
+}
+
+func TestExitCodes(t *testing.T) {
+	dir := t.TempDir()
+	tests := []struct {
+		name string
+		args []string
+		env  map[string]string
+		want int
+	}{
+		{"no command", nil, nil, exitUsage},
+		{"an unknown command", []string{"frobnicate"}, nil, exitUsage},
+		{"version", []string{"version"}, nil, exitOK},
+		{"help", []string{"help"}, nil, exitOK},
+		{"serve --help", []string{"serve", "--help"}, nil, exitOK},
+		{"a bad flag", []string{"serve", "--nope"}, nil, exitUsage},
+		{"a remote address", []string{"serve", "--addr", "0.0.0.0:1"}, nil, exitUsage},
+		{"no dif binary", []string{"serve", "--data", dir}, nil, exitFailure},
+		{"a dif binary that is missing", []string{"serve", "--data", dir, "--dif-bin", filepath.Join(dir, "nope")}, nil, exitFailure},
+		{"a dif binary that is a directory", []string{"serve", "--data", dir}, map[string]string{"AIF_DIF_BIN": dir}, exitFailure},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if got := run(context.Background(), tt.args, env(tt.env), &stdout, &stderr); got != tt.want {
+				t.Errorf("exit code %d, want %d; stderr:\n%s", got, tt.want, stderr.String())
+			}
+		})
+	}
+	var stdout bytes.Buffer
+	run(context.Background(), []string{"version"}, env(nil), &stdout, io.Discard)
+	if !strings.HasPrefix(stdout.String(), "aif "+version) {
+		t.Errorf("version printed %q", stdout.String())
+	}
+	var stderr bytes.Buffer
+	run(context.Background(), []string{"serve", "--data", dir}, env(nil), io.Discard, &stderr)
+	if !strings.Contains(stderr.String(), "AIF_DIF_BIN") {
+		t.Errorf("a missing dif binary is not explained: %q", stderr.String())
+	}
+}
+
+// syncBuffer is a buffer that serve writes its log to while a test reads it.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+var listening = regexp.MustCompile(`msg="factory listening" addr=(\S+)`)
+
+// TestServeStopsInOrder runs serve with a seeded integration on the fake
+// runtime, holds an event stream open, and stops it: serve returns nil, the
+// stream ends, the runtime process is gone, no goroutine is left and the
+// counts are kept for the next start.
+func TestServeStopsInOrder(t *testing.T) {
+	testutil.CheckGoroutines(t)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(runtimetest.Env, "1")
+	data := t.TempDir()
+	seedFile := filepath.Join(t.TempDir(), "ticker.json")
+	if err := os.WriteFile(seedFile, []byte(runtimetest.Script{}.Source()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opts := options{
+		addr:         "127.0.0.1:0",
+		dataDir:      data,
+		difBin:       self,
+		pollInterval: 100 * time.Millisecond,
+		seeds:        []seed{{id: "ticker", path: seedFile}},
+	}
+	client := &http.Client{Timeout: 10 * time.Second}
+	defer client.CloseIdleConnections()
+
+	start := func() (base string, stop func() error) {
+		t.Helper()
+		var log syncBuffer
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- serve(ctx, opts, &log) }()
+		deadline := time.Now().Add(15 * time.Second)
+		for {
+			if m := listening.FindStringSubmatch(log.String()); m != nil {
+				base = "http://" + m[1]
+				break
+			}
+			select {
+			case err := <-done:
+				cancel()
+				t.Fatalf("serve returned at once: %v\n%s", err, log.String())
+			default:
+			}
+			if time.Now().After(deadline) {
+				cancel()
+				t.Fatalf("serve did not listen:\n%s", log.String())
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		return base, func() error {
+			cancel()
+			select {
+			case err := <-done:
+				return err
+			case <-time.After(30 * time.Second):
+				t.Fatalf("serve did not return:\n%s", log.String())
+				return nil
+			}
+		}
+	}
+
+	summary := func(base string) map[string]any {
+		t.Helper()
+		resp, err := client.Get(base + "/api/integrations/ticker")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var s map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	processed := func(s map[string]any) int64 {
+		return int64(s["counters"].(map[string]any)["processed"].(float64))
+	}
+
+	base, stop := start()
+	deadline := time.Now().Add(15 * time.Second)
+	var seen int64
+	for s := summary(base); s["state"] != "running" || processed(s) < 3; s = summary(base) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the seeded integration did not run: %v", s)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	seen = processed(summary(base))
+	raw, err := os.ReadFile(filepath.Join(data, "runtimes", "ticker", "work", runtimetest.PIDFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(string(raw))
+	if err != nil || !testutil.Alive(pid) {
+		t.Fatalf("runtime pid %q: %v", raw, err)
+	}
+
+	resp, err := client.Get(base + "/api/events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	stream := bufio.NewReader(resp.Body)
+	if line, err := stream.ReadString('\n'); err != nil || line != "event: fleet.snapshot\n" {
+		t.Fatalf("first line of the stream: %q, %v", line, err)
+	}
+
+	if err := stop(); err != nil {
+		t.Fatalf("serve: %v", err)
+	}
+	if _, err := io.Copy(io.Discard, stream); err != nil {
+		t.Errorf("the stream did not end cleanly: %v", err)
+	}
+	if testutil.Alive(pid) {
+		t.Errorf("runtime process %d outlived serve", pid)
+	}
+
+	// Started again on the same data, the integration is not seeded twice and
+	// its counts go on.
+	base, stop = start()
+	s := summary(base)
+	if got := processed(s); got < seen {
+		t.Errorf("processed after a restart = %d, below the %d seen before", got, seen)
+	}
+	if err := stop(); err != nil {
+		t.Fatalf("serve: %v", err)
+	}
+}

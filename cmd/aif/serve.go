@@ -1,0 +1,218 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/skin27/aif/internal/api"
+	"github.com/skin27/aif/internal/fleet"
+	"github.com/skin27/aif/internal/orchestrator/process"
+	"github.com/skin27/aif/internal/runtime"
+	"github.com/skin27/aif/internal/store"
+	"github.com/skin27/aif/internal/webui"
+)
+
+// Budgets of an orderly stop. A runtime gets 10s to drain and 2s more to
+// exit before it is killed, so the runtimes are given a little over that.
+const (
+	httpShutdownTimeout    = 5 * time.Second
+	runtimeShutdownTimeout = 15 * time.Second
+	maxSeedBytes           = 4 << 20
+)
+
+// serve runs the Factory until ctx is done or something it cannot do
+// without fails. It returns nil after an orderly stop. Whatever it started
+// is stopped when it returns: the listener, every goroutine and every
+// runtime process.
+func serve(ctx context.Context, opts options, stderr io.Writer) (err error) {
+	log := slog.New(slog.NewTextHandler(stderr, nil))
+
+	if opts.difBin == "" {
+		return errors.New("no dif binary: give --dif-bin or set AIF_DIF_BIN")
+	}
+	if err := process.CheckBinary(opts.difBin); err != nil {
+		return err
+	}
+	ui, closeUI, err := webui.Handler(opts.webDir)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, closeUI()) }()
+
+	db, err := store.OpenSQLite(ctx, filepath.Join(opts.dataDir, "aif.db"))
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+
+	pollTimeout := opts.pollInterval * 3 / 4
+	client := runtime.NewClient(pollTimeout)
+	defer client.Close()
+
+	orch, err := process.New(process.Config{
+		DifBin: opts.difBin,
+		Dir:    filepath.Join(opts.dataDir, "runtimes"),
+		Ready:  client.Ready,
+		Logger: log,
+	})
+	if err != nil {
+		return err
+	}
+	// Last of all that runs, whatever happens above it: no runtime outlives
+	// the Factory.
+	defer func() {
+		stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), runtimeShutdownTimeout)
+		defer cancel()
+		err = errors.Join(err, orch.Close(stopCtx))
+	}()
+
+	hub := api.NewHub(api.HubConfig{Logger: log})
+	fl, err := fleet.New(fleet.Config{
+		Store:        db,
+		Orchestrator: orch,
+		Client:       client,
+		Sink:         hub,
+		Logger:       log,
+		PollInterval: opts.pollInterval,
+		PollTimeout:  pollTimeout,
+	})
+	if err != nil {
+		return err
+	}
+	if err := fl.Load(ctx); err != nil {
+		return err
+	}
+	if err := seedFleet(ctx, fl, opts.seeds, log); err != nil {
+		return err
+	}
+	handler, err := api.NewHandler(api.Config{
+		Fleet:       fl,
+		Hub:         hub,
+		UI:          ui,
+		Version:     version,
+		AllowRemote: opts.allowRemote,
+		Logger:      log,
+	})
+	if err != nil {
+		return err
+	}
+	listener, err := net.Listen("tcp", opts.addr)
+	if err != nil {
+		return fmt.Errorf("listen on %s: %w", opts.addr, err)
+	}
+	server := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    64 << 10,
+		ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+		// No WriteTimeout: an event stream is one long answer. The handler
+		// sets a deadline for every write instead.
+	}
+
+	// Three goroutines do the work; each is stopped by its own cancel and
+	// joined below, in the order an orderly stop needs.
+	hubCtx, stopHub := context.WithCancel(context.WithoutCancel(ctx))
+	fleetCtx, stopFleet := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopHub()
+	defer stopFleet()
+	var hubDone, fleetDone, serverDone sync.WaitGroup
+	failed := make(chan error, 2)
+
+	hubDone.Go(func() { hub.Run(hubCtx) })
+	fleetDone.Go(func() {
+		if err := fl.Run(fleetCtx); err != nil {
+			failed <- err
+		}
+	})
+	serverDone.Go(func() {
+		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			failed <- fmt.Errorf("serve: %w", err)
+		}
+	})
+	log.Info("factory listening", "addr", listener.Addr().String(), "version", version, "data", opts.dataDir)
+
+	select {
+	case <-ctx.Done():
+		log.Info("factory stopping")
+	case err = <-failed:
+		log.Error("factory stopping after a failure", "error", err)
+	}
+
+	// 1. End the event streams, or the server would wait for them.
+	stopHub()
+	hubDone.Wait()
+	// 2. Stop accepting, and let the requests that are being served finish.
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), httpShutdownTimeout)
+	if shutdownErr := server.Shutdown(shutdownCtx); shutdownErr != nil {
+		err = errors.Join(err, fmt.Errorf("stop serving: %w", shutdownErr), server.Close())
+	}
+	cancel()
+	serverDone.Wait()
+	// 3. Stop observing: one last look at the runtimes, one last write.
+	stopFleet()
+	fleetDone.Wait()
+	select {
+	case runErr := <-failed:
+		err = errors.Join(err, runErr)
+	default:
+	}
+	// 4. The deferred calls stop the runtimes and close the store.
+	if err == nil {
+		log.Info("factory stopped")
+	}
+	return err
+}
+
+// seedFleet creates the integrations of --seed that do not exist, running.
+func seedFleet(ctx context.Context, fl *fleet.Fleet, seeds []seed, log *slog.Logger) error {
+	for _, s := range seeds {
+		if _, err := fl.Get(s.id); err == nil {
+			log.Info("seed skipped, the integration exists", "integration", s.id)
+			continue
+		} else if !errors.Is(err, fleet.ErrNotFound) {
+			return fmt.Errorf("seed %s: %w", s.id, err)
+		}
+		source, err := readSeed(s.path)
+		if err != nil {
+			return fmt.Errorf("seed %s: %w", s.id, err)
+		}
+		if _, err := fl.Create(ctx, fleet.NewIntegration{
+			ID: s.id, Name: s.id, Source: source, Desired: store.DesiredRunning,
+		}); err != nil {
+			return fmt.Errorf("seed %s: %w", s.id, err)
+		}
+	}
+	return nil
+}
+
+// readSeed reads a DIL file, which may be as large as a document sent to the
+// API and no larger.
+func readSeed(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxSeedBytes+1))
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", path, err)
+	}
+	if len(data) > maxSeedBytes {
+		return "", fmt.Errorf("%s is larger than 4 MiB", path)
+	}
+	if len(data) == 0 {
+		return "", fmt.Errorf("%s is empty", path)
+	}
+	return string(data), nil
+}
