@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -85,6 +86,10 @@ func (b *logBuffer) String() string {
 
 var listening = regexp.MustCompile(`msg="factory listening" addr=(\S+)`)
 
+// workbenchStarted is the log line of every start of the workbench, which is
+// a dif process of the Factory too, and not a runtime.
+var workbenchStarted = regexp.MustCompile(`msg="daemon started" daemon=workbench pid=(\d+)`)
+
 // factory is one run of `aif serve`.
 type factory struct {
 	t      *testing.T
@@ -143,10 +148,10 @@ func startFactory(t *testing.T, data string, args ...string) *factory {
 }
 
 // stop stops the Factory as Ctrl+C does and checks that it exits 0 and
-// leaves no runtime process.
+// leaves no runtime and no workbench process.
 func (f *factory) stop() {
 	f.t.Helper()
-	runtimes := f.runtimes()
+	runtimes := append(f.runtimes(), f.workbenches()...)
 	if err := interrupt(f.cmd.Process); err != nil {
 		f.t.Fatalf("interrupt aif: %v", err)
 	}
@@ -174,14 +179,47 @@ func (f *factory) stop() {
 	}
 }
 
-// runtimes returns the dif processes the Factory runs now.
+// runtimes returns the dif processes the Factory runs now for its
+// integrations: every dif child but the workbench.
 func (f *factory) runtimes() []int {
 	f.t.Helper()
 	pids, err := children(f.cmd.Process.Pid, filepath.Base(difBin(f.t)))
 	if err != nil {
 		f.t.Fatalf("list the runtimes: %v", err)
 	}
-	return pids
+	workbenches := map[int]bool{}
+	for _, pid := range f.workbenchPIDs() {
+		workbenches[pid] = true
+	}
+	out := pids[:0]
+	for _, pid := range pids {
+		if !workbenches[pid] {
+			out = append(out, pid)
+		}
+	}
+	return out
+}
+
+// workbenchPIDs returns the process ids of every start of the workbench.
+func (f *factory) workbenchPIDs() []int {
+	var out []int
+	for _, m := range workbenchStarted.FindAllStringSubmatch(f.log.String(), -1) {
+		if pid, err := strconv.Atoi(m[1]); err == nil {
+			out = append(out, pid)
+		}
+	}
+	return out
+}
+
+// workbenches returns the workbench processes that run now.
+func (f *factory) workbenches() []int {
+	var out []int
+	for _, pid := range f.workbenchPIDs() {
+		if alive(pid) {
+			out = append(out, pid)
+		}
+	}
+	return out
 }
 
 type counters struct {
@@ -191,15 +229,17 @@ type counters struct {
 }
 
 type summary struct {
-	ID           string   `json:"id"`
-	Name         string   `json:"name"`
-	DesiredState string   `json:"desiredState"`
-	State        string   `json:"state"`
-	Reason       string   `json:"reason"`
-	Version      int      `json:"version"`
-	Counters     counters `json:"counters"`
-	UpdatedAt    string   `json:"updatedAt"`
-	Replicas     struct {
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	DesiredState  string   `json:"desiredState"`
+	State         string   `json:"state"`
+	Reason        string   `json:"reason"`
+	Version       int      `json:"version"`
+	LatestVersion int      `json:"latestVersion"`
+	HasDraft      bool     `json:"hasDraft"`
+	Counters      counters `json:"counters"`
+	UpdatedAt     string   `json:"updatedAt"`
+	Replicas      struct {
 		Desired int `json:"desired"`
 		Ready   int `json:"ready"`
 	} `json:"replicas"`
