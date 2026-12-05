@@ -67,7 +67,8 @@ func (s Script) Source() string {
 
 // Main is the fake `dif`. It understands `run --file F --monitor-address A
 // --log-format json --shutdown-timeout D`, serves /status and /readyz on A,
-// and returns the exit code.
+// and returns the exit code. With --mcp-address it is a fake workbench
+// instead (see WorkbenchScript).
 func Main(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] != "run" {
 		fmt.Fprintln(stderr, "Error: the fake runtime only knows run")
@@ -77,10 +78,17 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(stderr)
 	file := flags.String("file", "", "")
 	addr := flags.String("monitor-address", "", "")
+	dir := flags.String("dir", "", "")
+	watch := flags.Bool("watch", false, "")
+	sandbox := flags.Bool("sandbox", false, "")
+	mcpAddr := flags.String("mcp-address", "", "")
 	flags.String("log-format", "json", "")
 	flags.Duration("shutdown-timeout", 0, "")
 	if err := flags.Parse(args[1:]); err != nil {
 		return 2
+	}
+	if *mcpAddr != "" {
+		return mainWorkbench(*dir, *mcpAddr, *watch, *sandbox, args, stdout, stderr)
 	}
 	raw, err := os.ReadFile(*file)
 	if err != nil {
