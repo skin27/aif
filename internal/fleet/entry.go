@@ -1,6 +1,8 @@
 package fleet
 
 import (
+	"fmt"
+	"slices"
 	"sort"
 	"time"
 
@@ -19,6 +21,7 @@ type flowKey struct {
 type entry struct {
 	in         store.Integration
 	totals     map[flowKey]*store.FlowTotal // every flow ever reported, of every version
+	entries    map[int][]string             // the entry flows of a version, when known
 	instances  map[string]*instance         // by instance id
 	ran        bool                         // see observation.Ran
 	failure    string                       // see observation.Failure
@@ -42,6 +45,7 @@ func newEntry(in store.Integration) *entry {
 	return &entry{
 		in:        in,
 		totals:    make(map[flowKey]*store.FlowTotal),
+		entries:   make(map[int][]string),
 		instances: make(map[string]*instance),
 	}
 }
@@ -70,6 +74,21 @@ func (e *entry) inFlight() int64 {
 	return sum
 }
 
+// inFlightByFlow is, per flow, the sum of what the ready instances report
+// now.
+func (e *entry) inFlightByFlow() map[string]int64 {
+	out := make(map[string]int64)
+	for _, in := range e.instances {
+		if !in.probe.ready {
+			continue
+		}
+		for id, fl := range in.flows {
+			out[id] += max(fl.InFlight, 0)
+		}
+	}
+	return out
+}
+
 // failedSource names a flow whose source failed on a ready instance.
 func (e *entry) failedSource() string {
 	failed := ""
@@ -90,6 +109,10 @@ func (f *Fleet) instanceViews(e *entry, now time.Time) []Instance {
 	out := make([]Instance, 0, len(e.instances))
 	for _, in := range e.sortedInstances() {
 		state, reason := instanceState(in.orch, in.probe, now, f.cfg.UnreachableAfter, f.cfg.StartupGrace)
+		if state == InstanceReady && in.orch.Version != e.in.Version {
+			// Another version was deployed: this one is about to be replaced.
+			state, reason = InstanceUnready, fmt.Sprintf("the runtime runs version %d, not the deployed version", in.orch.Version)
+		}
 		out = append(out, Instance{
 			ID:        in.orch.ID,
 			State:     state,
@@ -113,12 +136,14 @@ func (f *Fleet) summarize(e *entry, now time.Time) Summary {
 		FailedSource: e.failedSource(),
 	})
 	s := Summary{
-		ID:      e.in.ID,
-		Name:    e.in.Name,
-		Desired: e.in.Desired,
-		State:   state,
-		Reason:  reason,
-		Version: e.in.Version,
+		ID:            e.in.ID,
+		Name:          e.in.Name,
+		Desired:       e.in.Desired,
+		State:         state,
+		Reason:        reason,
+		Version:       e.in.Version,
+		LatestVersion: e.in.Latest,
+		HasDraft:      e.in.HasDraft,
 	}
 	if e.in.Desired == store.DesiredRunning {
 		s.ReplicasDesired = e.in.Replicas
@@ -128,11 +153,16 @@ func (f *Fleet) summarize(e *entry, now time.Time) Summary {
 			s.ReplicasReady++
 		}
 	}
-	// The counts of an integration are the sums over all its flows. Slice 2
-	// narrows this to its entry flows, when the Factory can read the
-	// structure of a program: a message that crosses three flows is counted
-	// three times here.
-	for _, t := range e.totals {
+	// The counts of an integration are the sums over its entry flows, so
+	// that a message that crosses three flows counts once: per version, the
+	// flows that are entry flows of that version, or all its flows when it
+	// has none or its structure is not known. A version's totals only grow,
+	// so the sum never goes down, also when a later version has other entry
+	// flows.
+	for k, t := range e.totals {
+		if !e.counts(k) {
+			continue
+		}
 		s.Counters.Processed += t.Processed
 		s.Counters.Failed += t.Failed
 		s.LastProcessedAt = later(s.LastProcessedAt, t.LastProcessedAt)
@@ -156,17 +186,40 @@ func (f *Fleet) refresh(e *entry, now time.Time) {
 	f.cfg.Sink.Publish(s)
 }
 
+// counts reports whether the totals of a flow of a version count for the
+// integration.
+func (e *entry) counts(k flowKey) bool {
+	entry := e.entries[k.version]
+	return len(entry) == 0 || slices.Contains(entry, k.flow)
+}
+
+// isEntry reports whether a flow is an entry flow of the deployed version.
+func (e *entry) isEntry(flow string) bool {
+	return slices.Contains(e.entries[e.in.Version], flow)
+}
+
+// statsFlows are the flows whose rollups make the buckets of the
+// integration: the entry flows of the deployed version, or nil for all.
+func (e *entry) statsFlows() []string {
+	if entry := e.entries[e.in.Version]; len(entry) > 0 {
+		return slices.Clone(entry)
+	}
+	return nil
+}
+
 func sameSummary(a, b Summary) bool {
 	return a.ID == b.ID && a.Name == b.Name && a.Desired == b.Desired && a.State == b.State &&
 		a.Reason == b.Reason && a.Version == b.Version &&
+		a.LatestVersion == b.LatestVersion && a.HasDraft == b.HasDraft &&
 		a.ReplicasDesired == b.ReplicasDesired && a.ReplicasReady == b.ReplicasReady &&
 		a.Counters == b.Counters &&
 		a.LastProcessedAt.Equal(b.LastProcessedAt) && a.LastFailedAt.Equal(b.LastFailedAt) &&
 		a.UpdatedAt.Equal(b.UpdatedAt)
 }
 
-// detail renders an integration with the flows of its deployed version and
-// its instances.
+// detail renders an integration with the flows its deployed version
+// reported and its instances. The counts of a flow are summed over every
+// version that had it.
 func (f *Fleet) detail(e *entry, now time.Time) Detail {
 	d := Detail{
 		Summary:   e.summary,
@@ -175,18 +228,31 @@ func (f *Fleet) detail(e *entry, now time.Time) Detail {
 		CreatedAt: e.in.CreatedAt,
 	}
 	instances := e.sortedInstances()
-	for k, t := range e.totals {
+	for k := range e.totals {
 		if k.version != e.in.Version {
 			continue
 		}
-		d.Flows = append(d.Flows, flowView(t, instances))
+		var total store.FlowTotal
+		for k2, t := range e.totals {
+			if k2.flow != k.flow {
+				continue
+			}
+			total.Processed += t.Processed
+			total.Failed += t.Failed
+			total.LastProcessedAt = later(total.LastProcessedAt, t.LastProcessedAt)
+			total.LastFailedAt = later(total.LastFailedAt, t.LastFailedAt)
+		}
+		total.FlowID, total.Version = k.flow, k.version
+		fl := flowView(&total, instances)
+		fl.Entry = e.isEntry(k.flow)
+		d.Flows = append(d.Flows, fl)
 	}
 	sort.Slice(d.Flows, func(i, j int) bool { return d.Flows[i].ID < d.Flows[j].ID })
 	return d
 }
 
-// flowView joins the cumulative counts of a flow with what the instances
-// that answer say of it now.
+// flowView joins the counts of a flow with what the instances of its
+// version that answer say of it now.
 func flowView(t *store.FlowTotal, instances []*instance) Flow {
 	fl := Flow{
 		ID:              t.FlowID,

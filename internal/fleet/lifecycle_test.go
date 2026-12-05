@@ -151,7 +151,7 @@ func TestAFailedWriteLosesNothing(t *testing.T) {
 	if got := r.summary("ticker").Counters.Processed; got != 9 {
 		t.Errorf("processed = %d after reopening, want 9", got)
 	}
-	buckets, err := r.f.Stats(context.Background(), "ticker", 5)
+	buckets, err := r.f.Stats(context.Background(), "ticker", "", 5)
 	if err != nil {
 		t.Fatal(err)
 	}

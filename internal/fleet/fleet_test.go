@@ -273,7 +273,7 @@ func TestApplyFailureIsAFailedState(t *testing.T) {
 func TestCreateRefusesAnExistingID(t *testing.T) {
 	r := newRig(t)
 	r.create("ticker", store.DesiredStopped)
-	_, err := r.f.Create(context.Background(), NewIntegration{ID: "ticker", Name: "again", Source: "x", Desired: store.DesiredStopped})
+	_, err := r.f.Create(context.Background(), NewIntegration{ID: "ticker", Name: "again", Version: store.NewVersion{Source: "x"}, Desired: store.DesiredStopped})
 	if !errors.Is(err, ErrExists) {
 		t.Errorf("err = %v, want ErrExists", err)
 	}
@@ -284,7 +284,7 @@ func TestListIsSortedByName(t *testing.T) {
 	for _, n := range []NewIntegration{
 		{ID: "c", Name: "beta"}, {ID: "a", Name: "gamma"}, {ID: "b", Name: "alpha"}, {ID: "d", Name: "beta"},
 	} {
-		n.Source, n.Desired = "x", store.DesiredStopped
+		n.Version, n.Desired = store.NewVersion{Source: "x"}, store.DesiredStopped
 		if _, err := r.f.Create(context.Background(), n); err != nil {
 			t.Fatal(err)
 		}
@@ -391,7 +391,7 @@ func TestStats(t *testing.T) {
 	rt.set(func(rt *fakeRuntime) { rt.completed, rt.failed, rt.inFlight = 10, 1, 0 })
 	r.poll()
 
-	buckets, err := r.f.Stats(context.Background(), "ticker", 5)
+	buckets, err := r.f.Stats(context.Background(), "ticker", "", 5)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -405,7 +405,7 @@ func TestStats(t *testing.T) {
 			t.Errorf("bucket %d = %+v, want start %v and %+v", i, b, first.Add(time.Duration(i)*time.Minute), want[i])
 		}
 	}
-	if _, err := r.f.Stats(context.Background(), "nope", 5); !errors.Is(err, ErrNotFound) {
+	if _, err := r.f.Stats(context.Background(), "nope", "", 5); !errors.Is(err, ErrNotFound) {
 		t.Errorf("unknown id: %v", err)
 	}
 }

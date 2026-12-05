@@ -26,9 +26,10 @@ type health struct {
 }
 
 type problem struct {
-	Title  string `json:"title"`
-	Status int    `json:"status"`
-	Detail string `json:"detail,omitempty"`
+	Title       string       `json:"title"`
+	Status      int          `json:"status"`
+	Detail      string       `json:"detail,omitempty"`
+	Diagnostics []diagnostic `json:"diagnostics,omitempty"`
 }
 
 type counters struct {
@@ -49,6 +50,8 @@ type integrationSummary struct {
 	State           string   `json:"state"`
 	Reason          string   `json:"reason,omitempty"`
 	Version         int      `json:"version"`
+	LatestVersion   int      `json:"latestVersion"`
+	HasDraft        bool     `json:"hasDraft"`
 	Replicas        replicas `json:"replicas"`
 	Counters        counters `json:"counters"`
 	LastProcessedAt utc      `json:"lastProcessedAt,omitzero"`
@@ -58,6 +61,7 @@ type integrationSummary struct {
 
 type flowSummary struct {
 	ID              string   `json:"id"`
+	Entry           bool     `json:"entry"`
 	State           string   `json:"state"`
 	Source          string   `json:"source,omitempty"`
 	Counters        counters `json:"counters"`
@@ -116,6 +120,10 @@ type fleetDelta struct {
 	Removed []string             `json:"removed"`
 }
 
+type ping struct {
+	At utc `json:"at"`
+}
+
 func counterView(c fleet.Counters) counters {
 	return counters{Processed: c.Processed, Failed: c.Failed, InFlight: c.InFlight}
 }
@@ -128,6 +136,8 @@ func summaryView(s fleet.Summary) integrationSummary {
 		State:           string(s.State),
 		Reason:          s.Reason,
 		Version:         s.Version,
+		LatestVersion:   s.LatestVersion,
+		HasDraft:        s.HasDraft,
 		Replicas:        replicas{Desired: s.ReplicasDesired, Ready: s.ReplicasReady},
 		Counters:        counterView(s.Counters),
 		LastProcessedAt: utc(s.LastProcessedAt),
@@ -154,6 +164,7 @@ func detailView(d fleet.Detail) integrationDetail {
 	for _, f := range d.Flows {
 		fl := flowSummary{
 			ID:              f.ID,
+			Entry:           f.Entry,
 			State:           f.State,
 			Source:          f.Source,
 			Counters:        counterView(f.Counters),

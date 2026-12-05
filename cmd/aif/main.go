@@ -17,7 +17,7 @@ import (
 )
 
 // version is the version of the Factory. /api/health reports it.
-const version = "0.1.0"
+const version = "0.2.0"
 
 // Exit codes.
 const (

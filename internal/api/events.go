@@ -6,9 +6,10 @@ import (
 )
 
 // streamEvents serves /api/events: the snapshot, then deltas as the hub
-// sends them, and a comment line whenever the stream was silent for the
-// ping interval. It ends when the client goes, when the client is too slow
-// for the hub, and when the hub shuts down.
+// sends them, and a ping event every ping interval, whatever else was sent,
+// so that a client can tell a dead stream from a quiet fleet. It ends when
+// the client goes, when the client is too slow for the hub, and when the
+// hub shuts down.
 func (s *server) streamEvents(w http.ResponseWriter, r *http.Request) {
 	c, ok := s.cfg.Hub.subscribe()
 	if !ok {
@@ -33,8 +34,8 @@ func (s *server) streamEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no") // tells a proxy in front not to hold events back
 	w.WriteHeader(http.StatusOK)
 
-	ping := time.NewTimer(s.cfg.PingInterval)
-	defer ping.Stop()
+	ticker := time.NewTicker(s.cfg.PingInterval)
+	defer ticker.Stop()
 	for {
 		select {
 		case <-r.Context().Done():
@@ -43,11 +44,15 @@ func (s *server) streamEvents(w http.ResponseWriter, r *http.Request) {
 			if !open || !send(frame) {
 				return
 			}
-		case <-ping.C:
-			if !send([]byte(": ping\n\n")) {
+		case <-ticker.C:
+			frame, err := eventFrame("ping", ping{At: utc(s.cfg.Hub.cfg.Now())})
+			if err != nil {
+				s.log.Error("ping not encoded", "error", err)
+				return
+			}
+			if !send(frame) {
 				return
 			}
 		}
-		ping.Reset(s.cfg.PingInterval)
 	}
 }

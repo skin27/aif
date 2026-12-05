@@ -1,6 +1,6 @@
 // Package store keeps what the Factory must remember across restarts:
-// integrations with their versions, cumulative counts, per-minute rollups and
-// the last counts seen per runtime instance.
+// integrations with their versions, drafts and notes, cumulative counts,
+// per-minute rollups and the last counts seen per runtime instance.
 //
 // Store is the seam. The SQLite implementation is in this package; a Postgres
 // implementation has to satisfy the same interface and the same tests.
@@ -37,6 +37,10 @@ type Integration struct {
 	Version   int // the number of the deployed version
 	CreatedAt time.Time
 	UpdatedAt time.Time // when its summary last changed
+	// Latest is the number of the newest version and HasDraft whether it
+	// has a draft. Integrations reads them; CreateIntegration ignores them.
+	Latest   int
+	HasDraft bool
 }
 
 // FlowTotal holds the cumulative counts of one flow of one version of an
@@ -99,8 +103,9 @@ type Batch struct {
 	// Totals are absolute values. A total in the store never goes down.
 	Totals []FlowTotal
 	// Counts are deltas per minute.
-	Counts []MinuteCount
-	Gauges []MinuteGauge
+	Counts     []MinuteCount
+	Gauges     []MinuteGauge
+	FlowGauges []FlowGauge
 	// DropInstances removes the checkpoints of instances that are gone. It is
 	// applied before Checkpoints.
 	DropInstances []InstanceKey
@@ -111,11 +116,12 @@ type Batch struct {
 
 // Empty reports whether the batch holds nothing to write.
 func (b *Batch) Empty() bool {
-	return len(b.Totals) == 0 && len(b.Counts) == 0 && len(b.Gauges) == 0 &&
+	return len(b.Totals) == 0 && len(b.Counts) == 0 && len(b.Gauges) == 0 && len(b.FlowGauges) == 0 &&
 		len(b.DropInstances) == 0 && len(b.Checkpoints) == 0 && len(b.Touches) == 0
 }
 
-// Bucket is one minute of an integration, summed over its flows.
+// Bucket is one minute of an integration, summed over its flows, or of one
+// flow.
 type Bucket struct {
 	Start       time.Time
 	Processed   int64
@@ -126,9 +132,9 @@ type Bucket struct {
 // Store is the persistence of the Factory. Every method is safe for
 // concurrent use.
 type Store interface {
-	// CreateIntegration stores the integration and source as its version
+	// CreateIntegration stores the integration and v as its version
 	// in.Version. It returns ErrExists when the id is taken.
-	CreateIntegration(ctx context.Context, in Integration, source string) error
+	CreateIntegration(ctx context.Context, in Integration, v NewVersion) error
 	// Integrations returns every integration, sorted by id.
 	Integrations(ctx context.Context) ([]Integration, error)
 	// SetDesired changes the desired state. It returns ErrNotFound for an
@@ -136,6 +142,41 @@ type Store interface {
 	SetDesired(ctx context.Context, id string, desired DesiredState, at time.Time) error
 	// Source returns the DIL document of a version, or ErrNotFound.
 	Source(ctx context.Context, id string, version int) (string, error)
+
+	// Versions returns the versions of an integration, newest first, or
+	// ErrNotFound for an unknown integration.
+	Versions(ctx context.Context, id string) ([]VersionHead, error)
+	// Version returns one version, or ErrNotFound.
+	Version(ctx context.Context, id string, number int) (Version, error)
+	// SetDerived records what the workbench made of a version. A version
+	// is immutable: it is filled in once and later calls change nothing.
+	SetDerived(ctx context.Context, id string, number int, d Derived) error
+	// AddVersion stores v as the version after base and discards the draft,
+	// in one transaction, and returns its number. It returns ErrStale when
+	// base is not the latest version, ErrNotFound for an unknown id.
+	AddVersion(ctx context.Context, id string, base int, v NewVersion) (int, error)
+	// Deploy makes a version the deployed one. It returns ErrNotFound for
+	// an unknown integration or version.
+	Deploy(ctx context.Context, id string, number int, at time.Time) error
+	// VersionEntries returns the entry flows of every version that was
+	// derived and parses.
+	VersionEntries(ctx context.Context) ([]VersionEntries, error)
+
+	// Draft returns the draft of an integration, or ErrNotFound.
+	Draft(ctx context.Context, id string) (Draft, error)
+	// PutDraft stores the draft of its integration, replacing any.
+	PutDraft(ctx context.Context, d Draft) error
+	// DeleteDraft discards the draft of an integration and reports whether
+	// there was one.
+	DeleteDraft(ctx context.Context, id string) (bool, error)
+
+	// Notes returns the notes of an integration, sorted by flow and step.
+	Notes(ctx context.Context, id string) ([]Note, error)
+	// PutNote stores the note of its target, replacing any.
+	PutNote(ctx context.Context, n Note) error
+	// DeleteNote deletes the note of a target, if there is one.
+	DeleteNote(ctx context.Context, id, flow, step string) error
+
 	// FlowTotals returns the cumulative counts of every flow.
 	FlowTotals(ctx context.Context) ([]FlowTotal, error)
 	// Checkpoints returns the last counts seen per instance and flow.
@@ -143,8 +184,13 @@ type Store interface {
 	// Apply stores a batch in one transaction.
 	Apply(ctx context.Context, b Batch) error
 	// Stats returns the minutes of [from, to) in which something was
-	// recorded, oldest first.
-	Stats(ctx context.Context, id string, from, to time.Time) ([]Bucket, error)
+	// recorded, oldest first, summed over the given flows of the
+	// integration, or over all of them when flows is nil. The in-flight
+	// gauge is the integration's.
+	Stats(ctx context.Context, id string, flows []string, from, to time.Time) ([]Bucket, error)
+	// FlowStats returns the minutes of [from, to) of one flow in which
+	// something was recorded, oldest first.
+	FlowStats(ctx context.Context, id, flow string, from, to time.Time) ([]Bucket, error)
 	// PruneStats removes the minutes before the given time.
 	PruneStats(ctx context.Context, before time.Time) error
 	// Close releases the store. Nothing may be called after it.

@@ -2,9 +2,8 @@ package store
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -69,7 +68,7 @@ func fromMillis(ms int64) time.Time {
 func minuteOf(t time.Time) int64 { return t.Unix() - t.Unix()%60 }
 
 // CreateIntegration implements Store.
-func (s *SQLite) CreateIntegration(ctx context.Context, in Integration, source string) (err error) {
+func (s *SQLite) CreateIntegration(ctx context.Context, in Integration, v NewVersion) (err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("create integration: begin: %w", err)
@@ -91,10 +90,11 @@ func (s *SQLite) CreateIntegration(ctx context.Context, in Integration, source s
 		in.ID, in.Name, string(in.Desired), in.Replicas, in.Version, toMillis(in.CreatedAt), toMillis(in.UpdatedAt)); err != nil {
 		return fmt.Errorf("create integration: %w", err)
 	}
-	sum := sha256.Sum256([]byte(source))
-	if _, err = tx.ExecContext(ctx, `INSERT INTO version (integration_id, number, source, sha256, created_at) VALUES (?, ?, ?, ?, ?)`,
-		in.ID, in.Version, source, hex.EncodeToString(sum[:]), toMillis(in.CreatedAt)); err != nil {
-		return fmt.Errorf("create version: %w", err)
+	if v.CreatedAt.IsZero() {
+		v.CreatedAt = in.CreatedAt
+	}
+	if err = insertVersion(ctx, tx, in.ID, in.Version, v); err != nil {
+		return err
 	}
 	if err = tx.Commit(); err != nil {
 		return fmt.Errorf("create integration: commit: %w", err)
@@ -104,7 +104,9 @@ func (s *SQLite) CreateIntegration(ctx context.Context, in Integration, source s
 
 // Integrations implements Store.
 func (s *SQLite) Integrations(ctx context.Context) ([]Integration, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, desired_state, desired_replicas, version, created_at, updated_at
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, desired_state, desired_replicas, version, created_at, updated_at,
+			(SELECT COALESCE(MAX(number), 0) FROM version WHERE integration_id = integration.id),
+			EXISTS (SELECT 1 FROM draft WHERE integration_id = integration.id)
 		FROM integration ORDER BY id`)
 	if err != nil {
 		return nil, fmt.Errorf("list integrations: %w", err)
@@ -115,7 +117,7 @@ func (s *SQLite) Integrations(ctx context.Context) ([]Integration, error) {
 		var in Integration
 		var desired string
 		var created, updated int64
-		if err := rows.Scan(&in.ID, &in.Name, &desired, &in.Replicas, &in.Version, &created, &updated); err != nil {
+		if err := rows.Scan(&in.ID, &in.Name, &desired, &in.Replicas, &in.Version, &created, &updated, &in.Latest, &in.HasDraft); err != nil {
 			return nil, fmt.Errorf("list integrations: %w", err)
 		}
 		in.Desired, in.CreatedAt, in.UpdatedAt = DesiredState(desired), fromMillis(created), fromMillis(updated)
@@ -225,6 +227,9 @@ func (s *SQLite) Apply(ctx context.Context, b Batch) (err error) {
 	if err = applyMinutes(ctx, tx, b.Counts, b.Gauges); err != nil {
 		return err
 	}
+	if err = applyFlowGauges(ctx, tx, b.FlowGauges); err != nil {
+		return err
+	}
 	if err = applyCheckpoints(ctx, tx, b.DropInstances, b.Checkpoints); err != nil {
 		return err
 	}
@@ -320,19 +325,64 @@ func applyCheckpoints(ctx context.Context, tx *sql.Tx, drop []InstanceKey, check
 	return nil
 }
 
+func applyFlowGauges(ctx context.Context, tx *sql.Tx, gauges []FlowGauge) error {
+	if len(gauges) == 0 {
+		return nil
+	}
+	stmt, err := tx.PrepareContext(ctx, `INSERT INTO stat_flow_gauge (integration_id, flow_id, minute, in_flight_max) VALUES (?, ?, ?, ?)
+		ON CONFLICT (integration_id, flow_id, minute) DO UPDATE SET in_flight_max = MAX(in_flight_max, excluded.in_flight_max)`)
+	if err != nil {
+		return fmt.Errorf("apply batch: flow gauges: %w", err)
+	}
+	defer stmt.Close()
+	for _, g := range gauges {
+		if _, err := stmt.ExecContext(ctx, g.IntegrationID, g.FlowID, minuteOf(g.Minute), g.InFlightMax); err != nil {
+			return fmt.Errorf("apply batch: flow gauges: %w", err)
+		}
+	}
+	return nil
+}
+
 // Stats implements Store.
-func (s *SQLite) Stats(ctx context.Context, id string, from, to time.Time) ([]Bucket, error) {
+func (s *SQLite) Stats(ctx context.Context, id string, flows []string, from, to time.Time) ([]Bucket, error) {
+	// The flows are given as a JSON array, which json_each turns into rows:
+	// one statement for any number of flows.
+	filter, err := json.Marshal(flows)
+	if err != nil {
+		return nil, fmt.Errorf("read stats: %w", err)
+	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT minute, SUM(processed), SUM(failed), SUM(in_flight_max) FROM (
 			SELECT minute, processed, failed, 0 AS in_flight_max FROM stat_rollup
 				WHERE integration_id = ?1 AND minute >= ?2 AND minute < ?3
+				AND (?4 = 'null' OR flow_id IN (SELECT value FROM json_each(?4)))
 			UNION ALL
 			SELECT minute, 0, 0, in_flight_max FROM stat_gauge
 				WHERE integration_id = ?1 AND minute >= ?2 AND minute < ?3
-		) GROUP BY minute ORDER BY minute`, id, minuteOf(from), to.Unix())
+		) GROUP BY minute ORDER BY minute`, id, minuteOf(from), to.Unix(), string(filter))
 	if err != nil {
 		return nil, fmt.Errorf("read stats: %w", err)
 	}
+	return scanBuckets(rows)
+}
+
+// FlowStats implements Store.
+func (s *SQLite) FlowStats(ctx context.Context, id, flow string, from, to time.Time) ([]Bucket, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT minute, SUM(processed), SUM(failed), SUM(in_flight_max) FROM (
+			SELECT minute, processed, failed, 0 AS in_flight_max FROM stat_rollup
+				WHERE integration_id = ?1 AND flow_id = ?4 AND minute >= ?2 AND minute < ?3
+			UNION ALL
+			SELECT minute, 0, 0, in_flight_max FROM stat_flow_gauge
+				WHERE integration_id = ?1 AND flow_id = ?4 AND minute >= ?2 AND minute < ?3
+		) GROUP BY minute ORDER BY minute`, id, minuteOf(from), to.Unix(), flow)
+	if err != nil {
+		return nil, fmt.Errorf("read flow stats: %w", err)
+	}
+	return scanBuckets(rows)
+}
+
+func scanBuckets(rows *sql.Rows) ([]Bucket, error) {
 	defer rows.Close()
 	var out []Bucket
 	for rows.Next() {
@@ -352,7 +402,7 @@ func (s *SQLite) Stats(ctx context.Context, id string, from, to time.Time) ([]Bu
 
 // PruneStats implements Store.
 func (s *SQLite) PruneStats(ctx context.Context, before time.Time) error {
-	for _, table := range []string{"stat_rollup", "stat_gauge"} {
+	for _, table := range []string{"stat_rollup", "stat_gauge", "stat_flow_gauge"} {
 		if _, err := s.db.ExecContext(ctx, `DELETE FROM `+table+` WHERE minute < ?`, minuteOf(before)); err != nil {
 			return fmt.Errorf("prune %s: %w", table, err)
 		}

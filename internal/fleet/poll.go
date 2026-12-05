@@ -229,6 +229,11 @@ func (f *Fleet) count(e *entry, in *instance, status runtime.Status, now time.Ti
 	if inFlight := e.inFlight(); inFlight > 0 {
 		f.pending.gauge(e.in.ID, now, inFlight)
 	}
+	for flow, inFlight := range e.inFlightByFlow() {
+		if inFlight > 0 {
+			f.pending.flowGauge(e.in.ID, flow, now, inFlight)
+		}
+	}
 }
 
 // orElse returns t, or fallback when t is the zero time.

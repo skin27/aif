@@ -38,7 +38,7 @@ var t0 = time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
 func create(t *testing.T, s *SQLite, id, name string) {
 	t.Helper()
 	in := Integration{ID: id, Name: name, Desired: DesiredStopped, Replicas: 1, Version: 1, CreatedAt: t0, UpdatedAt: t0}
-	if err := s.CreateIntegration(context.Background(), in, "source of "+id); err != nil {
+	if err := s.CreateIntegration(context.Background(), in, NewVersion{Source: "source of " + id}); err != nil {
 		t.Fatalf("create %s: %v", id, err)
 	}
 }
@@ -79,7 +79,7 @@ func TestIntegrations(t *testing.T) {
 	create(t, s, "zeta", "Zeta")
 	create(t, s, "alpha", "Alpha")
 
-	err := s.CreateIntegration(ctx, Integration{ID: "alpha", Name: "again", Desired: DesiredStopped, Replicas: 1, Version: 1}, "x")
+	err := s.CreateIntegration(ctx, Integration{ID: "alpha", Name: "again", Desired: DesiredStopped, Replicas: 1, Version: 1}, NewVersion{Source: "x"})
 	if !errors.Is(err, ErrExists) {
 		t.Errorf("create of an existing id = %v, want ErrExists", err)
 	}
@@ -186,7 +186,7 @@ func TestApplyMinutesAndStats(t *testing.T) {
 		}
 	}
 
-	got, err := s.Stats(ctx, "orders", m0, m2.Add(time.Minute))
+	got, err := s.Stats(ctx, "orders", nil, m0, m2.Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +206,7 @@ func TestApplyMinutesAndStats(t *testing.T) {
 	}
 
 	// [from, to): the minute that starts at to is out.
-	got, err = s.Stats(ctx, "orders", m0, m2)
+	got, err = s.Stats(ctx, "orders", nil, m0, m2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +217,7 @@ func TestApplyMinutesAndStats(t *testing.T) {
 	if err := s.PruneStats(ctx, m2); err != nil {
 		t.Fatal(err)
 	}
-	got, err = s.Stats(ctx, "orders", m0, m2.Add(time.Minute))
+	got, err = s.Stats(ctx, "orders", nil, m0, m2.Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -350,7 +350,7 @@ func TestEverythingSurvivesReopen(t *testing.T) {
 	if err != nil || len(cps) != 1 || cps[0].Completed != 41 || !cps[0].RunStartedAt.Equal(t0) {
 		t.Errorf("checkpoints after reopen = %+v, %v", cps, err)
 	}
-	stats, err := s.Stats(ctx, "orders", t0, t0.Add(time.Minute))
+	stats, err := s.Stats(ctx, "orders", nil, t0, t0.Add(time.Minute))
 	if err != nil || len(stats) != 1 || stats[0].Processed != 41 || stats[0].InFlightMax != 3 {
 		t.Errorf("stats after reopen = %+v, %v", stats, err)
 	}

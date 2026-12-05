@@ -1,0 +1,64 @@
+package api
+
+import (
+	"errors"
+	"net/http"
+	"strconv"
+
+	"github.com/skin27/aif/internal/design"
+	"github.com/skin27/aif/internal/fleet"
+)
+
+// problemWith answers with a Problem whose title is not the status text, or
+// that carries diagnostics.
+func (s *server) problemWith(w http.ResponseWriter, status int, title, detail string, diagnostics []diagnostic) {
+	if title == "" {
+		title = http.StatusText(status)
+	}
+	s.writeJSON(w, status, "application/problem+json", problem{Title: title, Status: status, Detail: detail, Diagnostics: diagnostics})
+}
+
+// designError answers for an error of the Design mode:
+//
+//   - 404 for an integration, version, draft or step that does not exist;
+//   - 422 with the diagnostics for a document that does not pass, and for
+//     an edit that names what the draft does not have;
+//   - 409, titled with the reason, for a change the state refuses;
+//   - 503 when the workbench cannot be reached;
+//   - 500 for the rest, which the log explains.
+func (s *server) designError(w http.ResponseWriter, r *http.Request, err error) {
+	var (
+		missing  *design.NotFoundError
+		invalid  *design.InvalidError
+		conflict *design.ConflictError
+		refused  *design.RefusedError
+	)
+	switch {
+	case errors.As(err, &missing):
+		s.problem(w, http.StatusNotFound, missing.What)
+	case errors.Is(err, fleet.ErrNotFound):
+		s.problem(w, http.StatusNotFound, "there is no integration "+strconv.Quote(r.PathValue("id")))
+	case errors.As(err, &invalid):
+		s.problemWith(w, http.StatusUnprocessableEntity, "", invalidDetail(invalid.Validation), diagnosticViews(invalid.Validation.Diagnostics))
+	case errors.As(err, &refused):
+		detail := refused.Op
+		if refused.Detail != "" {
+			detail += ": " + refused.Detail
+		}
+		s.problem(w, http.StatusUnprocessableEntity, detail)
+	case errors.As(err, &conflict):
+		s.problemWith(w, http.StatusConflict, conflict.Title, conflict.Detail, nil)
+	case errors.Is(err, design.ErrUnavailable):
+		s.problem(w, http.StatusServiceUnavailable, "the workbench, which reads DIL documents, cannot be reached now; try again shortly")
+	default:
+		s.internal(w, r, err)
+	}
+}
+
+// invalidDetail says why a document is refused, when no diagnostic does.
+func invalidDetail(v design.Validation) string {
+	if v.Error != "" {
+		return "the document does not pass validation: " + v.Error
+	}
+	return "the document does not pass validation; the diagnostics say why"
+}

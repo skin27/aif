@@ -14,11 +14,13 @@ import (
 	"time"
 
 	"github.com/skin27/aif/internal/api"
+	"github.com/skin27/aif/internal/design"
 	"github.com/skin27/aif/internal/fleet"
 	"github.com/skin27/aif/internal/orchestrator/process"
 	"github.com/skin27/aif/internal/runtime"
 	"github.com/skin27/aif/internal/store"
 	"github.com/skin27/aif/internal/webui"
+	"github.com/skin27/aif/internal/workbench"
 )
 
 // Budgets of an orderly stop. A runtime gets 10s to drain and 2s more to
@@ -27,6 +29,9 @@ const (
 	httpShutdownTimeout    = 5 * time.Second
 	runtimeShutdownTimeout = 15 * time.Second
 	maxSeedBytes           = 4 << 20
+	// workbenchStartTimeout is how long the workbench may take to serve
+	// before the Factory gives up starting.
+	workbenchStartTimeout = 60 * time.Second
 )
 
 // serve runs the Factory until ctx is done or something it cannot do
@@ -75,6 +80,28 @@ func serve(ctx context.Context, opts options, stderr io.Writer) (err error) {
 		err = errors.Join(err, orch.Close(stopCtx))
 	}()
 
+	// The workbench runs from here until the end, after HTTP has stopped:
+	// everything on DIL documents needs it.
+	wb, err := workbench.NewLocal(workbench.LocalConfig{DifBin: opts.difBin, Dir: filepath.Join(opts.dataDir, "workbench"), Logger: log})
+	if err != nil {
+		return err
+	}
+	wbCtx, stopWorkbench := context.WithCancel(context.WithoutCancel(ctx))
+	wbDone := make(chan error, 1)
+	go func() { wbDone <- wb.Run(wbCtx) }()
+	defer func() {
+		stopWorkbench()
+		if wbErr := <-wbDone; wbErr != nil {
+			err = errors.Join(err, fmt.Errorf("workbench: %w", wbErr))
+		}
+	}()
+	readyCtx, cancelReady := context.WithTimeout(ctx, workbenchStartTimeout)
+	err = wb.WaitReady(readyCtx)
+	cancelReady()
+	if err != nil {
+		return err
+	}
+
 	hub := api.NewHub(api.HubConfig{Logger: log})
 	fl, err := fleet.New(fleet.Config{
 		Store:        db,
@@ -88,14 +115,24 @@ func serve(ctx context.Context, opts options, stderr io.Writer) (err error) {
 	if err != nil {
 		return err
 	}
+	ds, err := design.New(design.Config{Store: db, Workbench: wb, Fleet: fl, Logger: log})
+	if err != nil {
+		return err
+	}
+	// The versions the fleet counts by are derived before it loads, so that
+	// it counts over their entry flows from the start.
+	if err := ds.Prime(ctx); err != nil {
+		return err
+	}
 	if err := fl.Load(ctx); err != nil {
 		return err
 	}
-	if err := seedFleet(ctx, fl, opts.seeds, log); err != nil {
+	if err := seedFleet(ctx, fl, ds, opts.seeds, log); err != nil {
 		return err
 	}
 	handler, err := api.NewHandler(api.Config{
 		Fleet:       fl,
+		Design:      ds,
 		Hub:         hub,
 		UI:          ui,
 		Version:     version,
@@ -174,8 +211,8 @@ func serve(ctx context.Context, opts options, stderr io.Writer) (err error) {
 		err = errors.Join(err, runErr)
 	default:
 	}
-	// 5. The deferred calls close the orchestrator, which kills what did
-	// not drain, and the store.
+	// 5. The deferred calls stop the workbench, close the orchestrator,
+	// which kills what did not drain, and the store.
 	if err == nil {
 		log.Info("factory stopped")
 	}
@@ -183,7 +220,8 @@ func serve(ctx context.Context, opts options, stderr io.Writer) (err error) {
 }
 
 // seedFleet creates the integrations of --seed that do not exist, running.
-func seedFleet(ctx context.Context, fl *fleet.Fleet, seeds []seed, log *slog.Logger) error {
+// A seed that does not validate stops the start, with its diagnostics.
+func seedFleet(ctx context.Context, fl *fleet.Fleet, ds *design.Service, seeds []seed, log *slog.Logger) error {
 	for _, s := range seeds {
 		if _, err := fl.Get(s.id); err == nil {
 			log.Info("seed skipped, the integration exists", "integration", s.id)
@@ -195,9 +233,12 @@ func seedFleet(ctx context.Context, fl *fleet.Fleet, seeds []seed, log *slog.Log
 		if err != nil {
 			return fmt.Errorf("seed %s: %w", s.id, err)
 		}
-		if _, err := fl.Create(ctx, fleet.NewIntegration{
-			ID: s.id, Name: s.id, Source: source, Desired: store.DesiredRunning,
-		}); err != nil {
+		_, err = ds.Create(ctx, design.NewIntegration{ID: s.id, Name: s.id, Source: source, Running: true})
+		var invalid *design.InvalidError
+		if errors.As(err, &invalid) {
+			return &seedError{id: s.id, path: s.path, validation: invalid.Validation}
+		}
+		if err != nil {
 			return fmt.Errorf("seed %s: %w", s.id, err)
 		}
 	}

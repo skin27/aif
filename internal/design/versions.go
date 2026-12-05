@@ -1,0 +1,221 @@
+package design
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+
+	"github.com/skin27/aif/internal/dil"
+	"github.com/skin27/aif/internal/fleet"
+	"github.com/skin27/aif/internal/store"
+)
+
+// integration returns the detail of an integration, or a NotFoundError.
+func (s *Service) integration(id string) (fleet.Detail, error) {
+	d, err := s.cfg.Fleet.Get(id)
+	if errors.Is(err, fleet.ErrNotFound) {
+		return fleet.Detail{}, notFound("there is no integration %s", strconv.Quote(id))
+	}
+	return d, err
+}
+
+// version reads a version, or a NotFoundError.
+func (s *Service) version(ctx context.Context, id string, number int) (store.Version, error) {
+	v, err := s.cfg.Store.Version(ctx, id, number)
+	if errors.Is(err, store.ErrNotFound) {
+		return store.Version{}, notFound("integration %s has no version %d", id, number)
+	}
+	return v, err
+}
+
+// derive returns what the workbench makes of a version, from the store when
+// it was made before. A version of slice 1 has only its source: the first
+// time it is needed, the workbench fills in the rest.
+func (s *Service) derive(ctx context.Context, id string, v *store.Version) (store.Derived, *dil.Graph, error) {
+	if v.Derived != nil {
+		g, err := graphOf(*v.Derived)
+		return *v.Derived, g, err
+	}
+	a, err := s.analyse(ctx, v.Source)
+	if err != nil {
+		return store.Derived{}, nil, err
+	}
+	if err := s.cfg.Store.SetDerived(ctx, id, v.Number, a.derived); err != nil {
+		return store.Derived{}, nil, err
+	}
+	if a.derived.Parsed {
+		s.cfg.Fleet.SetEntryFlows(id, v.Number, a.derived.EntryFlows)
+	} else {
+		s.log.Warn("a version does not parse: it has no structure", "integration", id, "version", v.Number)
+	}
+	v.Derived = &a.derived
+	v.IsDerived, v.Parsed, v.FlowCount = true, a.derived.Parsed, a.derived.FlowCount
+	return a.derived, a.graph, nil
+}
+
+// Prime derives, through the workbench, the versions the fleet counts by
+// before it loads: the deployed version of every integration and every
+// version that has counts. What cannot be derived now (the workbench is
+// down) is derived when it is first needed; until then its flows all count.
+func (s *Service) Prime(ctx context.Context) error {
+	integrations, err := s.cfg.Store.Integrations(ctx)
+	if err != nil {
+		return fmt.Errorf("prime: %w", err)
+	}
+	totals, err := s.cfg.Store.FlowTotals(ctx)
+	if err != nil {
+		return fmt.Errorf("prime: %w", err)
+	}
+	type key struct {
+		id      string
+		version int
+	}
+	need := make(map[key]bool)
+	var order []key
+	add := func(k key) {
+		if !need[k] {
+			need[k] = true
+			order = append(order, k)
+		}
+	}
+	for _, in := range integrations {
+		add(key{in.ID, in.Version})
+	}
+	for _, t := range totals {
+		add(key{t.IntegrationID, t.Version})
+	}
+	for _, k := range order {
+		v, err := s.cfg.Store.Version(ctx, k.id, k.version)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("prime: %w", err)
+		}
+		if v.Derived != nil {
+			continue
+		}
+		if _, _, err := s.derive(ctx, k.id, &v); err != nil {
+			s.log.Warn("version not derived, it will be when it is needed", "integration", k.id, "version", k.version, "error", err)
+		}
+	}
+	return nil
+}
+
+// Versions returns the versions of an integration, newest first.
+func (s *Service) Versions(ctx context.Context, id string) ([]Version, error) {
+	d, err := s.integration(id)
+	if err != nil {
+		return nil, err
+	}
+	heads, err := s.cfg.Store.Versions(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, notFound("there is no integration %s", strconv.Quote(id))
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Version, 0, len(heads))
+	for _, h := range heads {
+		if !h.IsDerived {
+			// Its number of flows is not known yet.
+			if v, err := s.cfg.Store.Version(ctx, id, h.Number); err == nil {
+				if derived, _, err := s.derive(ctx, id, &v); err == nil {
+					h.FlowCount = derived.FlowCount
+				} else {
+					s.log.Warn("version not derived", "integration", id, "version", h.Number, "error", err)
+				}
+			}
+		}
+		out = append(out, versionOf(h, d.Version))
+	}
+	return out, nil
+}
+
+func versionOf(h store.VersionHead, deployed int) Version {
+	return Version{
+		Number: h.Number, CreatedAt: h.CreatedAt, Author: h.Author, Message: h.Message,
+		FlowCount: h.FlowCount, SHA256: h.SHA256, Deployed: h.Number == deployed,
+	}
+}
+
+// Version returns one version with its source, canonical text and graph.
+func (s *Service) Version(ctx context.Context, id string, number int) (Version, error) {
+	d, err := s.integration(id)
+	if err != nil {
+		return Version{}, err
+	}
+	v, err := s.version(ctx, id, number)
+	if err != nil {
+		return Version{}, err
+	}
+	derived, g, err := s.derive(ctx, id, &v)
+	if err != nil {
+		return Version{}, err
+	}
+	out := versionOf(v.VersionHead, d.Version)
+	out.FlowCount = derived.FlowCount
+	out.Source, out.Canonical, out.Graph = v.Source, derived.CanonicalText, g
+	if out.Graph == nil {
+		out.Graph = &dil.Graph{Flows: []dil.Flow{}, Links: []dil.FlowLink{}}
+	}
+	return out, nil
+}
+
+// Create validates a document and creates an integration with it as
+// version 1. A document that does not pass is an *InvalidError.
+func (s *Service) Create(ctx context.Context, n NewIntegration) (fleet.Detail, error) {
+	if _, err := s.cfg.Fleet.Get(n.ID); err == nil {
+		return fleet.Detail{}, fmt.Errorf("integration %q: %w", n.ID, fleet.ErrExists)
+	}
+	a, err := s.analyse(ctx, n.Source)
+	if err != nil {
+		return fleet.Detail{}, err
+	}
+	if !a.validation.Valid {
+		return fleet.Detail{}, &InvalidError{Validation: a.validation}
+	}
+	desired := store.DesiredStopped
+	if n.Running {
+		desired = store.DesiredRunning
+	}
+	return s.cfg.Fleet.Create(ctx, fleet.NewIntegration{
+		ID: n.ID, Name: n.Name, Desired: desired,
+		Version: store.NewVersion{Source: n.Source, Author: "human", Derived: &a.derived},
+	})
+}
+
+// Deploy validates a version again and makes it the deployed one. A version
+// that does not pass is an *InvalidError. Deploying the deployed version
+// changes nothing.
+func (s *Service) Deploy(ctx context.Context, id string, number int) (fleet.Summary, error) {
+	unlock, err := s.lock(ctx, id)
+	if err != nil {
+		return fleet.Summary{}, err
+	}
+	defer unlock()
+	d, err := s.integration(id)
+	if err != nil {
+		return fleet.Summary{}, err
+	}
+	if d.Version == number {
+		return d.Summary, nil
+	}
+	v, err := s.version(ctx, id, number)
+	if err != nil {
+		return fleet.Summary{}, err
+	}
+	a, err := s.analyse(ctx, v.Source)
+	if err != nil {
+		return fleet.Summary{}, err
+	}
+	if !a.validation.Valid {
+		return fleet.Summary{}, &InvalidError{Validation: a.validation}
+	}
+	// The fleet counts by the entry flows of what it runs.
+	if _, _, err := s.derive(ctx, id, &v); err != nil {
+		return fleet.Summary{}, err
+	}
+	return s.cfg.Fleet.Deploy(ctx, id, number)
+}

@@ -12,8 +12,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/skin27/aif/internal/design"
 	"github.com/skin27/aif/internal/fleet"
-	"github.com/skin27/aif/internal/store"
 )
 
 func (s *server) listIntegrations(w http.ResponseWriter, _ *http.Request) {
@@ -57,7 +57,15 @@ func (s *server) getStats(w http.ResponseWriter, r *http.Request) {
 		}
 		minutes = n
 	}
-	buckets, err := s.cfg.Fleet.Stats(r.Context(), r.PathValue("id"), minutes)
+	flow := ""
+	if raw, given := r.URL.Query()["flow"]; given {
+		if len(raw) > 1 || raw[0] == "" {
+			s.problem(w, http.StatusBadRequest, "flow must be one flow id")
+			return
+		}
+		flow = raw[0]
+	}
+	buckets, err := s.cfg.Fleet.Stats(r.Context(), r.PathValue("id"), flow, minutes)
 	if err != nil {
 		s.fleetError(w, r, err)
 		return
@@ -98,15 +106,13 @@ func (s *server) createIntegration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	detail, err := s.cfg.Fleet.Create(r.Context(), fleet.NewIntegration{
-		ID: id, Name: *req.Name, Source: *req.Source, Desired: store.DesiredStopped,
-	})
+	detail, err := s.cfg.Design.Create(r.Context(), design.NewIntegration{ID: id, Name: *req.Name, Source: *req.Source})
 	if errors.Is(err, fleet.ErrExists) {
 		s.problem(w, http.StatusConflict, "an integration with the id "+id+" exists")
 		return
 	}
 	if err != nil {
-		s.internal(w, r, err)
+		s.designError(w, r, err)
 		return
 	}
 	w.Header().Set("Location", "/api/integrations/"+id)
@@ -134,13 +140,19 @@ func decodeBody(w http.ResponseWriter, r *http.Request, v any, fields ...string)
 	if err != nil {
 		return bodyError(err)
 	}
+	return decodeExact(raw, "the body", v, fields...)
+}
+
+// decodeExact reads one JSON object into v; its keys must be among fields,
+// exactly. what names the object in the detail of a Problem.
+func decodeExact(raw json.RawMessage, what string, v any, fields ...string) (status int, detail string) {
 	var object map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &object); err != nil || object == nil {
-		return http.StatusBadRequest, "the body must be a JSON object"
+		return http.StatusBadRequest, what + " must be a JSON object"
 	}
 	for _, key := range slices.Sorted(maps.Keys(object)) {
 		if !slices.Contains(fields, key) {
-			return http.StatusBadRequest, "the body has an unknown field " + strconv.Quote(key)
+			return http.StatusBadRequest, what + " has an unknown field " + strconv.Quote(key)
 		}
 	}
 	strict := json.NewDecoder(bytes.NewReader(raw))
