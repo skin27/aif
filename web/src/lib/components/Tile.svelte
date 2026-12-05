@@ -33,6 +33,10 @@
 		summary.state === 'degraded' || summary.state === 'failed' ? summary.reason : undefined
 	);
 
+	// Saved versions that are not deployed, and a draft, are marked on the tile.
+	const saved = $derived(summary.latestVersion > summary.version ? summary.latestVersion : undefined);
+	const href = $derived(`/i/${encodeURIComponent(summary.id)}`);
+
 	function press() {
 		// Not `disabled` while pending: the button keeps the focus.
 		if (pending) return;
@@ -54,7 +58,8 @@
 	<div class="body">
 		<header class="caption">
 			<div class="names">
-				<h2 id={titleId} title={summary.name}>{summary.name}</h2>
+				<!-- The name opens the integration; the link covers the tile, under its button. -->
+				<h2 id={titleId} title={summary.name}><a class="open" {href}>{summary.name}</a></h2>
 				<p class="meta">
 					<StateBadge state={summary.state} />
 					{#if stale}<span class="last-known">last known</span>{/if}
@@ -117,7 +122,13 @@
 		<p class="foot">
 			<span class="id" title="The id of the integration">{summary.id}</span>
 			<span class="deploy">
-				<span title="The deployed version">v{summary.version}</span>
+				<span title="The deployed version" data-testid="deployed-version">v{summary.version}</span>
+				{#if saved !== undefined}
+					<span class="mark" data-testid="saved-mark" title="Version {saved} is saved and not deployed">v{saved} saved</span>
+				{/if}
+				{#if summary.hasDraft}
+					<span class="mark draft" data-testid="draft-mark" title="The integration has a draft that is not saved">draft</span>
+				{/if}
 				<span aria-hidden="true">·</span>
 				<span title="{summary.replicas.ready} of {summary.replicas.desired} replicas ready" data-testid="replicas">
 					{summary.replicas.ready}/{summary.replicas.desired}
@@ -130,6 +141,7 @@
 
 <style>
 	.tile {
+		position: relative;
 		display: flex;
 		flex-direction: column;
 		height: 100%;
@@ -187,6 +199,56 @@
 		flex-direction: column;
 		gap: 4px;
 		min-width: 0;
+	}
+
+	.open {
+		color: inherit;
+		text-decoration: none;
+	}
+
+	.open:hover {
+		text-decoration: underline;
+	}
+
+	/* The whole tile opens the integration; what can be pressed on it sits above. */
+	.open::after {
+		position: absolute;
+		inset: 0;
+		z-index: 0;
+		content: '';
+	}
+
+	.command,
+	.problem,
+	.reason,
+	.counts,
+	.foot,
+	.tile :global(.chart) {
+		position: relative;
+		z-index: 1;
+	}
+
+	.counts,
+	.foot,
+	.reason {
+		pointer-events: none;
+	}
+
+	.counts :global([title]),
+	.foot [title] {
+		pointer-events: auto;
+	}
+
+	.mark {
+		padding: 0 5px;
+		font-weight: 600;
+		color: var(--ink);
+		border: 1px solid var(--line-strong);
+		border-radius: 4px;
+	}
+
+	.mark.draft {
+		border-style: dashed;
 	}
 
 	h2 {

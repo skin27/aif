@@ -46,6 +46,21 @@ describe('StatsStore', () => {
 		expect(store.get('a')).toEqual(seriesOf(1, 2, 3));
 	});
 
+	it('keeps the series of a flow apart from its integration\'s, and drops both with the integration', async () => {
+		const { store, stats } = setup();
+
+		store.watch('a');
+		store.watch('a', 'intake');
+		await vi.advanceTimersByTimeAsync(0);
+
+		expect(stats).toHaveBeenCalledWith('a', { minutes: 60 });
+		expect(stats).toHaveBeenCalledWith('a', { minutes: 60, flow: 'intake' });
+		expect(store.get('a', 'intake')).toBeDefined();
+		store.retain(['b']);
+		expect(store.get('a')).toBeUndefined();
+		expect(store.get('a', 'intake')).toBeUndefined();
+	});
+
 	it('fetches once for two watchers of one integration', async () => {
 		const { store, stats } = setup();
 
