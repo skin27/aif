@@ -1,7 +1,8 @@
 # Plan: AIF, the Agentic Integration Factory
 
-Status: proposed 2026-12-05. Nothing is built yet. Section 9 lists the
-decisions to confirm before slice 1 starts.
+Status: slice 1 done 2026-12-05, with the recommended decisions of section 9
+(see [Slice 1: what was decided](#slice-1-what-was-decided)). Slices 2 to 6
+are not started.
 
 AIF is a control plane (the Factory: web UI, AI agent, Kubernetes lifecycle,
 aggregation) over a data plane of Go integration runtimes. The runtime already
@@ -402,6 +403,54 @@ is degraded within 5 seconds.
 - **Acceptance:** the demo as a Playwright run against a real `dif` binary;
   table tests for a counter reset; a poller test against a fake runtime; no
   goroutine left after shutdown.
+
+#### Slice 1: what was decided
+
+Done 2026-12-05: `aif/1-backend` and `aif/1-web` merged into `main`. On
+`main`, all of these pass: `gofmt`, `go vet`, `go test` (with a real `dif`),
+the race detector in WSL, the end-to-end test of the demo against a real `dif`,
+`npm run check`, 105 Vitest tests, and 35 Playwright specs against the mock.
+The two core Playwright specs also pass against the real Factory and a real
+`dif`. A manual check confirmed the rest: a killed runtime is restarted within
+a second; a hard-killed Factory takes its runtime with it on Windows; the page
+shows the last known state, then recovers by itself; totals carry on across a
+Factory restart.
+
+Where slice 1 differs from what is written above, or adds to it:
+
+- **States.** A runtime that exits reads `failed` (and is started again with a
+  backoff of 1 s, doubling to 30 s), not `degraded`. `degraded` means an
+  instance that runs but does not answer, is not ready, or has a failed
+  source. That is the contract's state table.
+- **Counts** are the sums over all flows of an integration; slice 2 narrows
+  them to entry flows. Each instance is polled one request at a time, so an
+  older answer can never be taken in after a newer one (an earlier version
+  counted 22 for 12).
+- **Shutdown order:** end the streams, stop HTTP, drain the runtimes while
+  still polling them, take a last poll and flush, then close the orchestrator.
+- **Runtime directories** are `<data>/runtimes/i-<id>`: a bare id such as
+  `con` or `nul` cannot name a directory on Windows.
+- **Not in the contract:** 403 for a request whose Host is not loopback or a
+  cross-origin request that changes something (without `--allow-remote`);
+  405 with `Allow`; a 503 problem on `/api/events` while stopping; `Location`
+  on a 201. Request keys must match the contract's names exactly, case
+  included. A request body may be up to 6 x 4 MiB + 64 KiB, so that a JSON-escaped 4 MiB
+  source fits; the 4 MiB rule is checked on the decoded source.
+- **Known limits.** On Windows a graceful stop of a runtime needs a console
+  shared with the Factory; without one (a service, a detached process) the
+  runtime is killed outright. On Unix a Factory that is killed, not stopped,
+  leaves its runtimes running (Windows uses a job object). A runtime that
+  hangs without ever answering shows `starting` for up to 60 s. After the
+  Factory returns, the page can take about 20 s to reconnect: its retry
+  backoff caps at 10 s.
+
+For the contract of slice 2:
+
+- **Pings the browser can see.** The 15-second pings are SSE comments, which
+  `EventSource` never surfaces, so the page cannot tell a silently dead stream
+  from a quiet fleet. That is harmless on a direct connection, which closes,
+  but not behind a proxy that keeps it open. Make it a named event
+  (`event: ping`) and let the page watch for it.
 
 ### Slice 2: DIL, versions and the canvas in Design mode
 
