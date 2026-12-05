@@ -1,0 +1,570 @@
+# Plan: AIF, the Agentic Integration Factory
+
+Status: proposed 2026-12-05. Nothing is built yet. Section 9 lists the
+decisions to confirm before slice 1 starts.
+
+AIF is a control plane (the Factory: web UI, AI agent, Kubernetes lifecycle,
+aggregation) over a data plane of Go integration runtimes. The runtime already
+exists: it is DIF, in the sibling repository `../dif`. This plan is written
+against what DIF does today, read from its `README.md`, `docs/gateway.md`,
+`docs/mcp.md`, `docs/message-history.md` and `deploy/`. Where AIF needs
+something DIF does not have, it is listed as a runtime change (section 3.4),
+not assumed.
+
+## 1. What already exists in the runtime
+
+| AIF needs | DIF today | Where |
+|---|---|---|
+| Run a DIL program as a service | `dif run --dir/--file/--config`, static binary, non-root image, probes | `deploy/README.md` |
+| Receive deployments over HTTP | Gateway mode: install one flow per call, per-flow start/stop/pause/resume | `docs/gateway.md` |
+| Live counts per flow | `/status` (`flows[]`: state, completed, failed, in flight; `active`, `queued`) and `/metrics` (Prometheus) on the monitor port | README "Foreground service" |
+| Errors | `/errors?flow=&last=` | README |
+| Provenance | Message history: every step is a state transition with what it changed, on disk, bounded by size and age, with snapshots every 32 changes | `docs/message-history.md` |
+| Per-step latency and volume | `/analytics?by=flow\|step\|hour\|field` (p50, p95, p99, error classes), projected from the history | same |
+| Replay, with an edited message | `POST /replay` on the monitor port behind `DIF_REPLAY_TOKEN`: by message, state or selection; `from`, `after`, `set`, `unset`, `body`, `dryRun` | README "Replay and resume" |
+| Agent tools | MCP at `POST /mcp` (stateless Streamable HTTP, bearer token): catalog, validate, describe, diagram, test, trace, convert; runtime status, errors, history; in gateway mode install, control, uninstall | `docs/mcp.md` |
+| Capability policy | `--sandbox` and `--allow-*`: an install or a start is refused when the program asks for more than granted | README "Capabilities and permissions" |
+
+What DIF does not have, and AIF has to work around or add:
+
+1. **No payload over HTTP.** `/history` and the MCP `dif_history` tool return
+   transitions, never bodies or header values. Only `dif history`, which reads
+   the files, shows a message. Trace mode needs this (R1).
+2. **No cursor on `/history`.** It takes `last` and `since`. A live tail needs
+   a position (R2). The reader has one in Go (`Scan`), not over HTTP.
+3. **Counts are per process and start at zero** on a restart or a new install.
+4. **Gateway installs are one flow per document**, and flows of separate
+   installs are separate programs: a `service` call cannot cross them.
+5. **Timer, cron and polling sources are not safe with more than one
+   replica**, and a history or channel directory has one owning process.
+6. **The history keeps payloads as they are**, credentials included; there is
+   no list of keys to leave out.
+7. **No per-step counters** outside the history analytics.
+
+## 2. System topology and communication
+
+```
+ Browser (Svelte 5 SPA)
+    │  REST (commands, queries)      SSE /api/events (fleet deltas)
+    │  POST chat message -> SSE stream of agent events
+    ▼
+ ┌──────────────────────── AIF Factory (one Go binary) ────────────────────────┐
+ │ api        REST, SSE hub, static UI          agent     loop, tools, approvals │
+ │ fleet      discovery, poller, rollups        trace     query router, replay   │
+ │ dil        versions, graph model, diff       store     SQLite (interface)     │
+ │ orchestrator   interface: process | kubernetes                                │
+ └───────┬───────────────────────┬──────────────────────────┬───────────────────┘
+         │ client-go             │ HTTP pull, per pod        │ MCP (HTTP POST)
+         │ apply, watch          │ :9090 monitor             │ :8090
+         ▼                       ▼                           ▼
+   Kubernetes API        Integration runtimes         Workbench runtime
+   Deployments,          (dif, file mode, one         (dif without flows,
+   Secrets, Pods         Deployment per integration)   --sandbox: validate,
+                                                       test, trace, catalog)
+                                 ▲
+         LLM API  ◄── agent ─────┘ (tools only; never a direct path to a runtime)
+```
+
+| Path | Protocol | Why |
+|---|---|---|
+| Browser to Factory, commands and queries | REST, JSON, described in `api/openapi.yaml` | Ordinary request and answer; the contract file is what frontend and backend subagents build against |
+| Factory to browser, live state | One SSE stream per tab (`/api/events`) | One direction, reconnects by itself, passes every proxy and ingress. Commands stay POSTs, so WebSockets buy nothing |
+| Chat | `POST /api/chat/sessions/{id}/messages` answers an SSE stream: text deltas, tool calls, UI directives, approval requests | Same transport as above; one stream per turn |
+| Factory to runtimes | HTTP pull on the monitor port of each pod; MCP on the workbench | It is what DIF serves. No broker to run, no dependency added to a runtime that is standard library first |
+| Factory to Kubernetes | client-go: server-side apply, informers on Deployments, Pods and Events | Watches give discovery and rollout state without polling the API |
+| Agent to LLM | Messages API with tool use, from the Factory | The tools need in-cluster access and a server-side approval gate |
+
+Not used, on purpose: NATS or gRPC between Factory and runtimes (a second
+system to operate for what a 2-second pull does), WebSockets, and a path from
+the browser to a runtime (runtime ports have no TLS and no CORS; everything is
+proxied and authorised by the Factory).
+
+**The rule that keeps the planes apart:** a running integration never needs the
+Factory. Pods boot from what Kubernetes holds. The Factory can be down, be
+upgraded or lose its database without a message being lost; it then shows
+stale tiles, nothing more. Slice 4 tests exactly this.
+
+## 3. Kubernetes orchestration
+
+### 3.1 How an integration maps to resources
+
+One integration is one DIF program in **file mode**, deployed as immutable
+versions. Version 7 of integration `orders`:
+
+| Resource | Content |
+|---|---|
+| Secret `aif-orders-v7`, immutable | `integration.dil` (and the documents it imports) and `service.json`: `files`, `channels.directory`, `channels.history`, `permissions`. A Secret, not a ConfigMap, because flow documents hold option values |
+| Secret `aif-orders-tokens` | The replay token and the inspect token (R1), generated by the Factory, mounted as files and named by the `_FILE` variables |
+| Deployment `aif-orders` | The `dif` image, `run --config /etc/dif/service.json --monitor-address 0.0.0.0:9090`, probes on `/startupz`, `/readyz`, `/livez`, restricted security context as in `dif/deploy/kubernetes.yaml`, an `emptyDir` with a size limit at `channels.directory` |
+| StatefulSet instead of the Deployment | Only for an integration marked durable (durable queues, `resume: true`, history that must survive a pod): one volume claim per pod |
+| Service `aif-orders` | Only when the program has an inbound listener (an `https`, `rest`, `restopenapi` or `as2` source) |
+| NetworkPolicy | Port 9090 from the Factory (and Prometheus, if any) only |
+
+Labels `aif.dev/integration`, `aif.dev/version` and `aif.dev/managed-by` on
+everything; the Factory finds its fleet by label, never by a list it keeps.
+
+| Action | What happens |
+|---|---|
+| Deploy a version | Validate on the workbench, create the versioned Secret, apply the Deployment with the new Secret name, watch the rollout |
+| A rollout that fails | The new pod exits 1 at startup (DIF fails fast). With a rolling update the old pods keep running. With `Recreate` the Factory reverts to the last good version on its own and reports why |
+| Stop | Scale to 0. SIGTERM drains within `--shutdown-timeout` |
+| Play | Scale back to the desired replicas |
+| Scale | Patch `replicas`, inside the bounds of the integration |
+| Roll back | Point the Deployment at an older Secret |
+
+### 3.2 Why file mode and not gateway pushes
+
+Gateway mode is what "receive DIL deployments" suggests, and it gives per-flow
+pause and a synchronous install report. It makes every pod a pet: its flows
+live in the process or in an install directory with one owner, so every
+restart and every scale-out needs the Factory to push again, to each pod
+address, in a race with the scheduler. It also splits an integration into
+separate programs (point 4 above).
+
+File mode makes pods identical and self-sufficient, validates and starts the
+whole integration behind one activation barrier, makes scaling a number, and
+gives versions, rollback and `kubectl rollout` for free. The price: a change
+is a rollout of seconds instead of an install of milliseconds, there is no
+per-flow pause, and Play/Stop is replicas. The interactive loop does not pay
+that price, because drafts are validated, tested and traced on the workbench
+before anything is deployed.
+
+### 3.3 Scaling, discovery and aggregation
+
+- **Scalability class.** At deploy time the Factory reads the source steps of
+  the program (`dif_describe`). A source that fires or polls by itself
+  (`timer`, `quartz`, `repeater`, `counter`, `file`, `ftp`, `ftps`, `sftp`,
+  `smb`, `imaps`, `googledrive`) makes it `singleton`: at most one replica,
+  strategy `Recreate`. A program whose outside sources are all listeners
+  (`https`, `rest`, `restopenapi`, `as2`) is `scalable`: rolling updates,
+  replicas within min and max. The scale tool and the UI refuse what
+  the class forbids. In-memory queues and flow links are process-local, so the
+  flows of one integration always scale together, as one pod.
+- **Discovery.** Informers on Pods with the AIF labels: ready pod addresses,
+  restarts and events arrive as watch events.
+- **Polling.** `/status` of every ready pod, directly by pod address (a Service
+  would load-balance), from a bounded worker pool with jitter. 2 seconds for
+  integrations that are on someone's screen, 15 seconds for the rest.
+- **Counters.** Per pod and flow the poller keeps the last counts and adds
+  deltas to a rollup; a count that went down is a restart, and the new value is
+  the delta. Tiles read the rollup, so numbers survive pods, rollouts and
+  Stop. In flight is a gauge: the sum over ready pods.
+- **What a tile counts.** Processed and Failed are the sums over the *entry
+  flows* of the integration, those whose source is not internal (`queue`,
+  `topic`, `flowlink`, `subscribe`, `service`, `reply`, `event`). Summing every
+  flow would count a message once per flow it crosses. `/status` also groups
+  flows by integration (`groups`), which the poller uses to check its own sums.
+- **Autoscaling (slice 6).** A loop in the Factory, on in flight and queue
+  depth per pod, with bounds and a cooldown. The Factory already has the
+  numbers, and DIF's CPU load fields are always 0. HPA on CPU stays possible
+  for whoever prefers it; never both on one integration.
+
+No CRD and no operator in this plan. With one writer, the Deployment
+controller is the reconciler and a second one adds nothing. The seam is the
+`Orchestrator` interface; an `Integration` CRD becomes worth it when a second
+writer appears (GitOps, `kubectl`).
+
+### 3.4 Runtime changes (in `../dif`, under its own rules)
+
+DIF's `CLAUDE.md` asks for a plan and an approval for a change of a public
+contract, and for no new dependency. Each of these is a small plan of its own
+in that repository.
+
+| | Change | Needed by | Notes |
+|---|---|---|---|
+| R1 | Read a message at a state over HTTP: its headers and body, and the timeline of an execution with the state ids. Behind a bearer token of its own (`DIF_INSPECT_TOKEN`); without it the routes do not exist, as with `/replay` | Slice 5 | Built on `Reader.Message` and `Reader.Timeline`. Input of a step is the message at the parent state, output the message at its own state. Capped answer size; credential headers masked as `dif history` does in text |
+| R2 | `/history?after=<cursor>` answering `next` | Slice 5, live tail | `Reader.Scan` already returns the cursor |
+| R3 | `until` on a replay: stop after a step | Later, optional | Until then a step is tested in isolation with `dif_trace` in the workbench |
+| R4 | Record policy: failures only, a sample, keys to leave out | Slice 6 | Today: all flows or marked flows |
+
+R1 reverses a stance of the monitor port ("never a body"). If that is not
+wanted there, the same routes go on a listener of their own.
+
+## 4. Data and provenance
+
+### 4.1 The four levels
+
+| Level | In DIF | In AIF | Identity |
+|---|---|---|---|
+| Function | A processor of the step catalog (`xslt`, `https`, `split`, ...) with its option schema, fixed by the runtime image; and the declarations of a document: `dil.core.functions.function` (typed, pure) and `dil.core.processors.processor` (a reusable action, or a step of several steps) | Read-only catalog, cached per image digest; shown on a step and in the sidebar | `<name>:<kind>` at an image digest, or `<namespace>:<name>` in a document |
+| Step | A `step` of a flow: a URI whose scheme selects the function, options, links | Node of the flow canvas | `<flowId>/<stepId>` |
+| Flow | A `flow`: steps connected by link ids, error handlers | Node of the integration canvas, and a canvas of its own | `<flowId>` |
+| Integration | An `integration`: flows, connected by queues, topics, flow links and service calls | Tile; unit of versioning, deployment and scaling | `<integrationId>@<version>` |
+
+One address reaches anything: `orders@7/flow/intake/step/validate`. Routes,
+notes, stats, traces and agent tool arguments all use it.
+
+The stored source of a version is DIL text (`.dil`): it is the form people
+and models read, and it diffs well. The Factory never parses DIL itself. The
+workbench converts it to canonical DIL JSON (`dif_convert`), and the graph the
+canvas shows is derived from that JSON: steps and link ids inside a flow,
+channel names between flows.
+
+### 4.2 Factory database
+
+SQLite (`modernc.org/sqlite`, WAL) on a volume, one Factory replica, behind a
+`Store` interface. It is the cleanest fit while there is one replica, and the
+Factory can afford to be a single replica because the data plane does not
+depend on it. Postgres is the second implementation of the same interface
+when the Factory itself must be highly available (slice 6, optional).
+
+| Table | Holds |
+|---|---|
+| `integration` | id, name, labels, desired state, desired replicas, min and max, scalability class, placement, trace profile |
+| `version` | Immutable: number, DIL text, canonical JSON, SHA-256, parent, author (a user or an agent session), message, validation report, capability manifest, canvas layout |
+| `deployment` | Which version went out when, by whom, through which change request, with what result |
+| `change_request` | A proposed mutation: kind, payload, payload hash, status, who asked, who decided |
+| `note` | Markdown on an address (integration, flow or step), human or AI |
+| `chat_session`, `chat_message` | Conversations, with their tool calls |
+| `stat_rollup`, `counter_checkpoint` | Per integration and flow, one row per minute; last counts seen per pod |
+| `audit_log` | Every mutation and every payload view |
+
+What is deliberately not in it: what runs (Kubernetes and the runtimes say),
+runtime tokens (Kubernetes Secrets), and message payloads.
+
+### 4.3 Provenance without bloat
+
+**The runtime is the provenance store. The Factory is a query router.**
+
+- Capture is DIF's message history: per step what changed, not a copy of the
+  message, with a snapshot at the start of an execution and every 32 changes.
+  It is written through a buffer to disk, bounded by `maxBytes` and
+  `retention`, and a value above `maxValueBytes` is recorded as omitted. Memory
+  holds a write buffer, not messages. A flow that is not recorded pays nothing.
+- Each pod keeps its own history in its `emptyDir`: a bounded ring on disk
+  that dies with the pod. Durable integrations keep it on their volume.
+- A trace query fans out to the pods of the integration (`/history`, filtered,
+  capped), and the Factory merges by time. A message and its whole execution
+  are on one pod, because channels are process-local. A trace reference is
+  therefore `(integration, pod, state id)`.
+- A payload is fetched only when someone opens a node, from the pod that has
+  it (R1), streamed through the Factory, never stored there.
+- Numbers for the sidebar come from `/analytics`, which holds counts and
+  durations and never a value.
+
+The Factory keeps no index of transitions. At 1,000 messages a second through
+six steps that would be 6,000 rows a second into SQLite, and it would
+duplicate the largest data set in the system.
+
+**Trace profile per integration**, rendered into `service.json`:
+
+| Profile | History | For |
+|---|---|---|
+| `off` | none | Hot paths where nothing is inspected |
+| `marked` | only flows with `history: true` | Default for high volume |
+| `all` | every flow, 512 MiB, 24 h, `maxValueBytes` 256 KiB | Default for a new integration |
+
+**The bottleneck to expect.** The window a pod can show is roughly `maxBytes`
+divided by (messages per second times bytes recorded per execution), and every
+step that replaces the body records the new body. A flow that rewrites a 2 KB
+body three times at 100 messages a second fills 512 MiB in well under an hour.
+This is an estimate; slice 5 measures it with DIF's own benchmark flows and
+shows the real window in the UI. The levers are the profile, `maxValueBytes`
+(an omitted body cannot be replayed), and R4. The `emptyDir` size limit must
+stay above `maxBytes` plus the channel journal, or the kubelet evicts the pod.
+
+Other limits that reach the UI: a replay request reads the retained history
+once (slow on a large one), a search on a key that is not in `indexKeys`
+scans, and a pod that is gone took its traces with it. Each shows as a state
+in Trace mode (expired, omitted, searching), not as an error.
+
+**Payloads are sensitive.** The history holds inbound `Authorization` headers.
+So: the inspect token is per integration, payload views are a permission of
+their own and are audited, and the agent sees no payload unless the user
+shares one (section 6).
+
+## 5. Frontend: Svelte 5 and Svelte Flow
+
+A SvelteKit single-page app (static adapter), embedded in the Factory binary
+for release and served by Vite with a proxy in development. Types and the API
+client are generated from `api/openapi.yaml`. The subagent that builds a
+canvas reads the documentation of the installed Svelte Flow version first;
+this plan names no API of it.
+
+**State** is a handful of classes with runes in `.svelte.ts` modules, one
+owner per kind of state, no global store library:
+
+| Store | Owns | Fed by |
+|---|---|---|
+| `FleetStore` | Tiles: state, replicas, counts, rates | `/api/events`: a snapshot on connect, then one batched delta a second |
+| `UiStore` | Tile filter and search, selection, mode (design or trace), sidebar tab | The user and the agent's UI directives. Mirrored in the URL |
+| `IntegrationStore` | The open version, its graph, the draft and its diagnostics | REST |
+| `TraceStore` | Execution list, the selected execution, payload cache, live tail | REST and a trace SSE stream |
+| `ChatStore` | Messages, the running turn, pending approvals | The chat stream |
+
+**Main view.** The tile grid, virtualised, with the chat docked beside it and
+reachable from every route. A tile is a pure function of its `FleetStore`
+entry: name, state, Play/Stop, Processed, In flight, Failed, a sparkline. The
+agent filters tiles by writing to `UiStore`, the same way the search box does.
+
+**Canvas.** Two canvases, not one nested graph:
+
+- `/i/[id]`: flows as nodes, edges from the channels between them.
+- `/i/[id]/f/[flow]`: steps as nodes, each with a chip naming its function;
+  router branches and error routes as edges.
+
+Semantic zoom is a drill: zooming into a flow node past a threshold, or
+double-clicking it, navigates to its canvas with a fit animation, and zooming
+out past the lower threshold returns. Node counts stay small, each level has
+its own layout, and the URL always says where you are. Layout is ELK
+(layered), computed in a worker; positions a user moves are stored with the
+version as layout, never in the DIL.
+
+**Sidebar.** One component for integration, flow and step, keyed by address:
+
+- **Config**: a form generated from the option schema of the function.
+  Required options and options of tier `core` first, the rest under Advanced.
+- **Stats**: throughput, latency percentiles, errors, from the rollups and
+  `/analytics`.
+- **Version**: history and the DIL diff between any two versions.
+- **Notes**: Markdown, human or AI, marked which.
+
+**Design mode.** Edits change the draft (canonical JSON), the workbench
+validates it on a debounce, and diagnostics land on the node and the option
+they name. Save makes a version. An AI edit arrives as a proposed draft and is
+shown as a diff, on the canvas (added, changed, removed nodes) and as text,
+before anything is saved. Limit to state plainly: DIF's printer normalises DIL
+text, so a visual edit does not preserve hand formatting or comments of the
+part it touches.
+
+**Trace mode.** The same canvas, read-only, with an execution list. Selecting
+an execution lights its path; each node shows its processing time and status.
+Opening a node splits the inspector: input left, output right, a diff toggle,
+headers under the body. From there: Replay, and Edit and replay, which opens
+the input in an editor and always shows the dry run first. A step that must be
+tested alone runs in the workbench (`dif_trace`), labelled as a sandbox run.
+
+## 6. The agentic factory loop
+
+The agent runs in the Factory, as a loop on the Messages API with tools the
+Factory defines. Its tools are thin wrappers over the same services the REST
+handlers call, so the agent can do nothing the product cannot. The slice 3
+subagent reads the `claude-api` skill and the Go SDK documentation before it
+writes the loop; the model is `claude-opus-5-5` unless you choose another.
+
+| Tier | Tools | Gate |
+|---|---|---|
+| Read | `fleet_list`, `integration_get`, `stats_query`, `errors_list`, `analytics_query`, `history_search` (transitions only), `rollout_status`, `catalog_search`, `catalog_get`, `dil_validate`, `dil_describe`, `dil_test`, `dil_trace`, `version_diff` | None |
+| UI | `ui_filter_tiles`, `ui_open`, `ui_highlight` | None; they run in the browser |
+| Draft | `draft_save` (validates and stores a draft version, answers diagnostics and a diff summary), `note_add` | None; nothing running changes |
+| Mutate | `deploy`, `set_state` (play, stop), `scale`, `rollback`, `replay`, `archive` | A change request a human approves |
+| Sensitive read | `trace_payload_get` | The user shares that payload in the conversation |
+
+The authoring tools are DIF's own MCP tools on the workbench, passed through
+by an allow list: they are already sized for a context window and already
+refuse to return option values.
+
+**Human in the loop, enforced by the server, not by the prompt:**
+
+1. A mutating tool executes nothing. It creates a change request and answers
+   its id.
+2. The change request carries what the human needs: the DIL diff, the
+   validation and test results, the capability manifest and what it adds over
+   the running version (new hosts, files, environment variables), the scale
+   bounds, and for a replay its dry run.
+3. The chat shows it as a card. Approve is a REST call with the user's own
+   session and the hash of the payload that was shown; a payload that changed
+   since cannot be approved.
+4. The Factory executes, and the result goes back to the agent as the tool
+   result. Reject goes back the same way.
+
+Guardrails beyond the approval: the Factory's Kubernetes role reaches one
+namespace and a fixed set of resource kinds; each integration runs with
+`--sandbox` and only the grants of its approved manifest, so a prompt
+injection cannot make a deployed flow reach a host nobody approved; replica
+and integration quotas; error texts and payloads are marked as data in tool
+results; every tool call is audited; a token budget per session.
+
+The same tools, with the same tiers, are served as an MCP endpoint of the
+Factory in slice 6, for agents outside the UI.
+
+## 7. Roadmap: six vertical slices
+
+Each slice ends in something a person can click through and an acceptance
+script that proves it. Slices run in order; 5R can start as soon as it is
+approved, in parallel with slices 2 to 4, because it lives in another
+repository.
+
+### Slice 1: one runtime, live tiles
+
+Demo: `aif serve` with one integration seeded from DIF's timer example. The
+tile counts up. Stop freezes it, Play resumes it. Kill the runtime: the tile
+is degraded within 5 seconds.
+
+- **Contract (lead):** `api/openapi.yaml` v0, the SSE event types, `/status`
+  fixtures recorded from a real `dif`.
+- **1A backend:** `cmd/aif`, `store` with migrations, the monitor client, the
+  `Orchestrator` interface with the `process` implementation (starts local
+  `dif run` processes; development only), the poller with counter rollups,
+  REST for list, get, play, stop, the SSE hub.
+- **1B web:** the SvelteKit app, the generated client, `FleetStore`, the tile
+  grid, Play/Stop, a connection banner, the chat dock as an empty shell.
+- **Acceptance:** the demo as a Playwright run against a real `dif` binary;
+  table tests for a counter reset; a poller test against a fake runtime; no
+  goroutine left after shutdown.
+
+### Slice 2: DIL, versions and the canvas in Design mode
+
+Demo: import DIF's multi-flow program example. The integration canvas shows
+its flows; drill into one and see its steps; open a step, change an option,
+save version 2, read the diff, deploy it. An invalid option shows its
+diagnostic on the node and cannot be deployed.
+
+- **2A backend:** a minimal MCP client (one JSON-RPC POST per call), the
+  workbench as a second local process, the `dil` package (graph model,
+  addresses), versions, the validate, convert, describe and catalog routes,
+  notes, the deploy pipeline (validate, render, apply, watch, record), stats
+  per flow.
+- **2B web:** the two canvases, ELK layout, the drill, breadcrumbs, the
+  sidebar with its four tabs, the schema form, the diff viewer, draft state.
+  The Trace switch is there and disabled.
+- **Acceptance:** the demo; a round trip test (text to JSON to graph to JSON
+  to text) over every DIF example that builds; the graph of a known program
+  matches a golden file.
+
+### Slice 3: the agent, with approvals
+
+Demo: "show me what is failing" filters the tiles. "Why is orders failing?"
+gets an answer from errors and analytics. "Build an integration that polls
+this API every minute and posts to that one" gets a draft, a diff, validation
+and test results and a capability manifest; Approve deploys it, Reject changes
+nothing.
+
+- **3A backend:** the loop, the tool registry with tiers, change requests,
+  chat persistence, the chat stream, audit.
+- **3B web:** the chat dock, streaming, tool call chips, the approval card
+  with the diff, UI directives.
+- **3C evals:** scripted conversations against a fake model for deterministic
+  tests, and a small live set (create, diagnose, refuse).
+- **Acceptance:** the demo; a test that no tool path reaches a mutation
+  without an approved change request; a test that an approval of a changed
+  payload is refused; an injected instruction in an error text is not
+  followed.
+
+### Slice 4: Kubernetes, many runtimes
+
+Demo on a local cluster: three integrations are three Deployments. Scale one
+to three pods and its tile sums them. Delete a pod: it returns and no count
+goes backwards. Deploy a version that cannot start: it is reverted and the
+tile says why. Delete the Factory pod: messages keep flowing, and the Factory
+returns showing the same fleet. A timer integration refuses a second replica.
+
+- **4A orchestrator:** the `kubernetes` implementation: render, server-side
+  apply, informers, the rollout watcher, the automatic revert, the
+  scalability class.
+- **4B deploy:** manifests for the Factory, the workbench, the role, the
+  network policies; the script that builds the runtime image from `../dif`.
+- **4C fleet and web:** per-pod polling with the worker pool and the two
+  intervals, delta batching; replica badge, scale control, rollout progress,
+  the pod list in the sidebar; the `scale` and `rollout_status` tools.
+- **Acceptance:** the demo as a script against the cluster; orchestrator unit
+  tests against a fake clientset; a poll of 300 fake pods stays inside its
+  interval.
+
+### Slice 5: Trace mode and replay
+
+- **5R runtime (in `../dif`):** R1 and R2, planned and approved there.
+- **5A backend:** the trace router (fan out, merge, references), the payload
+  proxy with its permission and audit, replay with a mandatory dry run, the
+  sandbox step test.
+- **5B web:** Trace mode on both canvases as section 5 describes, with the
+  expired, omitted and searching states.
+- **5C agent:** `history_search`, `replay` behind approval, payload sharing.
+
+Demo: a message fails at a step. Trace mode shows its path and times; the
+failed node shows its input; edit a header, see the dry run, replay; the
+history shows the failure and the replay under one message id. Measured in
+this slice: the history window at 10, 100 and 1,000 messages a second.
+
+### Slice 6: the swarm
+
+- The autoscaler, with bounds and cooldown.
+- A sentinel agent on a schedule: it triages failing or backed-up
+  integrations and files change requests. It approves nothing; a policy may
+  auto-approve a named narrow class (a scale inside the bounds).
+- The Factory's own MCP endpoint.
+- Pooled placement: several small integrations in one runtime (`--dir` over a
+  projected volume), for cost.
+- OIDC and roles (viewer, operator, approver, payload reader); egress
+  policies generated from capability manifests; R4.
+- Optional: Postgres and leader election for a highly available Factory.
+- A load test: 100 integrations on 300 pods, tiles within 3 seconds of the
+  runtime.
+
+## 8. How subagents build it
+
+The lead is the main Claude Code session. It owns this plan, writes the
+contract, briefs, reviews, merges and runs the acceptance script. It writes no
+feature code of a work package.
+
+Per slice:
+
+1. **Contract commit on `main`, by the lead**: the OpenAPI changes, the event
+   types, fixtures. Everything two packages share is decided here, so that
+   packages do not negotiate with each other.
+2. **One implementer subagent per work package**, each in a git worktree of
+   its own on a branch `aif/<slice>-<package>`, packages of a slice in
+   parallel. A package owns its paths (`internal/` and `cmd/` for backend,
+   `web/` for web, `deploy/`, `e2e/`); no two packages of a slice touch the
+   same file.
+3. **Each package ends green**: `gofmt -l .`, `go vet ./...` and
+   `go test -count=1 ./...` for Go (the race detector in WSL, as DIF does);
+   `npm run check`, `npm test` and `npm run build` for web.
+4. **A reviewer subagent with a fresh context** gets the diff and the slice's
+   section of this plan, not the implementer's summary.
+5. **Merge with `--no-ff`**, backend first, and the lead runs the slice's
+   acceptance script on `main`. A slice is done when that script passes, not
+   when its packages say so.
+6. **The lead records** in this file what the slice decided differently, as
+   DIF's plans do.
+
+A brief names: the goal in one paragraph; the paths the package owns; the
+contract files and the DIF documents to read; what is out of scope; the
+commands that must pass; and that a conflict between this plan and what DIF
+actually does is reported, not worked around.
+
+Repository layout:
+
+```
+cmd/aif/            the Factory binary
+internal/           api, agent, dil, fleet, orchestrator/{process,kube},
+                    runtime (monitor and MCP clients), store, trace
+api/openapi.yaml    the contract
+web/                the SvelteKit app
+deploy/             manifests
+e2e/                acceptance scripts
+docs/               this plan, later the reference
+```
+
+## 9. Decisions to confirm
+
+| | Decision | Recommended | Alternative |
+|---|---|---|---|
+| D1 | How a runtime gets its flows | File mode, immutable versioned Secrets, rollouts (3.2) | Gateway pushes: per-flow pause and instant installs, but pods with state and a Factory the data plane depends on |
+| D2 | Factory language and database | Go; SQLite behind an interface | Postgres from day one, if the Factory must be highly available at once |
+| D3 | CRD and operator | Not in this plan | An `Integration` CRD from slice 4, if GitOps or `kubectl` must be able to deploy |
+| D4 | Where the agent loop runs | In the Factory, on the Messages API, `claude-opus-5-5` | Anthropic's Managed Agents hosting the loop, with the Factory's tools as custom tools: less loop code, session history kept at Anthropic |
+| D5 | Payloads over HTTP from a runtime (R1) | Yes, behind a token of its own | On a listener of its own, if the monitor port must stay value-free |
+| D6 | Local cluster for slice 4 | kind | k3d, or a shared development cluster. Either needs Docker on the development machine |
+
+## 10. Risks
+
+- **The history window is shorter than people expect** at volume (4.3).
+  Measured in slice 5; shown in the UI instead of hidden.
+- **Singleton integrations have a gap on every deploy** (`Recreate`), and a
+  version that validates can still fail to start (a port, an unreachable
+  system). The automatic revert bounds the gap; it does not remove it.
+- **Visual editing normalises DIL text** (section 5). If hand-written text
+  must survive, canvas edits have to become text patches, which is a larger
+  piece of work.
+- **1 MiB per Secret.** A program with large embedded resources (XSLT,
+  schemas) needs several Secrets in a projected volume; the renderer splits by
+  document from the start.
+- **Runtime changes need approval in another repository.** Slices 1 to 4 need
+  none. Slice 5 is blocked on R1.
+- **This plan read DIF's documentation, not all of its code.** The first task
+  of every backend package is to check the DIF behaviour it builds on against
+  a running `dif`, and to report a difference.
+- **The agent can be wrong with confidence.** Nothing it proposes runs without
+  the workbench's validation and a human's approval, and every deployed flow
+  is bounded by its capability grants.
