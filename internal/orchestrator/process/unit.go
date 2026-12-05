@@ -46,7 +46,7 @@ type child struct {
 }
 
 func newUnit(o *Orchestrator, id string) *unit {
-	dir := filepath.Join(o.cfg.Dir, id)
+	dir := filepath.Join(o.cfg.Dir, unitDir(id))
 	return &unit{
 		o:    o,
 		id:   id,
@@ -194,10 +194,7 @@ func (u *unit) run(ctx context.Context) {
 					continue
 				}
 				portRetries = 0
-				if !cur.readySince.IsZero() && cfg.Now().Sub(cur.readySince) >= cfg.StableAfter {
-					wait.reset()
-				}
-				delay := wait.next()
+				delay := wait.afterExit(cur.readySince, cfg.Now(), cfg.StableAfter)
 				u.log.Warn("runtime exited", "reason", reason, "restart_in_ms", delay.Milliseconds())
 				u.set(u.instance(cur.version, orchestrator.PhaseExited, cur, starts-1, reason))
 				retry = time.NewTimer(delay)

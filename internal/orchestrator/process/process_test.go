@@ -2,6 +2,7 @@ package process
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -170,7 +171,7 @@ func awaitDead(t *testing.T, pid int) {
 
 func readLog(t *testing.T, cfg Config, id string) string {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join(cfg.Dir, id, "runtime.log"))
+	b, err := os.ReadFile(filepath.Join(cfg.Dir, unitDir(id), "runtime.log"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +189,7 @@ func TestStartStopAndStartAgain(t *testing.T) {
 		t.Fatalf("instance: %+v", in)
 	}
 	h.awaitReady(in.MonitorURL)
-	if got := filepath.Join(cfg.Dir, "orders", "v1", "integration.json"); !fileExists(got) {
+	if got := filepath.Join(cfg.Dir, "i-orders", "v1", "integration.json"); !fileExists(got) {
 		t.Errorf("document not written at %s", got)
 	}
 	first := h.pid("orders")
@@ -364,9 +365,25 @@ func TestCloseKillsWhenItCannotWait(t *testing.T) {
 func TestApplyRefusesAnUnsafeID(t *testing.T) {
 	h := newHarness(t, fakeConfig(t))
 	for _, id := range []string{"", ".", "..", "a/b", `a\b`, "c:", "../up"} {
-		if err := h.o.Apply(context.Background(), orchestrator.Spec{IntegrationID: id, Version: 1, Replicas: 1}); err == nil {
-			t.Errorf("apply with id %q was accepted", id)
+		err := h.o.Apply(context.Background(), orchestrator.Spec{IntegrationID: id, Version: 1, Replicas: 1})
+		if !errors.Is(err, orchestrator.ErrRefused) {
+			t.Errorf("apply with id %q: %v, want a refusal", id, err)
 		}
+	}
+}
+
+// TestReservedWindowsNamesRun runs integrations whose ids are names Windows
+// reserves for devices: the contract allows them, so they must work.
+func TestReservedWindowsNamesRun(t *testing.T) {
+	testutil.CheckGoroutines(t)
+	h := newHarness(t, fakeConfig(t))
+	ids := []string{"con", "nul", "aux", "prn", "com1", "lpt9"}
+	for _, id := range ids {
+		h.apply(id, 1, runtimetest.Script{}.Source())
+	}
+	for _, id := range ids {
+		in := h.await(id, "a running instance", phase(orchestrator.PhaseRunning))[0]
+		h.awaitReady(in.MonitorURL)
 	}
 }
 

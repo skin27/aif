@@ -256,7 +256,7 @@ func TestServeStopsInOrder(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	seen = processed(summary(base))
-	raw, err := os.ReadFile(filepath.Join(data, "runtimes", "ticker", "work", runtimetest.PIDFile))
+	raw, err := os.ReadFile(filepath.Join(data, "runtimes", "i-ticker", "work", runtimetest.PIDFile))
 	if err != nil {
 		t.Fatal(err)
 	}

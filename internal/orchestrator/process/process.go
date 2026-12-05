@@ -22,7 +22,7 @@ import (
 type Config struct {
 	// DifBin is the dif executable.
 	DifBin string
-	// Dir holds one directory per integration: the documents of its
+	// Dir holds one directory per integration, i-<id>: the documents of its
 	// versions, the working directory of its runtime and the runtime's log.
 	Dir string
 	// StopTimeout is the drain budget given to a runtime (its
@@ -169,7 +169,7 @@ func (o *Orchestrator) Apply(ctx context.Context, spec orchestrator.Spec) error 
 		return err
 	}
 	if !safeName(spec.IntegrationID) {
-		return fmt.Errorf("integration id %q cannot name a directory", spec.IntegrationID)
+		return fmt.Errorf("integration id %q cannot name a directory: %w", spec.IntegrationID, orchestrator.ErrRefused)
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -190,9 +190,14 @@ func (o *Orchestrator) Apply(ctx context.Context, spec orchestrator.Spec) error 
 	return nil
 }
 
-// safeName reports whether an integration id is one plain path element.
+// unitDir is the name of the directory of an integration under Config.Dir.
+// The prefix keeps an id that is a reserved name on Windows (con, nul,
+// com1, ...) from being one.
+func unitDir(id string) string { return "i-" + id }
+
+// safeName reports whether an integration id makes one plain path element.
 func safeName(id string) bool {
-	return id != "" && id != "." && id != ".." && !strings.ContainsAny(id, `/\:`) && filepath.IsLocal(id)
+	return id != "" && id != "." && id != ".." && !strings.ContainsAny(id, `/\:`) && filepath.IsLocal(unitDir(id))
 }
 
 // Events implements orchestrator.Orchestrator.

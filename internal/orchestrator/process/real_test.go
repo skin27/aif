@@ -63,7 +63,7 @@ func TestRealRuntime(t *testing.T) {
 	h.apply("ticker", 1, string(source))
 	first := h.await("ticker", "a running instance", phase(orchestrator.PhaseRunning))[0]
 	h.awaitReady(first.MonitorURL)
-	if _, err := os.Stat(filepath.Join(cfg.Dir, "ticker", "v1", "integration.json")); err != nil {
+	if _, err := os.Stat(filepath.Join(cfg.Dir, "i-ticker", "v1", "integration.json")); err != nil {
 		t.Errorf("document: %v", err)
 	}
 	awaitCompleted(first.MonitorURL, 2)

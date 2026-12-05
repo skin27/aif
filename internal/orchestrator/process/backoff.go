@@ -27,6 +27,17 @@ func (b *backoff) next() time.Duration {
 
 func (b *backoff) reset() { b.cur = 0 }
 
+// afterExit is the wait before a runtime that exited at now is started
+// again. A runtime that had been ready since readySince for at least
+// stableAfter ran well: its exit is a new failure, and the wait starts at
+// min again. Zero readySince means it never was ready.
+func (b *backoff) afterExit(readySince, now time.Time, stableAfter time.Duration) time.Duration {
+	if !readySince.IsZero() && now.Sub(readySince) >= stableAfter {
+		b.reset()
+	}
+	return b.next()
+}
+
 // maxPortRetries is how often in a row a runtime that lost the race for its
 // monitor port is started again at once, before its exit counts as a
 // failure.

@@ -93,6 +93,38 @@ func TestBackoff(t *testing.T) {
 	}
 }
 
+func TestBackoffAfterExit(t *testing.T) {
+	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	stable := 10 * time.Second
+	type exit struct {
+		readyFor time.Duration // -1: never ready
+		want     time.Duration
+	}
+	tests := []struct {
+		name  string
+		exits []exit
+	}{
+		{"never ready: doubling", []exit{{-1, 1}, {-1, 2}, {-1, 4}, {-1, 8}}},
+		{"ready briefly: doubling", []exit{{-1, 1}, {time.Second, 2}, {9 * time.Second, 4}}},
+		{"ready long enough: from the start again", []exit{{-1, 1}, {-1, 2}, {-1, 4}, {stable, 1}, {-1, 2}}},
+		{"stable every time", []exit{{time.Minute, 1}, {time.Minute, 1}, {time.Minute, 1}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b := backoff{min: time.Second, max: 30 * time.Second}
+			for i, e := range tt.exits {
+				var since time.Time
+				if e.readyFor >= 0 {
+					since = now.Add(-e.readyFor)
+				}
+				if got := b.afterExit(since, now, stable); got != e.want*time.Second {
+					t.Fatalf("exit %d: wait %v, want %v", i, got, e.want*time.Second)
+				}
+			}
+		})
+	}
+}
+
 func TestLostPort(t *testing.T) {
 	tests := []struct {
 		reason string
