@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
+	import { marks, type Emphasis } from '#lib/emphasis.ts';
 	import { formatCount, formatExact, isCompact } from '#lib/format.ts';
 
 	interface Props {
@@ -7,19 +8,26 @@
 		value: number;
 		/** Names the count for tests: `data-count`. */
 		name: string;
+		/** Which changes are marked; see `marks`. */
+		emphasis: Emphasis;
 	}
 
-	let { label, value, name }: Props = $props();
+	let { label, value, name, emphasis }: Props = $props();
 
 	// A change is marked by a brief emphasis. Two identical animations take
 	// turns, so that a change during the emphasis starts it again. The first
 	// value a tile is given is not a change.
 	let turn = $state(0);
 	let seen: number | undefined;
+	let lastMarkedAt: number | undefined;
 
 	$effect(() => {
 		const next = value;
-		if (seen !== undefined && next !== seen) turn = untrack(() => turn) === 1 ? 2 : 1;
+		const now = performance.now();
+		if (seen !== undefined && marks(emphasis, { previous: seen, next, now, lastMarkedAt })) {
+			turn = untrack(() => turn) === 1 ? 2 : 1;
+			lastMarkedAt = now;
+		}
 		seen = next;
 	});
 </script>

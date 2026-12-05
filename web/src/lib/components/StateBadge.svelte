@@ -4,10 +4,15 @@
 
 	interface Props {
 		state: IntegrationState;
+		/**
+		 * Never moves: for a badge that names a state rather than shows one,
+		 * such as a filter chip. Only a tile that is starting may spin.
+		 */
+		still?: boolean;
 	}
 
 	// Not named `state` here: that would shadow the rune.
-	let { state: current }: Props = $props();
+	let { state: current, still = false }: Props = $props();
 </script>
 
 <!-- A word and a shape; each state has its own shape, so colour is never the only cue. -->
@@ -18,7 +23,7 @@
 		{:else if current === 'stopped'}
 			<rect x="3.5" y="3.5" width="9" height="9" rx="1.5" fill="none" stroke="currentColor" stroke-width="2" />
 		{:else if current === 'starting'}
-			<g class="turn">
+			<g class:turn={!still}>
 				<circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="2" opacity="0.3" />
 				<path d="M8 2.5a5.5 5.5 0 0 1 5.5 5.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
 			</g>

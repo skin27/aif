@@ -45,8 +45,13 @@ export interface Api {
 	health(): Promise<Answer<'/api/health', 'get', 200>>;
 	listIntegrations(): Promise<Answer<'/api/integrations', 'get', 200>>;
 	getIntegration(id: string): Promise<Answer<'/api/integrations/{id}', 'get', 200>>;
-	play(id: string): Promise<Answer<'/api/integrations/{id}/play', 'post', 202>>;
-	stop(id: string): Promise<Answer<'/api/integrations/{id}/stop', 'post', 202>>;
+	/**
+	 * Play and Stop answer the summary as it is then, or `undefined` when the
+	 * Factory accepted the command with a body that cannot be read: what
+	 * follows arrives on the stream either way.
+	 */
+	play(id: string): Promise<Answer<'/api/integrations/{id}/play', 'post', 202> | undefined>;
+	stop(id: string): Promise<Answer<'/api/integrations/{id}/stop', 'post', 202> | undefined>;
 	stats(
 		id: string,
 		query?: QueryOf<'/api/integrations/{id}/stats'>,
@@ -55,6 +60,11 @@ export interface Api {
 }
 
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
+
+export interface ApiOptions {
+	/** How long Play or Stop may wait for an answer before it is a problem, in milliseconds. */
+	commandTimeout?: number;
+}
 
 function isProblem(value: unknown): value is Problem {
 	return (
@@ -85,18 +95,23 @@ function fill(path: string, params: Record<string, string>): string {
 	return path.replace(/\{(\w+)\}/g, (_, name: string) => encodeURIComponent(params[name] ?? ''));
 }
 
-function isAbort(error: unknown): boolean {
-	return error instanceof Error && error.name === 'AbortError';
+function isNamed(error: unknown, name: string): boolean {
+	return typeof error === 'object' && error !== null && (error as { name?: unknown }).name === name;
 }
 
-export function createApi(fetchFn: Fetch = (input, init) => fetch(input, init)): Api {
+export function createApi(
+	fetchFn: Fetch = (input, init) => fetch(input, init),
+	options: ApiOptions = {}
+): Api {
+	const commandTimeout = options.commandTimeout ?? 15_000;
+
 	async function call(
 		method: 'GET' | 'POST',
 		path: string,
 		params: Record<string, string>,
 		query: object = {},
 		signal?: AbortSignal
-	): Promise<unknown> {
+	): Promise<Response> {
 		const search = new URLSearchParams();
 		for (const [key, value] of Object.entries(query)) {
 			if (value !== undefined && value !== null) search.set(key, String(value));
@@ -111,7 +126,14 @@ export function createApi(fetchFn: Fetch = (input, init) => fetch(input, init)):
 				signal
 			});
 		} catch (error) {
-			if (isAbort(error)) throw error;
+			if (isNamed(error, 'TimeoutError')) {
+				throw new ApiError({
+					title: 'The Factory did not answer in time',
+					status: 0,
+					detail: `No answer within ${Math.round(commandTimeout / 1000)} seconds. The command may still take effect.`
+				});
+			}
+			if (isNamed(error, 'AbortError')) throw error;
 			throw new ApiError({
 				title: 'The Factory cannot be reached',
 				status: 0,
@@ -119,20 +141,31 @@ export function createApi(fetchFn: Fetch = (input, init) => fetch(input, init)):
 			});
 		}
 		if (!response.ok) throw new ApiError(await problemOf(response));
-		return response.json();
+		return response;
 	}
 
-	function get<Path extends Read>(
+	/** A query: its answer is needed, so an answer that is not JSON fails. */
+	async function get<Path extends Read>(
 		path: Path,
 		params: Record<string, string> = {},
 		query?: QueryOf<Path>,
 		signal?: AbortSignal
 	) {
-		return call('GET', path, params, query, signal) as Promise<Answer<Path, 'get', 200>>;
+		const response = await call('GET', path, params, query, signal);
+		return (await response.json()) as Answer<Path, 'get', 200>;
 	}
 
-	function post<Path extends Command>(path: Path, params: Record<string, string>) {
-		return call('POST', path, params) as Promise<Answer<Path, 'post', 202>>;
+	/**
+	 * A command: it may not hang for ever, and once it is accepted a body
+	 * that cannot be read does not undo that.
+	 */
+	async function post<Path extends Command>(path: Path, params: Record<string, string>) {
+		const response = await call('POST', path, params, {}, AbortSignal.timeout(commandTimeout));
+		try {
+			return JSON.parse(await response.text()) as Answer<Path, 'post', 202>;
+		} catch {
+			return undefined;
+		}
 	}
 
 	return {

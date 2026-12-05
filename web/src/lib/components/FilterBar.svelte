@@ -41,7 +41,7 @@
 				data-empty={counts[option] === 0 ? '' : undefined}
 				onclick={() => ui.toggleState(option)}
 			>
-				<StateBadge state={option} />
+				<StateBadge state={option} still />
 				<span class="n">{counts[option]}</span>
 			</button>
 		{/each}

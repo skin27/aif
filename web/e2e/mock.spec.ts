@@ -61,6 +61,21 @@ test.describe('the grid', () => {
 		await expect(page.getByTestId('shown')).toHaveText('6 integrations');
 	});
 
+	test('spins only for a tile that is starting, never for the filter chip', async ({ page, request }) => {
+		await openFleet(page);
+		const running = (locator: Locator) =>
+			locator.evaluate((element) => element.getAnimations({ subtree: true }).filter((a) => a.playState === 'running').length);
+		const chip = page.locator('[data-state-filter="starting"]');
+		await expect(chip).toBeVisible();
+		expect(await running(chip)).toBe(0);
+
+		await hook(request, 'post', 'integrations/invoices/state', { state: 'starting' });
+		const badge = tile(page, 'invoices').locator('.badge');
+		await expect(badge).toHaveText('Starting');
+		expect(await running(badge)).toBeGreaterThan(0);
+		expect(await running(chip)).toBe(0);
+	});
+
 	test('offers Play or Stop by the desired state', async ({ page }) => {
 		await openFleet(page);
 
@@ -107,6 +122,42 @@ test.describe('the grid', () => {
 		await expect(chart.locator('path.line')).toHaveAttribute('d', /^M[\d.]+,[\d.]+( L[\d.]+,[\d.]+){50,}$/);
 	});
 
+	test('fetches the stats of tiles on screen and just below the fold, not further', async ({ page, request }) => {
+		// Six rows of three: most of them below the fold of a low window.
+		for (let n = 1; n <= 12; n++) {
+			const id = `zz-${String(n).padStart(2, '0')}`;
+			await hook(request, 'put', `integrations/${id}`, { name: `Zz ${id}`, state: 'stopped' });
+		}
+		const asked = new Set<string>();
+		page.on('request', (r) => {
+			const match = /\/api\/integrations\/([^/]+)\/stats/.exec(r.url());
+			if (match) asked.add(match[1]!);
+		});
+		await page.setViewportSize({ width: 1440, height: 600 });
+		await openFleet(page);
+		await expect(page.getByTestId('tile')).toHaveCount(18);
+		await expect.poll(() => asked.size).toBeGreaterThan(0);
+		await page.waitForTimeout(500);
+
+		// How far below the bottom of the scroller each tile starts.
+		const below = await page.evaluate(() => {
+			const scroller = document.querySelector('[data-tile-scroller]')!.getBoundingClientRect();
+			return [...document.querySelectorAll<HTMLElement>('[data-testid="grid"] > li')].map((cell) => ({
+				id: cell.dataset.id!,
+				below: cell.getBoundingClientRect().top - scroller.bottom
+			}));
+		});
+		const nearby = below.filter((cell) => cell.below < 200).map((cell) => cell.id);
+		const far = below.filter((cell) => cell.below > 280).map((cell) => cell.id);
+		// The test means something only when both kinds exist, and some of
+		// the nearby tiles are below the fold.
+		expect(below.some((cell) => cell.below > 0 && cell.below < 200)).toBe(true);
+		expect(far.length).toBeGreaterThan(0);
+
+		expect(nearby.filter((id) => !asked.has(id))).toEqual([]);
+		expect(far.filter((id) => asked.has(id))).toEqual([]);
+	});
+
 	test('adds a tile for a new integration and drops the tile of one that is gone', async ({ page, request }) => {
 		await openFleet(page);
 
@@ -134,6 +185,26 @@ test.describe('live counts', () => {
 		expect(await processed.evaluate((element) => getComputedStyle(element).animationName)).not.toBe('none');
 		// What does not change is not marked.
 		await expect(tile(page, 'invoices').locator('[data-count="processed"]')).not.toHaveClass(/mark-/);
+	});
+
+	test('a busy tile is calm: In flight is never marked, Processed at most once in five seconds', async ({ page }) => {
+		await openFleet(page);
+		const orders = tile(page, 'orders');
+		// Orders changes four times a second: every change of In flight and Processed.
+		const inFlight = await recordAttribute(orders.locator('[data-count="inFlight"]'), 'class');
+		const processed = await recordAttribute(orders.locator('[data-count="processed"]'), 'class');
+		const failedBefore = await count(orders, 'failed');
+
+		// On purpose a plain wait: what is measured is how often it glows in it.
+		await page.waitForTimeout(6000);
+
+		expect((await inFlight()).filter((value) => /mark-/.test(value ?? ''))).toEqual([]);
+		const marks = (await processed()).filter((value) => /mark-/.test(value ?? '')).length;
+		expect(marks).toBeGreaterThanOrEqual(1);
+		expect(marks).toBeLessThanOrEqual(2);
+		// Orders fails now and then: a new failure is marked.
+		await expect.poll(() => count(orders, 'failed'), { timeout: 20_000 }).toBeGreaterThan(failedBefore);
+		await expect(orders.locator('[data-count="failed"]')).toHaveClass(/mark-[ab]/);
 	});
 
 	test('nothing animates under prefers-reduced-motion', async ({ page }) => {
@@ -447,10 +518,24 @@ test.describe('the filter', () => {
 		await expect(page).toHaveURL(/\/$/);
 	});
 
-	test('goes back and forward with the history', async ({ page }) => {
+	test('goes back and forward with the history, in the same page', async ({ page }) => {
 		await openFleet(page);
-		await page.goto('/?q=ticker');
+		// A link inside the app is a client-side navigation: the router pushes
+		// an entry, and back and forward stay in this document. The marker
+		// proves that no page was loaded again.
+		await page.evaluate(() => {
+			(window as Window & { __samePage?: boolean }).__samePage = true;
+			const link = document.createElement('a');
+			link.href = '/?q=ticker';
+			link.textContent = 'Only the ticker';
+			link.dataset.testid = 'link';
+			link.style.cssText = 'position: fixed; left: 0; bottom: 0; z-index: 9';
+			document.getElementById('app')!.append(link);
+		});
+		await page.getByTestId('link').click();
+		await expect(page).toHaveURL(/\?q=ticker$/);
 		await expect(page.getByTestId('tile')).toHaveCount(1);
+		await expect(page.getByRole('searchbox')).toHaveValue('ticker');
 
 		await page.goBack();
 		await expect(page.getByTestId('tile')).toHaveCount(6);
@@ -459,6 +544,8 @@ test.describe('the filter', () => {
 		await page.goForward();
 		await expect(page.getByTestId('tile')).toHaveCount(1);
 		await expect(page.getByRole('searchbox')).toHaveValue('ticker');
+
+		expect(await page.evaluate(() => (window as Window & { __samePage?: boolean }).__samePage)).toBe(true);
 	});
 });
 
@@ -497,7 +584,7 @@ test.describe('the keyboard', () => {
 		});
 	}
 
-	test('reaches the filter, every Play and Stop, and the dock, in that order', async ({ page }) => {
+	test('reaches the filter, the dock, then every Play and Stop, in that order', async ({ page }) => {
 		await openFleet(page);
 
 		const order: string[] = [];
@@ -515,13 +602,14 @@ test.describe('the keyboard', () => {
 			'Stopping 0',
 			'Running 3',
 			'Stopped 1',
+			// Before the tiles: with hundreds of them, the dock is still one Tab away.
+			'Assistant',
 			'Stop EDI inbound',
 			'Play Invoice export',
 			'Stop Ledger sync',
 			'Stop Orders intake',
 			'Stop Pricing feed',
-			'Stop Ticker',
-			'Assistant'
+			'Stop Ticker'
 		]);
 	});
 

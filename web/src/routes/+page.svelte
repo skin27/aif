@@ -76,7 +76,11 @@
 	</header>
 
 	<div class="work">
-		<main class="main">
+		<!-- First in the page, last on the screen: the dock is one Tab away
+		     from the filter, not behind every tile. The grid puts it on the right. -->
+		<ChatDock bind:open={dockOpen} />
+
+		<main class="main" data-tile-scroller>
 			<ConnectionBanner
 				connection={fleet.connection}
 				lostAt={fleet.lostAt}
@@ -112,8 +116,6 @@
 				{/if}
 			</div>
 		</main>
-
-		<ChatDock bind:open={dockOpen} />
 	</div>
 </div>
 
@@ -194,7 +196,14 @@
 		}
 	}
 
+	.work > :global(.dock) {
+		grid-column: 2;
+		grid-row: 1;
+	}
+
 	.main {
+		grid-column: 1;
+		grid-row: 1;
 		min-width: 0;
 		overflow-y: auto;
 	}

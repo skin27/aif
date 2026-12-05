@@ -94,6 +94,27 @@ describe('the client', () => {
 		});
 	});
 
+	it('makes a Problem of a command that gets no answer in time', async () => {
+		// A Factory that never answers: only the signal ends the wait.
+		const api = createApi(
+			(_input, init) =>
+				new Promise((_resolve, reject) => {
+					init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+				}),
+			{ commandTimeout: 30 }
+		);
+
+		expect(await problemOf(api.stop('x'))).toMatchObject({
+			title: 'The Factory did not answer in time',
+			status: 0
+		});
+	});
+
+	it('takes an accepted command whose body is empty or not JSON as accepted', async () => {
+		expect(await createApi(answering(202, '')).play('x')).toBeUndefined();
+		expect(await createApi(answering(202, 'Accepted', 'text/plain')).stop('x')).toBeUndefined();
+	});
+
 	it('lets an aborted request stay an abort', async () => {
 		const abort = new DOMException('The operation was aborted.', 'AbortError');
 		const api = createApi(async () => {

@@ -6,7 +6,8 @@
 	import Tile from './Tile.svelte';
 
 	// The grid decides which tiles exist in the page; a tile only draws what it
-	// is given. Today every item is rendered. Windowing for hundreds of tiles
+	// is given. It scrolls inside the nearest `[data-tile-scroller]` ancestor.
+	// Today every item is rendered. Windowing for hundreds of tiles
 	// belongs here and nowhere else: render a slice of `items` between two
 	// spacers, from the scroll position, the column count and a fixed row
 	// height (rows are `--tile-row` tall unless a tile shows a reason). The
@@ -43,7 +44,13 @@
 	// One function for every cell, so that it runs once per cell and not again
 	// when the summary of the cell is replaced. The id comes from the element.
 	const onScreen: Attachment<HTMLElement> = (element) => {
-		observer ??= new IntersectionObserver(seen, { rootMargin: '240px' });
+		// The grid scrolls inside its scroller, not the viewport: observed
+		// against the viewport, the margin would be clipped away and a tile
+		// just below the fold would wait until it is on screen.
+		observer ??= new IntersectionObserver(seen, {
+			root: element.closest('[data-tile-scroller]'),
+			rootMargin: '240px'
+		});
 		observer.observe(element);
 		return () => {
 			observer?.unobserve(element);

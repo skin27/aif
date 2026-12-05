@@ -107,9 +107,11 @@
 		{/if}
 
 		<dl class="counts">
-			<Count label="Processed" name="processed" value={summary.counters.processed} />
-			<Count label="In flight" name="inFlight" value={summary.counters.inFlight} />
-			<Count label="Failed" name="failed" value={summary.counters.failed} />
+			<!-- Processed climbs all day: marked at most once in a while. In flight is
+			     a gauge: never marked. Every new failure is marked. -->
+			<Count label="Processed" name="processed" value={summary.counters.processed} emphasis="calm" />
+			<Count label="In flight" name="inFlight" value={summary.counters.inFlight} emphasis="none" />
+			<Count label="Failed" name="failed" value={summary.counters.failed} emphasis="every" />
 		</dl>
 
 		<p class="foot">
