@@ -17,6 +17,8 @@ type Schema = {
 	properties?: Record<string, Schema>;
 	items?: Schema;
 	allOf?: Schema[];
+	oneOf?: Schema[];
+	additionalProperties?: Schema | boolean;
 	pattern?: string;
 	format?: string;
 	minimum?: number;
@@ -66,6 +68,11 @@ function violations(value: unknown, schema: Schema, at = '$'): string[] {
 	const found: string[] = [];
 	for (const part of s.allOf ?? []) found.push(...violations(value, part, at));
 
+	if (s.oneOf) {
+		const matching = s.oneOf.filter((option) => violations(value, option, at).length === 0).length;
+		if (matching !== 1) found.push(`${at}: matches ${matching} of the oneOf schemas, not one`);
+	}
+
 	if (s.enum && !s.enum.includes(value)) found.push(`${at}: ${JSON.stringify(value)} is not one of ${s.enum.join(', ')}`);
 
 	switch (s.type) {
@@ -82,6 +89,9 @@ function violations(value: unknown, schema: Schema, at = '$'): string[] {
 		case 'number':
 			if (typeof value !== 'number' || !Number.isFinite(value)) return [...found, `${at}: not a number`];
 			break;
+		case 'boolean':
+			if (typeof value !== 'boolean') return [...found, `${at}: not a boolean`];
+			break;
 		case 'array':
 			if (!Array.isArray(value)) return [...found, `${at}: not an array`];
 			value.forEach((item, index) => found.push(...violations(item, s.items ?? {}, `${at}[${index}]`)));
@@ -94,6 +104,11 @@ function violations(value: unknown, schema: Schema, at = '$'): string[] {
 			}
 			for (const [name, property] of Object.entries(s.properties ?? {})) {
 				if (name in record) found.push(...violations(record[name], property, `${at}.${name}`));
+			}
+			if (typeof s.additionalProperties === 'object') {
+				for (const [name, inner] of Object.entries(record)) {
+					if (!(name in (s.properties ?? {}))) found.push(...violations(inner, s.additionalProperties, `${at}.${name}`));
+				}
 			}
 			break;
 		}
@@ -114,8 +129,13 @@ function unknown(value: unknown, schema: Schema, at: string): string[] {
 	}
 	if (typeof value !== 'object' || value === null) return [];
 	const allowed = propertiesOf(schema);
+	const extra = s.additionalProperties;
 	return Object.entries(value).flatMap(([name, inner]) =>
-		name in allowed ? unknown(inner, allowed[name]!, `${at}.${name}`) : [`${at}.${name} is not in the contract`]
+		name in allowed
+			? unknown(inner, allowed[name]!, `${at}.${name}`)
+			: typeof extra === 'object'
+				? unknown(inner, extra, `${at}.${name}`)
+				: [`${at}.${name} is not in the contract`]
 	);
 }
 
@@ -184,13 +204,23 @@ async function events(enough: (seen: { event: string; data: unknown }[]) => bool
 describe('the contract', () => {
 	it('is the one this test knows', () => {
 		expect(Object.keys(contract.paths).sort()).toEqual([
+			'/api/catalog',
+			'/api/catalog/{name}',
 			'/api/events',
 			'/api/health',
 			'/api/integrations',
 			'/api/integrations/{id}',
+			'/api/integrations/{id}/deploy',
+			'/api/integrations/{id}/diff',
+			'/api/integrations/{id}/draft',
+			'/api/integrations/{id}/draft/edits',
+			'/api/integrations/{id}/draft/save',
+			'/api/integrations/{id}/notes',
 			'/api/integrations/{id}/play',
 			'/api/integrations/{id}/stats',
-			'/api/integrations/{id}/stop'
+			'/api/integrations/{id}/stop',
+			'/api/integrations/{id}/versions',
+			'/api/integrations/{id}/versions/{version}'
 		]);
 	});
 });
@@ -294,6 +324,14 @@ describe('the mock answers with the shapes of the contract', () => {
 		}
 	});
 
+	it('POST /api/integrations: 422 with diagnostics for a document without a flow', async () => {
+		const refused = await call('POST', '/api/integrations', { name: 'Empty', source: 'nothing here' });
+
+		expect(refused.status).toBe(422);
+		expect(check(refused.body, 'Problem')).toEqual([]);
+		expect((refused.body as { diagnostics: unknown[] }).diagnostics).toHaveLength(1);
+	});
+
 	it('POST /api/integrations: created stopped, then a conflict', async () => {
 		const created = await call('POST', '/api/integrations', { name: 'New flow', source: 'flow {}' });
 
@@ -369,15 +407,17 @@ describe('the mock behaves as the contract says', () => {
 		for (const event of deltas) expect(check(event.data, 'FleetDelta')).toEqual([]);
 	});
 
-	it('/api/events: a ping when nothing else is sent', async () => {
+	it('/api/events: an event ping every pingMs, with the time', async () => {
 		const quiet = createMock({ tickMs: 10_000, deltaMs: 10_000, pingMs: 50 });
 		const previous = base;
 		try {
 			base = (await quiet.listen()).url;
 			const stream = await events(() => false, 1300);
 
-			expect(stream.seen.map((event) => event.event)).toEqual(['fleet.snapshot']);
-			expect(stream.comments).toContain(': ping');
+			expect(stream.seen[0]?.event).toBe('fleet.snapshot');
+			const pings = stream.seen.filter((event) => event.event === 'ping');
+			expect(pings.length).toBeGreaterThan(0);
+			for (const ping of pings) expect(check(ping.data, 'Ping')).toEqual([]);
 		} finally {
 			base = previous;
 			await quiet.close();
@@ -455,5 +495,257 @@ describe('the hooks for tests', () => {
 
 		expect(integrations.map((item) => item.id)).not.toContain('extra');
 		expect(integrations.find((item) => item.id === 'ticker')?.state).toBe('running');
+	});
+});
+
+// --- slice 2 ------------------------------------------------------------------
+
+type Draft = {
+	baseVersion: number;
+	source: string;
+	validation: { valid: boolean; diagnostics: { code: string; flow?: string; step?: string; option?: string; line?: number }[] };
+	graph?: { flows: { id: string; steps: { id: string; options: Record<string, unknown> }[] }[] };
+	changes?: { steps: { flow: string; step: string; change: string; options?: string[] }[] };
+};
+
+describe('slice 2: the mock answers with the shapes of the contract', () => {
+	it('GET versions and one version, newest first, with the recorded graph of orders', async () => {
+		await call('POST', '/__mock/reset');
+
+		const list = await call('GET', '/api/integrations/orders/versions');
+		expect(list.status).toBe(200);
+		expect(check(list.body, 'VersionList')).toEqual([]);
+		expect((list.body as { versions: { number: number; deployed: boolean }[] }).versions).toMatchObject([{ number: 1, deployed: true }]);
+
+		const one = await call('GET', '/api/integrations/orders/versions/1');
+		expect(one.status).toBe(200);
+		expect(check(one.body, 'VersionDetail')).toEqual([]);
+		const graph = (one.body as { graph: { flows: { id: string }[]; links: unknown[] } }).graph;
+		expect(graph.flows.map((flow) => flow.id)).toEqual(['intake', 'review', 'fulfil', 'price']);
+		expect(graph.links).toHaveLength(4);
+
+		// The other integrations have versions 1 to their version, one flow each.
+		const ledger = await call('GET', '/api/integrations/ledger-sync/versions');
+		const versions = (ledger.body as { versions: { number: number; deployed: boolean }[] }).versions;
+		expect(versions).toHaveLength(12);
+		expect(versions[0]).toMatchObject({ number: 12, deployed: true });
+		for (const id of ['ticker', 'invoices', 'edi-inbound', 'pricing']) {
+			const latest = await call('GET', `/api/integrations/${id}/versions/1`);
+			expect(check(latest.body, 'VersionDetail'), id).toEqual([]);
+		}
+
+		expect((await call('GET', '/api/integrations/orders/versions/9')).status).toBe(404);
+	});
+
+	it('the summary and the detail carry latestVersion, hasDraft and entry flows', async () => {
+		await call('POST', '/__mock/reset');
+		const detail = await call('GET', '/api/integrations/orders');
+
+		expect(check(detail.body, 'IntegrationDetail')).toEqual([]);
+		expect(detail.body).toMatchObject({ version: 1, latestVersion: 1, hasDraft: false });
+		const flows = (detail.body as { flows: { id: string; entry: boolean }[] }).flows;
+		expect(flows.map((flow) => [flow.id, flow.entry])).toEqual([
+			['fulfil', false],
+			['intake', true],
+			['price', false],
+			['review', false]
+		]);
+	});
+
+	it('GET stats?flow= answers the buckets of a flow, and zero buckets for one never reported', async () => {
+		const flow = await call('GET', '/api/integrations/orders/stats?flow=review&minutes=5');
+		expect(check(flow.body, 'StatsSeries')).toEqual([]);
+		expect((flow.body as { buckets: unknown[] }).buckets).toHaveLength(5);
+
+		const none = await call('GET', '/api/integrations/orders/stats?flow=nope&minutes=3');
+		expect(none.status).toBe(200);
+		expect((none.body as { buckets: { processed: number }[] }).buckets.every((bucket) => bucket.processed === 0)).toBe(true);
+	});
+
+	it('no draft is a 404; an edit makes one from the latest version and marks the change', async () => {
+		await call('POST', '/__mock/reset');
+		const none = await call('GET', '/api/integrations/orders/draft');
+		expect(none.status).toBe(404);
+		expect(check(none.body, 'Problem')).toEqual([]);
+
+		const edited = await call('POST', '/api/integrations/orders/draft/edits', {
+			edits: [{ op: 'setOption', flow: 'intake', step: 'tick', option: 'period', value: 2500 }]
+		});
+		expect(edited.status).toBe(200);
+		expect(check(edited.body, 'Draft')).toEqual([]);
+		const draft = edited.body as Draft;
+		expect(draft.baseVersion).toBe(1);
+		expect(draft.validation.valid).toBe(true);
+		expect(draft.source).toContain('timer:orders(period: 2500) as tick');
+		expect(draft.changes?.steps).toEqual([{ flow: 'intake', step: 'tick', change: 'changed', options: ['period'] }]);
+
+		const again = await call('GET', '/api/integrations/orders/draft');
+		expect(check(again.body, 'Draft')).toEqual([]);
+		expect((await call('GET', '/api/integrations/orders')).body).toMatchObject({ hasDraft: true });
+	});
+
+	it('an option the catalog does not list is a diagnostic unknown-option on that step and option', async () => {
+		await call('POST', '/__mock/reset');
+		const edited = await call('POST', '/api/integrations/orders/draft/edits', {
+			edits: [{ op: 'setOption', flow: 'fulfil', step: 'done', option: 'level', value: 'loud' }]
+		});
+		const draft = edited.body as Draft;
+
+		expect(check(edited.body, 'Draft')).toEqual([]);
+		expect(draft.validation.valid).toBe(false);
+		expect(draft.validation.diagnostics).toMatchObject([
+			{ code: 'unknown-option', flow: 'fulfil', step: 'done', option: 'level', severity: 'error' }
+		]);
+		expect(draft.validation.diagnostics[0]?.line).toBeGreaterThan(0);
+
+		// Saving an invalid draft: 422 with the diagnostics.
+		const save = await call('POST', '/api/integrations/orders/draft/save', {});
+		expect(save.status).toBe(422);
+		expect(check(save.body, 'Problem')).toEqual([]);
+		expect((save.body as { diagnostics: unknown[] }).diagnostics).toHaveLength(1);
+	});
+
+	it('an edit of a step the draft does not have is 422 and changes nothing; a bad edit is 400', async () => {
+		await call('POST', '/__mock/reset');
+		const unknown = await call('POST', '/api/integrations/orders/draft/edits', {
+			edits: [{ op: 'removeOption', flow: 'intake', step: 'nope', option: 'x' }]
+		});
+		expect(unknown.status).toBe(422);
+		expect(check(unknown.body, 'Problem')).toEqual([]);
+		expect((await call('GET', '/api/integrations/orders/draft')).status).toBe(404);
+
+		const bad = await call('POST', '/api/integrations/orders/draft/edits', { edits: [] });
+		expect(bad.status).toBe(400);
+	});
+
+	it('PUT draft reads the options of the source; a source that does not parse is kept as an invalid draft', async () => {
+		await call('POST', '/__mock/reset');
+		const v1 = (await call('GET', '/api/integrations/orders/versions/1')).body as { canonical: string };
+		const source = v1.canonical.replace('queue:review as next', 'queue:review(nosuch: 1) as next');
+
+		const put = await call('PUT', '/api/integrations/orders/draft', { source });
+		expect(put.status).toBe(200);
+		expect(check(put.body, 'Draft')).toEqual([]);
+		const draft = put.body as Draft;
+		expect(draft.source).toBe(source);
+		expect(draft.validation.diagnostics).toMatchObject([{ code: 'unknown-option', flow: 'review', step: 'next', option: 'nosuch' }]);
+
+		const broken = await call('PUT', '/api/integrations/orders/draft', { source: `${source}\n{` });
+		expect(check(broken.body, 'Draft')).toEqual([]);
+		expect((broken.body as Draft).graph).toBeUndefined();
+		expect((broken.body as Draft).validation.valid).toBe(false);
+
+		// No structure to edit: 409.
+		const edit = await call('POST', '/api/integrations/orders/draft/edits', {
+			edits: [{ op: 'removeOption', flow: 'intake', step: 'tick', option: 'period' }]
+		});
+		expect(edit.status).toBe(409);
+	});
+
+	it('save makes the next version and discards the draft; a diff shows the changed line; deploy changes the version', async () => {
+		await call('POST', '/__mock/reset');
+		await call('POST', '/api/integrations/orders/draft/edits', {
+			edits: [{ op: 'setOption', flow: 'intake', step: 'tick', option: 'period', value: 2500 }]
+		});
+
+		const draftDiff = await call('GET', '/api/integrations/orders/diff?from=1&to=draft');
+		expect(check(draftDiff.body, 'Diff')).toEqual([]);
+
+		const saved = await call('POST', '/api/integrations/orders/draft/save', { message: 'Slower' });
+		expect(saved.status).toBe(201);
+		expect(check(saved.body, 'VersionDetail')).toEqual([]);
+		expect(saved.body).toMatchObject({ number: 2, message: 'Slower', deployed: false });
+		expect((await call('GET', '/api/integrations/orders/draft')).status).toBe(404);
+		expect((await call('GET', '/api/integrations/orders')).body).toMatchObject({ version: 1, latestVersion: 2, hasDraft: false });
+
+		const diff = await call('GET', '/api/integrations/orders/diff?from=1&to=2');
+		expect(diff.status).toBe(200);
+		expect(check(diff.body, 'Diff')).toEqual([]);
+		const lines = (diff.body as { lines: { op: string; text: string }[]; added: number; removed: number }).lines;
+		expect(lines.filter((line) => line.op !== 'equal')).toEqual([
+			{ op: 'remove', text: '  timer:orders(period: 1000) as tick', oldLine: 2 },
+			{ op: 'add', text: '  timer:orders(period: 2500) as tick', newLine: 2 }
+		]);
+		expect(diff.body).toMatchObject({ added: 1, removed: 1 });
+
+		const deployed = await call('POST', '/api/integrations/orders/deploy', { version: 2 });
+		expect(deployed.status).toBe(202);
+		expect(check(deployed.body, 'IntegrationSummary')).toEqual([]);
+		expect(deployed.body).toMatchObject({ version: 2, latestVersion: 2 });
+		const list = (await call('GET', '/api/integrations/orders/versions')).body as { versions: { number: number; deployed: boolean }[] };
+		expect(list.versions.map((version) => [version.number, version.deployed])).toEqual([
+			[2, true],
+			[1, false]
+		]);
+
+		expect((await call('POST', '/api/integrations/orders/deploy', { version: 9 })).status).toBe(404);
+		expect((await call('POST', '/api/integrations/orders/deploy', { version: 'x' })).status).toBe(400);
+		expect((await call('GET', '/api/integrations/orders/diff?from=1&to=draft')).status).toBe(404);
+		expect((await call('GET', '/api/integrations/orders/diff?from=x&to=1')).status).toBe(400);
+	});
+
+	it('save answers 409 for a stale base and for a draft that does not differ', async () => {
+		await call('POST', '/__mock/reset');
+		await call('POST', '/api/integrations/orders/draft/edits', {
+			edits: [{ op: 'setOption', flow: 'intake', step: 'tick', option: 'period', value: 1000 }]
+		});
+		const unchanged = await call('POST', '/api/integrations/orders/draft/save', {});
+		expect(unchanged.status).toBe(409);
+		expect(check(unchanged.body, 'Problem')).toEqual([]);
+		expect((unchanged.body as { title: string }).title).toMatch(/does not differ/);
+
+		await call('POST', '/api/integrations/orders/draft/edits', {
+			edits: [{ op: 'setOption', flow: 'intake', step: 'tick', option: 'period', value: 3000 }]
+		});
+		await call('POST', '/__mock/integrations/orders/version', { message: 'Elsewhere' });
+		const stale = await call('POST', '/api/integrations/orders/draft/save', {});
+		expect(stale.status).toBe(409);
+		expect((stale.body as { title: string }).title).toMatch(/latest/);
+	});
+
+	it('DELETE draft discards it, and again changes nothing', async () => {
+		await call('POST', '/__mock/reset');
+		await call('POST', '/api/integrations/orders/draft/edits', {
+			edits: [{ op: 'removeOption', flow: 'intake', step: 'tick', option: 'period' }]
+		});
+		expect((await call('DELETE', '/api/integrations/orders/draft')).status).toBe(204);
+		expect((await call('DELETE', '/api/integrations/orders/draft')).status).toBe(204);
+		expect((await call('GET', '/api/integrations/orders/draft')).status).toBe(404);
+	});
+
+	it('notes: put, list, replace, delete; a step needs a flow', async () => {
+		await call('POST', '/__mock/reset');
+		const put = await call('PUT', '/api/integrations/orders/notes', { target: { flow: 'intake', step: 'tick' }, markdown: 'Every **second**' });
+		expect(put.status).toBe(200);
+		expect(check(put.body, 'Note')).toEqual([]);
+		expect(put.body).toMatchObject({ target: { flow: 'intake', step: 'tick' }, author: 'human' });
+		await call('PUT', '/api/integrations/orders/notes', { target: {}, markdown: 'The example' });
+		await call('PUT', '/api/integrations/orders/notes', { target: { flow: 'intake', step: 'tick' }, markdown: 'Changed' });
+
+		const list = await call('GET', '/api/integrations/orders/notes');
+		expect(check(list.body, 'NoteList')).toEqual([]);
+		expect((list.body as { notes: { markdown: string }[] }).notes.map((note) => note.markdown)).toEqual(['The example', 'Changed']);
+
+		expect((await call('DELETE', '/api/integrations/orders/notes?flow=intake&step=tick')).status).toBe(204);
+		expect(((await call('GET', '/api/integrations/orders/notes')).body as { notes: unknown[] }).notes).toHaveLength(1);
+
+		expect((await call('PUT', '/api/integrations/orders/notes', { target: { step: 'tick' }, markdown: 'x' })).status).toBe(400);
+		expect((await call('PUT', '/api/integrations/orders/notes', { target: {}, markdown: '' })).status).toBe(400);
+		expect((await call('DELETE', '/api/integrations/orders/notes?step=tick')).status).toBe(400);
+	});
+
+	it('the catalog: the list, an entry, and 404 for a step it does not have', async () => {
+		const list = await call('GET', '/api/catalog');
+		expect(list.status).toBe(200);
+		expect(check(list.body, 'CatalogList')).toEqual([]);
+
+		for (const name of ['timer', 'setheader', 'setbody', 'content', 'queue', 'flowlink', 'log']) {
+			const entry = await call('GET', `/api/catalog/${name}`);
+			expect(entry.status, name).toBe(200);
+			expect(check(entry.body, 'CatalogEntry'), name).toEqual([]);
+		}
+		const missing = await call('GET', '/api/catalog/nosuch');
+		expect(missing.status).toBe(404);
+		expect(check(missing.body, 'Problem')).toEqual([]);
 	});
 });
