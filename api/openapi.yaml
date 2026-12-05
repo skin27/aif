@@ -1,0 +1,489 @@
+openapi: 3.0.3
+info:
+  title: AIF Factory API
+  version: 0.1.0
+  description: >
+    The contract between the Factory backend and its web UI. Slice 1: the
+    fleet of integrations, Play and Stop, live counts.
+
+    Conventions. Times are RFC 3339 in UTC. Durations are milliseconds.
+    Field names are lowerCamelCase. Counts are cumulative since the
+    integration was created: they survive a restart of a runtime and of the
+    Factory. An error answer is a Problem. Every answer carries
+    `Cache-Control: no-store`.
+servers:
+  - url: /
+paths:
+  /api/health:
+    get:
+      operationId: getHealth
+      summary: Whether the Factory is up.
+      responses:
+        "200":
+          description: The Factory answers.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+
+  /api/integrations:
+    get:
+      operationId: listIntegrations
+      summary: Every integration, sorted by name.
+      responses:
+        "200":
+          description: The fleet.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IntegrationList"
+    post:
+      operationId: createIntegration
+      summary: >
+        Creates an integration with version 1 from a DIL document. It is
+        created stopped. The document is stored as it is and is not validated
+        here: a runtime refuses a document it cannot run when it starts, and
+        the integration then reads `failed` with the reason.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateIntegration"
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IntegrationDetail"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: An integration with that id exists.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "413":
+          $ref: "#/components/responses/Problem"
+
+  /api/integrations/{id}:
+    parameters:
+      - $ref: "#/components/parameters/IntegrationId"
+    get:
+      operationId: getIntegration
+      summary: One integration with its flows and runtime instances.
+      responses:
+        "200":
+          description: The integration.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IntegrationDetail"
+        "404":
+          $ref: "#/components/responses/Problem"
+
+  /api/integrations/{id}/play:
+    parameters:
+      - $ref: "#/components/parameters/IntegrationId"
+    post:
+      operationId: playIntegration
+      summary: >
+        Sets the desired state to running. Answers at once with the state as
+        it is then, usually `starting`; what follows arrives on /api/events.
+        Play on an integration that already runs changes nothing.
+      responses:
+        "202":
+          description: Accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IntegrationSummary"
+        "404":
+          $ref: "#/components/responses/Problem"
+
+  /api/integrations/{id}/stop:
+    parameters:
+      - $ref: "#/components/parameters/IntegrationId"
+    post:
+      operationId: stopIntegration
+      summary: >
+        Sets the desired state to stopped. The runtime drains and exits; the
+        counts stay. Stop on a stopped integration changes nothing.
+      responses:
+        "202":
+          description: Accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IntegrationSummary"
+        "404":
+          $ref: "#/components/responses/Problem"
+
+  /api/integrations/{id}/stats:
+    parameters:
+      - $ref: "#/components/parameters/IntegrationId"
+      - name: minutes
+        in: query
+        description: How many minutes back from now. Default 60, at most 1440.
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 1440
+          default: 60
+    get:
+      operationId: getIntegrationStats
+      summary: >
+        Per minute, what the integration processed. One bucket for every
+        minute of the range, oldest first, also for minutes in which nothing
+        happened.
+      responses:
+        "200":
+          description: The buckets.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatsSeries"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+
+  /api/events:
+    get:
+      operationId: streamEvents
+      summary: The live state of the fleet, as server-sent events.
+      description: >
+        A `text/event-stream`. The first event of every connection is
+        `fleet.snapshot`, with every integration. After that `fleet.delta`
+        events carry only what changed, at most one a second. A comment line
+        (`: ping`) is sent every 15 seconds when nothing else is. Nothing is
+        replayed after a reconnect: the snapshot of the new connection is the
+        whole truth, so a client replaces what it has. `Last-Event-ID` is
+        ignored.
+
+
+        Event `fleet.snapshot`: data is a FleetSnapshot.
+
+        Event `fleet.delta`: data is a FleetDelta.
+      responses:
+        "200":
+          description: The stream.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+
+components:
+  parameters:
+    IntegrationId:
+      name: id
+      in: path
+      required: true
+      schema:
+        $ref: "#/components/schemas/IntegrationId"
+
+  responses:
+    Problem:
+      description: The request cannot be served; the body says why.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+
+  schemas:
+    IntegrationId:
+      type: string
+      description: >
+        A DNS label: lowercase letters, digits and hyphens, starting with a
+        letter, ending with a letter or digit. It never changes, and later
+        names the Kubernetes resources of the integration.
+      pattern: "^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$"
+      example: orders
+
+    Health:
+      type: object
+      required: [status, version]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+        version:
+          type: string
+
+    Problem:
+      type: object
+      required: [title, status]
+      properties:
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+
+    DesiredState:
+      type: string
+      enum: [running, stopped]
+
+    IntegrationState:
+      type: string
+      description: >
+        What is observed, against what is desired.
+
+        `stopped`: desired stopped and no runtime runs.
+
+        `starting`: desired running; a runtime was started and is not ready
+        yet.
+
+        `running`: desired running and every runtime instance is ready.
+
+        `degraded`: desired running and it ran, but now an instance does not
+        answer, is not ready, or a flow's source failed. `reason` says which.
+
+        `failed`: desired running and the runtime exited or could not be
+        started. `reason` says why. The Factory starts it again with a
+        backoff; the state stays `failed` until an instance is ready.
+
+        `stopping`: desired stopped and the runtime still drains.
+      enum: [stopped, starting, running, degraded, failed, stopping]
+
+    Counters:
+      type: object
+      required: [processed, failed, inFlight]
+      properties:
+        processed:
+          type: integer
+          format: int64
+          description: >
+            Messages processed to the end, also those an error route handled.
+            Cumulative; never goes down.
+        failed:
+          type: integer
+          format: int64
+          description: Messages that failed. Cumulative; never goes down.
+        inFlight:
+          type: integer
+          format: int64
+          description: Messages in progress now. Zero when no runtime runs.
+
+    Replicas:
+      type: object
+      required: [desired, ready]
+      properties:
+        desired:
+          type: integer
+          description: 0 when the desired state is stopped.
+        ready:
+          type: integer
+
+    IntegrationSummary:
+      type: object
+      description: What a tile shows.
+      required: [id, name, desiredState, state, version, replicas, counters, updatedAt]
+      properties:
+        id:
+          $ref: "#/components/schemas/IntegrationId"
+        name:
+          type: string
+        desiredState:
+          $ref: "#/components/schemas/DesiredState"
+        state:
+          $ref: "#/components/schemas/IntegrationState"
+        reason:
+          type: string
+          description: >
+            One line on why the state is `degraded` or `failed`; absent
+            otherwise. At most 300 characters. It may quote a runtime's error,
+            which is data, never markup.
+        version:
+          type: integer
+          description: The number of the version that is deployed.
+        replicas:
+          $ref: "#/components/schemas/Replicas"
+        counters:
+          $ref: "#/components/schemas/Counters"
+        lastProcessedAt:
+          type: string
+          format: date-time
+          description: When a message last completed; absent when never.
+        lastFailedAt:
+          type: string
+          format: date-time
+          description: When a message last failed; absent when never.
+        updatedAt:
+          type: string
+          format: date-time
+          description: When anything in this summary last changed.
+
+    FlowState:
+      type: string
+      description: >
+        The state of a flow in the runtime, or `unknown` when no runtime
+        answers for it.
+      enum: [started, paused, stopped, unknown]
+
+    FlowSummary:
+      type: object
+      required: [id, state, counters]
+      properties:
+        id:
+          type: string
+        state:
+          $ref: "#/components/schemas/FlowState"
+        source:
+          type: string
+          description: >
+            The state of the flow's source as the runtime reports it:
+            starting, ready, running, completed, failed or cancelled. Absent
+            when no runtime answers.
+        counters:
+          $ref: "#/components/schemas/Counters"
+        lastProcessedAt:
+          type: string
+          format: date-time
+        lastFailedAt:
+          type: string
+          format: date-time
+        meanDurationMs:
+          type: number
+          description: Since the runtime instance started; absent before the first message.
+        maxDurationMs:
+          type: number
+        lastDurationMs:
+          type: number
+
+    InstanceState:
+      type: string
+      enum: [starting, ready, unready, unreachable, exited]
+
+    Instance:
+      type: object
+      description: One runtime process (later: one pod) of the integration.
+      required: [id, state, restarts]
+      properties:
+        id:
+          type: string
+        state:
+          $ref: "#/components/schemas/InstanceState"
+        startedAt:
+          type: string
+          format: date-time
+        restarts:
+          type: integer
+          description: How often the Factory started this instance again after it exited.
+        reason:
+          type: string
+          description: Why it is unready, unreachable or exited. At most 300 characters.
+
+    IntegrationDetail:
+      allOf:
+        - $ref: "#/components/schemas/IntegrationSummary"
+        - type: object
+          required: [flows, instances, createdAt]
+          properties:
+            flows:
+              type: array
+              description: >
+                Sorted by id. Every flow a runtime ever reported for the
+                deployed version, with cumulative counts.
+              items:
+                $ref: "#/components/schemas/FlowSummary"
+            instances:
+              type: array
+              items:
+                $ref: "#/components/schemas/Instance"
+            createdAt:
+              type: string
+              format: date-time
+
+    IntegrationList:
+      type: object
+      required: [integrations]
+      properties:
+        integrations:
+          type: array
+          items:
+            $ref: "#/components/schemas/IntegrationSummary"
+
+    CreateIntegration:
+      type: object
+      required: [name, source]
+      properties:
+        id:
+          allOf:
+            - $ref: "#/components/schemas/IntegrationId"
+          description: Optional. Derived from the name when absent.
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        source:
+          type: string
+          description: >
+            One DIL document: DIL text, JSON, YAML or XML. At most 4 MiB.
+
+    StatsBucket:
+      type: object
+      required: [start, processed, failed, inFlightMax]
+      properties:
+        start:
+          type: string
+          format: date-time
+          description: The start of the minute.
+        processed:
+          type: integer
+          format: int64
+          description: Messages that completed in this minute.
+        failed:
+          type: integer
+          format: int64
+        inFlightMax:
+          type: integer
+          format: int64
+          description: The most messages seen in flight at once in this minute.
+
+    StatsSeries:
+      type: object
+      required: [bucketSeconds, buckets]
+      properties:
+        bucketSeconds:
+          type: integer
+          enum: [60]
+        buckets:
+          type: array
+          items:
+            $ref: "#/components/schemas/StatsBucket"
+
+    FleetSnapshot:
+      type: object
+      description: Data of the event `fleet.snapshot`.
+      required: [at, integrations]
+      properties:
+        at:
+          type: string
+          format: date-time
+        integrations:
+          type: array
+          items:
+            $ref: "#/components/schemas/IntegrationSummary"
+
+    FleetDelta:
+      type: object
+      description: >
+        Data of the event `fleet.delta`. `changed` holds whole summaries, to
+        replace the ones a client has (or add them); `removed` holds ids.
+      required: [at, changed, removed]
+      properties:
+        at:
+          type: string
+          format: date-time
+        changed:
+          type: array
+          items:
+            $ref: "#/components/schemas/IntegrationSummary"
+        removed:
+          type: array
+          items:
+            $ref: "#/components/schemas/IntegrationId"

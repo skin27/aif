@@ -1,0 +1,37 @@
+{
+  "channels": {
+    "queues": null,
+    "topics": [
+      {"name": "dif.event.*", "subscriptions": 0, "waiting": 0, "blocked": 0},
+      {"name": "dif.event.exchange.completed", "subscriptions": 0, "waiting": 0, "blocked": 0},
+      {"name": "dif.event.flow.started", "subscriptions": 0, "waiting": 0, "blocked": 0},
+      {"name": "dif.event.step.completed", "subscriptions": 0, "waiting": 0, "blocked": 0},
+      {"name": "dif.event.step.failed", "subscriptions": 0, "waiting": 0, "blocked": 0}
+    ],
+    "stores": [],
+    "journalBytes": 0,
+    "storageFailures": 0,
+    "failed": false
+  },
+  "ready": true,
+  "started": true,
+  "stopping": false,
+  "active": 0,
+  "queued": 0,
+  "flows": [
+    {
+      "ID": "timer",
+      "State": "started",
+      "Since": "2026-12-05T21:09:59.1128442+01:00",
+      "Completed": 1,
+      "Failed": 0,
+      "Source": "ready",
+      "InFlight": 0,
+      "DurationNanos": 549800,
+      "LastCompleted": "2026-12-05T21:10:04.1142374+01:00",
+      "LastFailed": "0001-01-01T00:00:00Z",
+      "MaxDurationNanos": 549800,
+      "LastDurationNanos": 549800
+    }
+  ]
+}
