@@ -1,0 +1,361 @@
+<script lang="ts">
+	import type { IntegrationSummary, StatsSeries } from '#lib/api/types.ts';
+	import type { CommandProblem, FleetCommand } from '#lib/stores/fleet.svelte.ts';
+	import Count from './Count.svelte';
+	import Sparkline from './Sparkline.svelte';
+	import StateBadge from './StateBadge.svelte';
+
+	// A tile is a function of what it is given: one summary of the fleet, the
+	// series behind its sparkline, and what hangs on its button.
+	interface Props {
+		summary: IntegrationSummary;
+		series?: StatsSeries;
+		/** The Play or Stop the stream has not confirmed yet. */
+		pending?: FleetCommand;
+		/** Why the last Play or Stop did not work. */
+		problem?: CommandProblem;
+		/** The stream is not live: what the tile shows is the last known state. */
+		stale?: boolean;
+		onplay: () => void;
+		onstop: () => void;
+		ondismiss: () => void;
+	}
+
+	let { summary, series, pending, problem, stale = false, onplay, onstop, ondismiss }: Props =
+		$props();
+
+	// The button follows what is wanted, not what is observed: an integration
+	// that is wanted running offers Stop, also while it starts or has failed.
+	const command = $derived<FleetCommand>(summary.desiredState === 'running' ? 'stop' : 'play');
+	const verb = $derived(command === 'stop' ? 'Stop' : 'Play');
+	const titleId = $derived(`tile-${summary.id}-name`);
+	const reason = $derived(
+		summary.state === 'degraded' || summary.state === 'failed' ? summary.reason : undefined
+	);
+
+	function press() {
+		// Not `disabled` while pending: the button keeps the focus.
+		if (pending) return;
+		if (command === 'stop') onstop();
+		else onplay();
+	}
+</script>
+
+<article
+	class="tile"
+	class:stale
+	aria-labelledby={titleId}
+	data-testid="tile"
+	data-id={summary.id}
+	data-state={summary.state}
+>
+	<Sparkline {series} name={summary.name} />
+
+	<div class="body">
+		<header class="caption">
+			<div class="names">
+				<h2 id={titleId} title={summary.name}>{summary.name}</h2>
+				<p class="meta">
+					<StateBadge state={summary.state} />
+					{#if stale}<span class="last-known">last known</span>{/if}
+				</p>
+			</div>
+
+			<button
+				type="button"
+				class="command"
+				data-command={command}
+				data-pending={pending ? '' : undefined}
+				aria-label="{verb} {summary.name}"
+				aria-disabled={pending ? 'true' : undefined}
+				aria-busy={pending ? 'true' : undefined}
+				onclick={press}
+			>
+				<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+					{#if pending}
+						<g class="turn">
+							<circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="2" opacity="0.3" />
+							<path d="M8 2.5a5.5 5.5 0 0 1 5.5 5.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+						</g>
+					{:else if command === 'stop'}
+						<rect x="3.5" y="3.5" width="9" height="9" rx="1.5" fill="currentColor" />
+					{:else}
+						<path d="M4.5 2.6v10.8a.6.6 0 0 0 .9.5l8.6-5.4a.6.6 0 0 0 0-1L5.4 2.1a.6.6 0 0 0-.9.5z" fill="currentColor" />
+					{/if}
+				</svg>
+				<span>{verb}</span>
+			</button>
+		</header>
+
+		{#if reason}
+			<!-- A reason can quote a runtime's error. It is data: rendered as text, never as markup. -->
+			<p class="reason" data-testid="reason" title={reason}>{reason}</p>
+		{/if}
+
+		{#if problem}
+			<div class="problem" role="alert" data-testid="problem">
+				<p>
+					<strong>{problem.command === 'stop' ? 'Stop' : 'Play'} did not work: {problem.title}</strong>
+					{#if problem.detail}<span class="detail">{problem.detail}</span>{/if}
+				</p>
+				<button type="button" class="dismiss" aria-label="Dismiss the problem of {summary.name}" onclick={ondismiss}>
+					<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+						<path d="m3.5 3.5 9 9m0-9-9 9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+					</svg>
+				</button>
+			</div>
+		{/if}
+
+		<dl class="counts">
+			<!-- Processed climbs all day: marked at most once in a while. In flight is
+			     a gauge: never marked. Every new failure is marked. -->
+			<Count label="Processed" name="processed" value={summary.counters.processed} emphasis="calm" />
+			<Count label="In flight" name="inFlight" value={summary.counters.inFlight} emphasis="none" />
+			<Count label="Failed" name="failed" value={summary.counters.failed} emphasis="every" />
+		</dl>
+
+		<p class="foot">
+			<span class="id" title="The id of the integration">{summary.id}</span>
+			<span class="deploy">
+				<span title="The deployed version">v{summary.version}</span>
+				<span aria-hidden="true">·</span>
+				<span title="{summary.replicas.ready} of {summary.replicas.desired} replicas ready" data-testid="replicas">
+					{summary.replicas.ready}/{summary.replicas.desired}
+					<span class="unit">ready</span>
+				</span>
+			</span>
+		</p>
+	</div>
+</article>
+
+<style>
+	.tile {
+		display: flex;
+		flex-direction: column;
+		height: 100%;
+		min-width: 0;
+		overflow: hidden;
+		background: var(--surface);
+		border: 1px solid var(--line);
+		border-radius: var(--radius);
+	}
+
+	/* What needs a look gets an edge; the badge still says it in a word. */
+	.tile[data-state='degraded'] {
+		border-color: color-mix(in srgb, var(--warn) 55%, var(--line));
+	}
+
+	.tile[data-state='failed'] {
+		border-color: color-mix(in srgb, var(--bad) 60%, var(--line));
+	}
+
+	/* Stale is a dashed frame and a label, and a little less ink. */
+	.tile.stale {
+		border-style: dashed;
+		border-color: var(--line-strong);
+	}
+
+	/* The chart fades; the numbers dim only as far as AA contrast allows. */
+	.tile.stale :global(.chart) {
+		opacity: 0.55;
+		filter: grayscale(1);
+	}
+
+	.tile.stale .counts :global(dd) {
+		opacity: 0.7;
+	}
+
+	.body {
+		display: flex;
+		flex: 1;
+		flex-direction: column;
+		gap: 10px;
+		padding: 11px 12px 10px;
+		min-width: 0;
+	}
+
+	.caption {
+		display: flex;
+		align-items: flex-start;
+		justify-content: space-between;
+		gap: 10px;
+		min-width: 0;
+	}
+
+	.names {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+		min-width: 0;
+	}
+
+	h2 {
+		overflow: hidden;
+		font-size: 1rem;
+		font-weight: 650;
+		line-height: 1.25;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.meta {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		min-height: 1.2rem;
+	}
+
+	.last-known {
+		padding: 0 5px;
+		font-size: 0.68rem;
+		font-weight: 600;
+		letter-spacing: 0.05em;
+		text-transform: uppercase;
+		color: var(--ink-2);
+		border: 1px dashed var(--line-strong);
+		border-radius: 4px;
+	}
+
+	.command {
+		display: inline-flex;
+		flex: none;
+		align-items: center;
+		gap: 6px;
+		min-width: 4.6rem;
+		height: 2rem;
+		padding: 0 11px 0 9px;
+		font-size: 0.85rem;
+		font-weight: 600;
+		color: var(--ink);
+		background: var(--raised);
+		border: 1px solid var(--line-strong);
+		border-radius: var(--radius-s);
+		cursor: pointer;
+		transition:
+			background-color 120ms,
+			border-color 120ms;
+	}
+
+	.command:hover {
+		border-color: var(--ink-2);
+	}
+
+	.command:active {
+		background: var(--line);
+	}
+
+	.command[data-pending] {
+		color: var(--ink-2);
+		cursor: progress;
+		border-style: dashed;
+	}
+
+	.turn {
+		transform-origin: 8px 8px;
+		animation: turn 0.9s linear infinite;
+	}
+
+	@keyframes turn {
+		to {
+			transform: rotate(360deg);
+		}
+	}
+
+	.reason {
+		display: -webkit-box;
+		overflow: hidden;
+		padding: 6px 8px;
+		font-size: 0.82rem;
+		line-height: 1.35;
+		overflow-wrap: anywhere;
+		color: var(--ink);
+		background: var(--warn-wash);
+		border-left: 2px solid var(--warn);
+		border-radius: 0 4px 4px 0;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 3;
+		line-clamp: 3;
+	}
+
+	.tile[data-state='failed'] .reason {
+		background: var(--bad-wash);
+		border-left-color: var(--bad);
+	}
+
+	.problem {
+		display: flex;
+		align-items: flex-start;
+		gap: 8px;
+		padding: 6px 6px 6px 8px;
+		font-size: 0.82rem;
+		line-height: 1.35;
+		background: var(--bad-wash);
+		border: 1px solid color-mix(in srgb, var(--bad) 60%, var(--line));
+		border-radius: 4px;
+	}
+
+	.problem p {
+		flex: 1;
+		min-width: 0;
+		overflow-wrap: anywhere;
+	}
+
+	.problem strong {
+		font-weight: 650;
+	}
+
+	.detail {
+		display: block;
+		color: var(--ink-2);
+	}
+
+	.dismiss {
+		display: grid;
+		flex: none;
+		place-items: center;
+		width: 1.5rem;
+		height: 1.5rem;
+		color: var(--ink-2);
+		background: none;
+		border: 0;
+		border-radius: 4px;
+		cursor: pointer;
+	}
+
+	.dismiss:hover {
+		color: var(--ink);
+		background: var(--raised);
+	}
+
+	.counts {
+		display: grid;
+		grid-template-columns: 1.25fr 1fr 1fr;
+		gap: 10px;
+		margin-top: auto;
+	}
+
+	.foot {
+		display: flex;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: 10px;
+		padding-top: 7px;
+		font-size: 0.75rem;
+		color: var(--ink-2);
+		border-top: 1px solid var(--line);
+		font-variant-numeric: tabular-nums;
+		white-space: nowrap;
+	}
+
+	.id {
+		overflow: hidden;
+		font-family: var(--mono);
+		text-overflow: ellipsis;
+	}
+
+	.deploy {
+		display: inline-flex;
+		flex: none;
+		gap: 5px;
+	}
+</style>

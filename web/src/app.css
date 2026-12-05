@@ -1,0 +1,148 @@
+/*
+ * The look of the console: tokens first, then the few global rules.
+ * Dark by default; light when the system asks for it. Status hues are only
+ * ever used on an icon beside a word: text wears the ink tokens.
+ */
+
+:root {
+	color-scheme: dark;
+
+	--bg: #0d1014;
+	--surface: #151a21;
+	--well: #10141a;
+	--raised: #1d242e;
+	--line: #2a323d;
+	--line-strong: #465364;
+
+	--ink: #e8edf2;
+	--ink-2: #a7b1bd;
+
+	--series: #4a9df0;
+	--series-fill: rgb(74 157 240 / 0.16);
+	--focus: #7cc0ff;
+
+	--ok: #3fb950;
+	--warn: #e8a317;
+	--bad: #f2706c;
+	--idle: #a7b1bd;
+
+	--warn-wash: rgb(232 163 23 / 0.1);
+	--bad-wash: rgb(242 112 108 / 0.1);
+	--flash: #ffffff;
+
+	--radius: 10px;
+	--radius-s: 6px;
+	--gap: 12px;
+
+	--font: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+	--mono: ui-monospace, 'Cascadia Mono', 'Segoe UI Mono', Menlo, Consolas, monospace;
+}
+
+@media (prefers-color-scheme: light) {
+	:root {
+		color-scheme: light;
+
+		--bg: #eef1f4;
+		--surface: #ffffff;
+		--well: #f5f7f9;
+		--raised: #e9edf1;
+		--line: #d5dbe2;
+		--line-strong: #8493a3;
+
+		--ink: #141a21;
+		--ink-2: #515c68;
+
+		--series: #1f6fd0;
+		--series-fill: rgb(31 111 208 / 0.12);
+		--focus: #0b5cc5;
+
+		--ok: #1a7f37;
+		--warn: #9a6700;
+		--bad: #cf222e;
+		--idle: #515c68;
+
+		--warn-wash: rgb(154 103 0 / 0.08);
+		--bad-wash: rgb(207 34 46 / 0.07);
+		--flash: #0b5cc5;
+	}
+}
+
+*,
+*::before,
+*::after {
+	box-sizing: border-box;
+}
+
+html,
+body {
+	height: 100%;
+}
+
+body {
+	margin: 0;
+	background: var(--bg);
+	color: var(--ink);
+	font-family: var(--font);
+	font-size: 15px;
+	line-height: 1.4;
+	-webkit-font-smoothing: antialiased;
+}
+
+#app {
+	display: contents;
+}
+
+h1,
+h2,
+h3,
+p,
+dl,
+dd,
+ul {
+	margin: 0;
+	padding: 0;
+}
+
+ul {
+	list-style: none;
+}
+
+button,
+input {
+	font: inherit;
+	color: inherit;
+}
+
+code {
+	font-family: var(--mono);
+	font-size: 0.93em;
+}
+
+/* One focus ring everywhere, visible on both themes. */
+:focus-visible {
+	outline: 2px solid var(--focus);
+	outline-offset: 2px;
+}
+
+.sr-only {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	margin: -1px;
+	padding: 0;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+	border: 0;
+}
+
+/* Nothing moves for someone who asked for stillness. */
+@media (prefers-reduced-motion: reduce) {
+	*,
+	*::before,
+	*::after {
+		animation: none !important;
+		transition: none !important;
+		scroll-behavior: auto !important;
+	}
+}

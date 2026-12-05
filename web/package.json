@@ -1,0 +1,43 @@
+{
+  "name": "aif-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.17"
+  },
+  "imports": {
+    "#lib/*": "./src/lib/*"
+  },
+  "scripts": {
+    "dev": "vite dev",
+    "dev:mock": "node scripts/dev-mock.mjs",
+    "mock": "node mock/server.mjs",
+    "build": "vite build",
+    "preview": "node mock/server.mjs --static build",
+    "gen:api": "node scripts/api-types.mjs",
+    "check:api": "node scripts/api-types.mjs --check",
+    "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json && npm run check:api",
+    "test": "vitest run",
+    "e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2",
+    "@sveltejs/adapter-static": "^4.0.1",
+    "@sveltejs/kit": "^3.5.0",
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "@types/node": "^26.6.11",
+    "openapi-typescript": "^7.13.0",
+    "svelte": "^5.60.2",
+    "svelte-check": "^4.7.9",
+    "typescript": "^6.0.3",
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2",
+    "yaml": "^2.9.1"
+  },
+  "overrides": {
+    "openapi-typescript": {
+      "typescript": "$typescript"
+    }
+  }
+}

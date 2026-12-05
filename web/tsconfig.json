@@ -1,0 +1,10 @@
+{
+	"extends": "$app/tsconfig",
+	"compilerOptions": {
+		"strict": true,
+		"noUncheckedIndexedAccess": true,
+		"checkJs": false
+	},
+	"include": ["src", "e2e", "mock", "*.ts"],
+	"exclude": ["src/service-worker"]
+}
