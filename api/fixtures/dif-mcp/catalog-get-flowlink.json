@@ -1,0 +1,171 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "resultType": "complete",
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "dif",
+        "version": "0.1.0"
+      }
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"name\":\"flowlink\",\"steps\":[{\"name\":\"flowlink\",\"kind\":\"action\",\"title\":\"flowlink action\",\"description\":\"Sends a copy of the message to another flow in this dif process, whose source is a flowlink source.\",\"tier\":\"core\",\"aliases\":[\"flowlink-async\"],\"options\":[{\"name\":\"enqueueTimeout\",\"type\":\"integer\",\"description\":\"Admission timeout in milliseconds; positive value required with overflow block\",\"default\":0,\"minimum\":0},{\"name\":\"exchange\",\"type\":\"string\",\"title\":\"Exchange\",\"description\":\"request-reply (the default): the target flow's outcome replaces the message; one-way: the message passes on unchanged\",\"default\":\"request-reply\",\"enum\":[\"request-reply\",\"one-way\"]},{\"name\":\"exchangePattern\",\"type\":\"string\",\"title\":\"Exchange pattern\",\"description\":\"The designer's spelling of exchange: InOut is request-reply, InOnly one-way\",\"default\":\"InOut\",\"enum\":[\"InOnly\",\"InOut\"]},{\"name\":\"overflow\",\"type\":\"string\",\"description\":\"Admission policy when the channel is full\",\"default\":\"fail\",\"enum\":[\"fail\",\"block\"]},{\"name\":\"requestTimeout\",\"type\":\"integer\",\"title\":\"Request timeout\",\"description\":\"Milliseconds to wait for the target flow\",\"default\":20000,\"minimum\":1},{\"name\":\"requestTimout\",\"type\":\"integer\",\"title\":\"Request timeout (misspelled)\",\"description\":\"Same as requestTimeout, as the designer writes it; it wins when both are set\",\"minimum\":1},{\"name\":\"targetFlowId\",\"type\":\"string\",\"title\":\"Target flow ID\",\"description\":\"Id of the flow to send the message to\",\"required\":true},{\"name\":\"transport\",\"type\":\"string\",\"title\":\"Transport\",\"description\":\"sync (also direct, vm): wait until the target flow has processed the message; async (also seda and activemq, which queue-backed links of the designer have): do not wait, unless the exchange is request-reply\",\"default\":\"sync\",\"enum\":[\"sync\",\"direct\",\"vm\",\"async\",\"seda\",\"activemq\"]}],\"exchanges\":[\"request-reply\",\"one-way\"],\"capabilities\":[],\"examples\":[{\"title\":\"Call another flow like a function\",\"dil\":\"# Call another flow like a function\\n#\\n# The flowlink action sends a copy of the message to the flow targetFlowId and,\\n# request-reply by default, goes on with that flow's outcome. Here the flow\\n# checkout asks the flow price for the total of a basket. The test mocks the\\n# call, so that checkout is tested on its own.\\n\\nflow price {\\n  flowlink as in\\n    -> setbody(language: \\\"simple\\\", expression: `{\\\"total\\\":${jq('[.items[].price] | add')}}`) as total\\n}\\n\\nflow checkout {\\n  rest(method: \\\"post\\\", path: \\\"/checkout\\\") as in\\n    -> flowlink(targetFlowId: \\\"price\\\") as ask-price\\n    -> setbody(language: \\\"simple\\\", expression: \\\"Please pay ${jq('.total')} EUR\\\") as invoice\\n}\\n\\ntest \\\"checkout asks for the total\\\" {\\n  flow: \\\"checkout\\\"\\n  input: {body: `{\\\"items\\\":[{\\\"price\\\":3},{\\\"price\\\":4.5}]}`}\\n  mocks: [{step: \\\"ask-price\\\", body: `{\\\"total\\\":7.5}`, called: 1}]\\n  expect: {body: \\\"Please pay 7.5 EUR\\\"}\\n}\\n\\ntest \\\"price adds up the basket\\\" {\\n  flow: \\\"price\\\"\\n  input: {body: `{\\\"items\\\":[{\\\"price\\\":3},{\\\"price\\\":4.5}]}`}\\n  expect: {body: {total: 7.5}}\\n}\\n\"}]},{\"name\":\"flowlink\",\"kind\":\"source\",\"title\":\"flowlink source\",\"description\":\"Emits the messages other flows send to this flow with a flowlink step.\",\"tier\":\"core\",\"aliases\":[\"flowlink-async\"],\"options\":[{\"name\":\"exchange\",\"type\":\"string\",\"title\":\"Exchange\",\"description\":\"one-way: a sender that waits gets its message back at once and the flow goes on without it; request-reply (the default): a sender that waits gets the message the flow ends with\",\"default\":\"request-reply\",\"enum\":[\"request-reply\",\"one-way\"]},{\"name\":\"flowId\",\"type\":\"string\",\"title\":\"Flow ID\",\"description\":\"Id of this flow; the DIL parser fills it in\",\"required\":true},{\"name\":\"transport\",\"type\":\"string\",\"title\":\"Transport\",\"description\":\"Accepted for compatibility; the sender's transport decides\",\"default\":\"sync\"}],\"exchanges\":[\"request-reply\",\"one-way\"],\"capabilities\":[],\"examples\":[{\"title\":\"Share one normalization between flows\",\"dil\":\"# Share one normalization between flows\\n#\\n# A flow with a flowlink source is a function other flows of the same process\\n# call: here normalize trims an address and writes it in capitals. The flow\\n# label calls it with a flowlink action and gets its outcome back.\\n\\nflow normalize {\\n  flowlink as in\\n    -> setbody(language: \\\"simple\\\", expression: \\\"${uppercase(${trim(${body})})}\\\") as clean\\n}\\n\\nflow label {\\n  rest(method: \\\"post\\\", path: \\\"/labels\\\") as in\\n    -> flowlink(targetFlowId: \\\"normalize\\\") as call\\n    -> setbody(language: \\\"simple\\\", expression: \\\"SHIP TO: ${body}\\\") as print\\n}\\n\\ntest \\\"normalize trims and capitalizes\\\" {\\n  flow: \\\"normalize\\\"\\n  input: {body: \\\"  12 main street  \\\"}\\n  expect: {body: \\\"12 MAIN STREET\\\"}\\n}\\n\"}]}]}"
+      }
+    ],
+    "structuredContent": {
+      "name": "flowlink",
+      "steps": [
+        {
+          "name": "flowlink",
+          "kind": "action",
+          "title": "flowlink action",
+          "description": "Sends a copy of the message to another flow in this dif process, whose source is a flowlink source.",
+          "tier": "core",
+          "aliases": [
+            "flowlink-async"
+          ],
+          "options": [
+            {
+              "name": "enqueueTimeout",
+              "type": "integer",
+              "description": "Admission timeout in milliseconds; positive value required with overflow block",
+              "default": 0,
+              "minimum": 0
+            },
+            {
+              "name": "exchange",
+              "type": "string",
+              "title": "Exchange",
+              "description": "request-reply (the default): the target flow's outcome replaces the message; one-way: the message passes on unchanged",
+              "default": "request-reply",
+              "enum": [
+                "request-reply",
+                "one-way"
+              ]
+            },
+            {
+              "name": "exchangePattern",
+              "type": "string",
+              "title": "Exchange pattern",
+              "description": "The designer's spelling of exchange: InOut is request-reply, InOnly one-way",
+              "default": "InOut",
+              "enum": [
+                "InOnly",
+                "InOut"
+              ]
+            },
+            {
+              "name": "overflow",
+              "type": "string",
+              "description": "Admission policy when the channel is full",
+              "default": "fail",
+              "enum": [
+                "fail",
+                "block"
+              ]
+            },
+            {
+              "name": "requestTimeout",
+              "type": "integer",
+              "title": "Request timeout",
+              "description": "Milliseconds to wait for the target flow",
+              "default": 20000,
+              "minimum": 1
+            },
+            {
+              "name": "requestTimout",
+              "type": "integer",
+              "title": "Request timeout (misspelled)",
+              "description": "Same as requestTimeout, as the designer writes it; it wins when both are set",
+              "minimum": 1
+            },
+            {
+              "name": "targetFlowId",
+              "type": "string",
+              "title": "Target flow ID",
+              "description": "Id of the flow to send the message to",
+              "required": true
+            },
+            {
+              "name": "transport",
+              "type": "string",
+              "title": "Transport",
+              "description": "sync (also direct, vm): wait until the target flow has processed the message; async (also seda and activemq, which queue-backed links of the designer have): do not wait, unless the exchange is request-reply",
+              "default": "sync",
+              "enum": [
+                "sync",
+                "direct",
+                "vm",
+                "async",
+                "seda",
+                "activemq"
+              ]
+            }
+          ],
+          "exchanges": [
+            "request-reply",
+            "one-way"
+          ],
+          "capabilities": [],
+          "examples": [
+            {
+              "title": "Call another flow like a function",
+              "dil": "# Call another flow like a function\n#\n# The flowlink action sends a copy of the message to the flow targetFlowId and,\n# request-reply by default, goes on with that flow's outcome. Here the flow\n# checkout asks the flow price for the total of a basket. The test mocks the\n# call, so that checkout is tested on its own.\n\nflow price {\n  flowlink as in\n    -> setbody(language: \"simple\", expression: `{\"total\":${jq('[.items[].price] | add')}}`) as total\n}\n\nflow checkout {\n  rest(method: \"post\", path: \"/checkout\") as in\n    -> flowlink(targetFlowId: \"price\") as ask-price\n    -> setbody(language: \"simple\", expression: \"Please pay ${jq('.total')} EUR\") as invoice\n}\n\ntest \"checkout asks for the total\" {\n  flow: \"checkout\"\n  input: {body: `{\"items\":[{\"price\":3},{\"price\":4.5}]}`}\n  mocks: [{step: \"ask-price\", body: `{\"total\":7.5}`, called: 1}]\n  expect: {body: \"Please pay 7.5 EUR\"}\n}\n\ntest \"price adds up the basket\" {\n  flow: \"price\"\n  input: {body: `{\"items\":[{\"price\":3},{\"price\":4.5}]}`}\n  expect: {body: {total: 7.5}}\n}\n"
+            }
+          ]
+        },
+        {
+          "name": "flowlink",
+          "kind": "source",
+          "title": "flowlink source",
+          "description": "Emits the messages other flows send to this flow with a flowlink step.",
+          "tier": "core",
+          "aliases": [
+            "flowlink-async"
+          ],
+          "options": [
+            {
+              "name": "exchange",
+              "type": "string",
+              "title": "Exchange",
+              "description": "one-way: a sender that waits gets its message back at once and the flow goes on without it; request-reply (the default): a sender that waits gets the message the flow ends with",
+              "default": "request-reply",
+              "enum": [
+                "request-reply",
+                "one-way"
+              ]
+            },
+            {
+              "name": "flowId",
+              "type": "string",
+              "title": "Flow ID",
+              "description": "Id of this flow; the DIL parser fills it in",
+              "required": true
+            },
+            {
+              "name": "transport",
+              "type": "string",
+              "title": "Transport",
+              "description": "Accepted for compatibility; the sender's transport decides",
+              "default": "sync"
+            }
+          ],
+          "exchanges": [
+            "request-reply",
+            "one-way"
+          ],
+          "capabilities": [],
+          "examples": [
+            {
+              "title": "Share one normalization between flows",
+              "dil": "# Share one normalization between flows\n#\n# A flow with a flowlink source is a function other flows of the same process\n# call: here normalize trims an address and writes it in capitals. The flow\n# label calls it with a flowlink action and gets its outcome back.\n\nflow normalize {\n  flowlink as in\n    -> setbody(language: \"simple\", expression: \"${uppercase(${trim(${body})})}\") as clean\n}\n\nflow label {\n  rest(method: \"post\", path: \"/labels\") as in\n    -> flowlink(targetFlowId: \"normalize\") as call\n    -> setbody(language: \"simple\", expression: \"SHIP TO: ${body}\") as print\n}\n\ntest \"normalize trims and capitalizes\" {\n  flow: \"normalize\"\n  input: {body: \"  12 main street  \"}\n  expect: {body: \"12 MAIN STREET\"}\n}\n"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

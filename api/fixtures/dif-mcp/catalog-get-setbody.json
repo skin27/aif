@@ -1,0 +1,61 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "resultType": "complete",
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "dif",
+        "version": "0.1.0"
+      }
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"name\":\"setbody\",\"steps\":[{\"name\":\"setbody\",\"kind\":\"action\",\"title\":\"setbody action\",\"description\":\"Sets the body of the message by an expression.\",\"tier\":\"core\",\"options\":[{\"name\":\"expression\",\"type\":\"string\",\"title\":\"Expression\",\"description\":\"The new content of the body\",\"default\":\"\"},{\"name\":\"language\",\"type\":\"string\",\"title\":\"Language\",\"description\":\"Expression language: constant (literal text) or simple (${body}, ${header.name})\",\"default\":\"constant\",\"enum\":[\"constant\",\"simple\"]}],\"capabilities\":[],\"effect\":{\"headers\":\"keep\"},\"examples\":[{\"title\":\"Build a JSON reply from headers\",\"dil\":\"# Build a JSON reply from headers\\n#\\n# setbody replaces the body. With the language simple, ${...} in the\\n# expression is filled in from the message: here the order id the flow took\\n# from the request becomes part of a small JSON reply.\\n\\nflow accept-order {\\n  rest(method: \\\"post\\\", path: \\\"/orders\\\") as in\\n    -> setheader(name: \\\"orderId\\\", language: \\\"simple\\\", value: \\\"${jq('.id')}\\\") as id\\n    -> setbody(language: \\\"simple\\\", expression: `{\\\"order\\\":\\\"${header.orderId}\\\",\\\"status\\\":\\\"accepted\\\"}`) as reply\\n}\\n\\ntest \\\"the reply names the order\\\" {\\n  flow: \\\"accept-order\\\"\\n  input: {body: `{\\\"id\\\":\\\"E-5\\\",\\\"lines\\\":2}`}\\n  expect: {body: {order: \\\"E-5\\\", status: \\\"accepted\\\"}}\\n}\\n\"}]}]}"
+      }
+    ],
+    "structuredContent": {
+      "name": "setbody",
+      "steps": [
+        {
+          "name": "setbody",
+          "kind": "action",
+          "title": "setbody action",
+          "description": "Sets the body of the message by an expression.",
+          "tier": "core",
+          "options": [
+            {
+              "name": "expression",
+              "type": "string",
+              "title": "Expression",
+              "description": "The new content of the body",
+              "default": ""
+            },
+            {
+              "name": "language",
+              "type": "string",
+              "title": "Language",
+              "description": "Expression language: constant (literal text) or simple (${body}, ${header.name})",
+              "default": "constant",
+              "enum": [
+                "constant",
+                "simple"
+              ]
+            }
+          ],
+          "capabilities": [],
+          "effect": {
+            "headers": "keep"
+          },
+          "examples": [
+            {
+              "title": "Build a JSON reply from headers",
+              "dil": "# Build a JSON reply from headers\n#\n# setbody replaces the body. With the language simple, ${...} in the\n# expression is filled in from the message: here the order id the flow took\n# from the request becomes part of a small JSON reply.\n\nflow accept-order {\n  rest(method: \"post\", path: \"/orders\") as in\n    -> setheader(name: \"orderId\", language: \"simple\", value: \"${jq('.id')}\") as id\n    -> setbody(language: \"simple\", expression: `{\"order\":\"${header.orderId}\",\"status\":\"accepted\"}`) as reply\n}\n\ntest \"the reply names the order\" {\n  flow: \"accept-order\"\n  input: {body: `{\"id\":\"E-5\",\"lines\":2}`}\n  expect: {body: {order: \"E-5\", status: \"accepted\"}}\n}\n"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

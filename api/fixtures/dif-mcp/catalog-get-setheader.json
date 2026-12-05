@@ -1,0 +1,69 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "resultType": "complete",
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "dif",
+        "version": "0.1.0"
+      }
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"name\":\"setheader\",\"steps\":[{\"name\":\"setheader\",\"kind\":\"action\",\"title\":\"setheader action\",\"description\":\"Sets one header of the message by an expression.\",\"tier\":\"core\",\"options\":[{\"name\":\"language\",\"type\":\"string\",\"title\":\"Language\",\"description\":\"Expression language: constant (literal text) or simple (${body}, ${header.name})\",\"default\":\"simple\",\"enum\":[\"constant\",\"simple\"]},{\"name\":\"name\",\"type\":\"string\",\"title\":\"Name\",\"description\":\"Name of the header (case-sensitive); not body and not a metadata header\",\"required\":true},{\"name\":\"value\",\"type\":\"string\",\"title\":\"Value\",\"description\":\"The value of the header\",\"default\":\"\"}],\"capabilities\":[],\"effect\":{\"keepsBody\":true,\"headers\":\"keep\"},\"examples\":[{\"title\":\"Copy a field of a JSON order into a header\",\"dil\":\"# Copy a field of a JSON order into a header\\n#\\n# setheader sets one header. Later steps, routers and the systems the flow\\n# calls can read a header without parsing the body again. The value is a\\n# simple expression; jq reads the JSON body. The language constant takes the\\n# value as it is.\\n\\nflow tag-orders {\\n  rest(method: \\\"post\\\", path: \\\"/orders\\\") as in\\n    -> setheader(name: \\\"customer\\\", language: \\\"simple\\\", value: \\\"${jq('.customer')}\\\") as customer\\n    -> setheader(name: \\\"channel\\\", language: \\\"constant\\\", value: \\\"web\\\") as channel\\n    -> queue:orders as orders\\n}\\n\\ntest \\\"the customer and the channel become headers\\\" {\\n  flow: \\\"tag-orders\\\"\\n  input: {body: `{\\\"id\\\":\\\"F-1\\\",\\\"customer\\\":\\\"C042\\\"}`}\\n  mocks: [{step: \\\"orders\\\"}]\\n  expect: {headers: {customer: \\\"C042\\\", channel: \\\"web\\\"}}\\n}\\n\"}]}]}"
+      }
+    ],
+    "structuredContent": {
+      "name": "setheader",
+      "steps": [
+        {
+          "name": "setheader",
+          "kind": "action",
+          "title": "setheader action",
+          "description": "Sets one header of the message by an expression.",
+          "tier": "core",
+          "options": [
+            {
+              "name": "language",
+              "type": "string",
+              "title": "Language",
+              "description": "Expression language: constant (literal text) or simple (${body}, ${header.name})",
+              "default": "simple",
+              "enum": [
+                "constant",
+                "simple"
+              ]
+            },
+            {
+              "name": "name",
+              "type": "string",
+              "title": "Name",
+              "description": "Name of the header (case-sensitive); not body and not a metadata header",
+              "required": true
+            },
+            {
+              "name": "value",
+              "type": "string",
+              "title": "Value",
+              "description": "The value of the header",
+              "default": ""
+            }
+          ],
+          "capabilities": [],
+          "effect": {
+            "keepsBody": true,
+            "headers": "keep"
+          },
+          "examples": [
+            {
+              "title": "Copy a field of a JSON order into a header",
+              "dil": "# Copy a field of a JSON order into a header\n#\n# setheader sets one header. Later steps, routers and the systems the flow\n# calls can read a header without parsing the body again. The value is a\n# simple expression; jq reads the JSON body. The language constant takes the\n# value as it is.\n\nflow tag-orders {\n  rest(method: \"post\", path: \"/orders\") as in\n    -> setheader(name: \"customer\", language: \"simple\", value: \"${jq('.customer')}\") as customer\n    -> setheader(name: \"channel\", language: \"constant\", value: \"web\") as channel\n    -> queue:orders as orders\n}\n\ntest \"the customer and the channel become headers\" {\n  flow: \"tag-orders\"\n  input: {body: `{\"id\":\"F-1\",\"customer\":\"C042\"}`}\n  mocks: [{step: \"orders\"}]\n  expect: {headers: {customer: \"C042\", channel: \"web\"}}\n}\n"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,481 @@
+{
+  "content": {
+    "name": "content",
+    "steps": [
+      {
+        "name": "content",
+        "kind": "router",
+        "title": "content router",
+        "tier": "core",
+        "description": "Sends the message along the first outbound link whose condition (the link's language and expression) holds, else along the link without a condition.",
+        "options": [
+          {
+            "name": "exchangePattern",
+            "type": "string",
+            "title": "Exchange pattern",
+            "description": "Accepted for compatibility; has no effect",
+            "default": "InOut",
+            "enum": [
+              "InOnly",
+              "InOut"
+            ]
+          },
+          {
+            "name": "expression",
+            "type": "string",
+            "title": "Expression",
+            "description": "Accepted for compatibility; has no effect. The conditions are the language and expression of the outbound links"
+          },
+          {
+            "name": "namespace",
+            "type": "string",
+            "title": "Namespace",
+            "description": "The namespace the prefix ns stands for in xpath conditions, such as /ns:order/ns:id"
+          }
+        ],
+        "examples": [
+          {
+            "title": "Route rush orders to their own queue",
+            "dil": "# Route rush orders to their own queue\n#\n# Orders come in over REST. The content router reads the header type: a rush\n# order goes to the queue rush, any other order to the queue standard.\n\nflow route-orders {\n  rest(method: \"post\", path: \"/orders\") as in\n    -> content as by-type {\n         when simple \"${header.type} == 'rush'\" -> queue:rush as rush\n         otherwise -> queue:standard as standard\n       }\n}\n\ntest \"a rush order goes to the rush queue\" {\n  flow: \"route-orders\"\n  input: {body: `{\"id\":\"A-1\"}`, headers: {type: \"rush\"}}\n  mocks: [{step: \"rush\", called: 1}, {step: \"standard\", called: 0}]\n  expect: {status: \"ok\", trailContains: [\"rush\"]}\n}\n\ntest \"any other order goes to the standard queue\" {\n  flow: \"route-orders\"\n  input: {body: `{\"id\":\"A-2\"}`, headers: {type: \"normal\"}}\n  mocks: [{step: \"rush\", called: 0}, {step: \"standard\", called: 1}]\n  expect: {status: \"ok\", trailContains: [\"standard\"]}\n}\n"
+          },
+          {
+            "title": "Route by a JSON field",
+            "dil": "# Route by a JSON field\n#\n# A shop sells in several countries. The content router reads the field\n# country of the JSON order with jq: Dutch orders go to the warehouse in\n# Rotterdam, all others to the central warehouse. The routes are tried in the\n# order they are written.\n\nflow route-by-country {\n  rest(method: \"post\", path: \"/orders\") as in\n    -> content as by-country {\n         when simple \"${jq('.country')} == 'NL'\" -> queue:rotterdam as rotterdam\n         otherwise -> queue:central as central\n       }\n}\n\ntest \"a Dutch order goes to Rotterdam\" {\n  flow: \"route-by-country\"\n  input: {body: `{\"id\":\"B-1\",\"country\":\"NL\"}`}\n  mocks: [{step: \"rotterdam\", called: 1}, {step: \"central\", called: 0}]\n  expect: {status: \"ok\", trailContains: [\"rotterdam\"]}\n}\n\ntest \"a Belgian order goes to the central warehouse\" {\n  flow: \"route-by-country\"\n  input: {body: `{\"id\":\"B-2\",\"country\":\"BE\"}`}\n  mocks: [{step: \"rotterdam\", called: 0}, {step: \"central\", called: 1}]\n  expect: {status: \"ok\", trailContains: [\"central\"]}\n}\n"
+          }
+        ]
+      }
+    ]
+  },
+  "flowlink": {
+    "name": "flowlink",
+    "steps": [
+      {
+        "name": "flowlink",
+        "kind": "action",
+        "title": "flowlink action",
+        "tier": "core",
+        "description": "Sends a copy of the message to another flow in this dif process, whose source is a flowlink source.",
+        "options": [
+          {
+            "name": "enqueueTimeout",
+            "type": "integer",
+            "description": "Admission timeout in milliseconds; positive value required with overflow block",
+            "default": 0,
+            "minimum": 0
+          },
+          {
+            "name": "exchange",
+            "type": "string",
+            "title": "Exchange",
+            "description": "request-reply (the default): the target flow's outcome replaces the message; one-way: the message passes on unchanged",
+            "default": "request-reply",
+            "enum": [
+              "request-reply",
+              "one-way"
+            ]
+          },
+          {
+            "name": "exchangePattern",
+            "type": "string",
+            "title": "Exchange pattern",
+            "description": "The designer's spelling of exchange: InOut is request-reply, InOnly one-way",
+            "default": "InOut",
+            "enum": [
+              "InOnly",
+              "InOut"
+            ]
+          },
+          {
+            "name": "overflow",
+            "type": "string",
+            "description": "Admission policy when the channel is full",
+            "default": "fail",
+            "enum": [
+              "fail",
+              "block"
+            ]
+          },
+          {
+            "name": "requestTimeout",
+            "type": "integer",
+            "title": "Request timeout",
+            "description": "Milliseconds to wait for the target flow",
+            "default": 20000,
+            "minimum": 1
+          },
+          {
+            "name": "requestTimout",
+            "type": "integer",
+            "title": "Request timeout (misspelled)",
+            "description": "Same as requestTimeout, as the designer writes it; it wins when both are set",
+            "minimum": 1
+          },
+          {
+            "name": "targetFlowId",
+            "type": "string",
+            "title": "Target flow ID",
+            "description": "Id of the flow to send the message to",
+            "required": true
+          },
+          {
+            "name": "transport",
+            "type": "string",
+            "title": "Transport",
+            "description": "sync (also direct, vm): wait until the target flow has processed the message; async (also seda and activemq, which queue-backed links of the designer have): do not wait, unless the exchange is request-reply",
+            "default": "sync",
+            "enum": [
+              "sync",
+              "direct",
+              "vm",
+              "async",
+              "seda",
+              "activemq"
+            ]
+          }
+        ],
+        "examples": [
+          {
+            "title": "Call another flow like a function",
+            "dil": "# Call another flow like a function\n#\n# The flowlink action sends a copy of the message to the flow targetFlowId and,\n# request-reply by default, goes on with that flow's outcome. Here the flow\n# checkout asks the flow price for the total of a basket. The test mocks the\n# call, so that checkout is tested on its own.\n\nflow price {\n  flowlink as in\n    -> setbody(language: \"simple\", expression: `{\"total\":${jq('[.items[].price] | add')}}`) as total\n}\n\nflow checkout {\n  rest(method: \"post\", path: \"/checkout\") as in\n    -> flowlink(targetFlowId: \"price\") as ask-price\n    -> setbody(language: \"simple\", expression: \"Please pay ${jq('.total')} EUR\") as invoice\n}\n\ntest \"checkout asks for the total\" {\n  flow: \"checkout\"\n  input: {body: `{\"items\":[{\"price\":3},{\"price\":4.5}]}`}\n  mocks: [{step: \"ask-price\", body: `{\"total\":7.5}`, called: 1}]\n  expect: {body: \"Please pay 7.5 EUR\"}\n}\n\ntest \"price adds up the basket\" {\n  flow: \"price\"\n  input: {body: `{\"items\":[{\"price\":3},{\"price\":4.5}]}`}\n  expect: {body: {total: 7.5}}\n}\n"
+          }
+        ]
+      },
+      {
+        "name": "flowlink",
+        "kind": "source",
+        "title": "flowlink source",
+        "tier": "core",
+        "description": "Emits the messages other flows send to this flow with a flowlink step.",
+        "options": [
+          {
+            "name": "exchange",
+            "type": "string",
+            "title": "Exchange",
+            "description": "one-way: a sender that waits gets its message back at once and the flow goes on without it; request-reply (the default): a sender that waits gets the message the flow ends with",
+            "default": "request-reply",
+            "enum": [
+              "request-reply",
+              "one-way"
+            ]
+          },
+          {
+            "name": "flowId",
+            "type": "string",
+            "title": "Flow ID",
+            "description": "Id of this flow; the DIL parser fills it in",
+            "required": true
+          },
+          {
+            "name": "transport",
+            "type": "string",
+            "title": "Transport",
+            "description": "Accepted for compatibility; the sender's transport decides",
+            "default": "sync"
+          }
+        ],
+        "examples": [
+          {
+            "title": "Share one normalization between flows",
+            "dil": "# Share one normalization between flows\n#\n# A flow with a flowlink source is a function other flows of the same process\n# call: here normalize trims an address and writes it in capitals. The flow\n# label calls it with a flowlink action and gets its outcome back.\n\nflow normalize {\n  flowlink as in\n    -> setbody(language: \"simple\", expression: \"${uppercase(${trim(${body})})}\") as clean\n}\n\nflow label {\n  rest(method: \"post\", path: \"/labels\") as in\n    -> flowlink(targetFlowId: \"normalize\") as call\n    -> setbody(language: \"simple\", expression: \"SHIP TO: ${body}\") as print\n}\n\ntest \"normalize trims and capitalizes\" {\n  flow: \"normalize\"\n  input: {body: \"  12 main street  \"}\n  expect: {body: \"12 MAIN STREET\"}\n}\n"
+          }
+        ]
+      }
+    ]
+  },
+  "log": {
+    "name": "log",
+    "steps": [
+      {
+        "name": "log",
+        "kind": "action",
+        "title": "log action",
+        "tier": "core",
+        "description": "Logs the message and passes it on unchanged.",
+        "options": [
+          {
+            "name": "showBody",
+            "type": "boolean",
+            "title": "Show body",
+            "description": "Log the message body",
+            "default": false
+          },
+          {
+            "name": "showException",
+            "type": "boolean",
+            "title": "Show exception",
+            "description": "Log exceptions; accepted for DIL compatibility, has no effect yet",
+            "default": false
+          },
+          {
+            "name": "showHeaders",
+            "type": "boolean",
+            "title": "Show headers",
+            "description": "Log all message headers; the values of credential headers such as Authorization and Cookie are shown as ***",
+            "default": false
+          }
+        ],
+        "examples": [
+          {
+            "title": "Log what comes in",
+            "dil": "# Log what comes in\n#\n# log writes a line to the flow's log (logs/<flow>.log, see log <flow> in the\n# shell) and passes the message on unchanged. showBody and showHeaders add the\n# body and the headers; credential headers such as Authorization are shown as\n# ***.\n\nflow inspect {\n  rest(method: \"post\", path: \"/inspect\") as in\n    -> log(showBody: true, showHeaders: true) as trace\n    -> setbody(language: \"constant\", expression: \"logged\") as answer\n}\n\ntest \"the message is logged and answered\" {\n  flow: \"inspect\"\n  input: {body: \"hello\", headers: {Authorization: \"Bearer not-a-secret\"}}\n  expect: {body: \"logged\", trailContains: [\"trace\"]}\n}\n"
+          }
+        ]
+      }
+    ]
+  },
+  "queue": {
+    "name": "queue",
+    "steps": [
+      {
+        "name": "queue",
+        "kind": "action",
+        "title": "queue action",
+        "tier": "core",
+        "description": "Sends a copy to a named queue. Durable queues require enqueue delivery; memory queues may wait for processing.",
+        "options": [
+          {
+            "name": "delivery",
+            "type": "string",
+            "description": "processed waits for the consumer; enqueue returns after buffering",
+            "default": "processed",
+            "enum": [
+              "processed",
+              "enqueue"
+            ]
+          },
+          {
+            "name": "enqueueTimeout",
+            "type": "integer",
+            "description": "Admission timeout in milliseconds; positive value required with overflow block",
+            "default": 0,
+            "minimum": 0
+          },
+          {
+            "name": "exchange",
+            "type": "string",
+            "title": "Exchange",
+            "description": "one-way (the default): the message passes on unchanged; request-reply: the outcome of the consumer replaces the message",
+            "default": "one-way",
+            "enum": [
+              "one-way",
+              "request-reply"
+            ]
+          },
+          {
+            "name": "exchangePattern",
+            "type": "string",
+            "title": "Exchange pattern",
+            "description": "The designer's spelling of exchange: InOnly is one-way, InOut request-reply",
+            "default": "InOnly",
+            "enum": [
+              "InOnly",
+              "InOut"
+            ]
+          },
+          {
+            "name": "overflow",
+            "type": "string",
+            "description": "Admission policy when the channel is full",
+            "default": "fail",
+            "enum": [
+              "fail",
+              "block"
+            ]
+          },
+          {
+            "name": "path",
+            "type": "string",
+            "description": "Logical queue name from queue:<name>; alternative to targetQueueId"
+          },
+          {
+            "name": "requestTimeout",
+            "type": "integer",
+            "title": "Request timeout",
+            "description": "Milliseconds to wait for the target flow",
+            "default": 20000,
+            "minimum": 1
+          },
+          {
+            "name": "requestTimout",
+            "type": "integer",
+            "title": "Request timeout (misspelled)",
+            "description": "Same as requestTimeout, as the designer writes it; it wins when both are set",
+            "minimum": 1
+          },
+          {
+            "name": "targetQueueId",
+            "type": "string",
+            "title": "Target queue",
+            "description": "Logical queue name; defaults to the receiver flow id in legacy flows"
+          },
+          {
+            "name": "transport",
+            "type": "string",
+            "title": "Transport",
+            "description": "Broker of the Java platform, such as activemq; informational only, as queues are in memory",
+            "default": "activemq"
+          }
+        ],
+        "examples": [
+          {
+            "title": "Hand orders to a worker flow and answer at once",
+            "dil": "# Hand orders to a worker flow and answer at once\n#\n# The queue action puts a copy of the message on the queue orders, which the\n# flow worker reads. With delivery: \"enqueue\" it goes on as soon as the queue\n# holds the copy, without waiting for the worker, so the caller gets its\n# answer at once.\n\nflow take-orders {\n  rest(method: \"post\", path: \"/orders\") as in\n    -> queue:orders(delivery: \"enqueue\") as enqueue\n    -> setbody(language: \"constant\", expression: \"queued\") as answer\n}\n\nflow worker {\n  queue:orders as next\n    -> log(showBody: true) as done\n}\n\ntest \"an order is queued and answered\" {\n  flow: \"take-orders\"\n  input: {body: `{\"id\":\"M-1\"}`}\n  expect: {status: \"ok\", body: \"queued\", trailContains: [\"enqueue\"]}\n}\n"
+          }
+        ]
+      },
+      {
+        "name": "queue",
+        "kind": "source",
+        "title": "queue source",
+        "tier": "core",
+        "description": "Consumes a named queue. Durable deliveries are acknowledged after terminal processing; memory storage remains the default.",
+        "options": [
+          {
+            "name": "path",
+            "type": "string",
+            "title": "Queue",
+            "description": "Name of the queue, from the URI (queue:<name>); defaults to the id of the flow",
+            "required": true
+          },
+          {
+            "name": "transport",
+            "type": "string",
+            "title": "Transport",
+            "description": "Broker of the Java platform, such as activemq; informational only, as queues are in memory",
+            "default": "activemq"
+          }
+        ],
+        "examples": [
+          {
+            "title": "Work through the orders of a queue",
+            "dil": "# Work through the orders of a queue\n#\n# A queue source takes the messages that other flows put on the queue orders,\n# one by one, with their headers. Here a worker flow stamps each order and\n# logs it. The flow intake fills the queue.\n\nflow intake {\n  rest(method: \"post\", path: \"/orders\", exchange: \"one-way\") as in\n    -> queue:orders as orders\n}\n\nflow worker {\n  queue:orders as next\n    -> setheader(name: \"status\", language: \"constant\", value: \"processed\") as stamp\n    -> log(showBody: true, showHeaders: true) as done\n}\n\ntest \"the worker stamps an order\" {\n  flow: \"worker\"\n  input: {body: `{\"id\":\"L-1\"}`}\n  expect: {headers: {status: \"processed\"}, body: {id: \"L-1\"}}\n}\n"
+          }
+        ]
+      }
+    ]
+  },
+  "setbody": {
+    "name": "setbody",
+    "steps": [
+      {
+        "name": "setbody",
+        "kind": "action",
+        "title": "setbody action",
+        "tier": "core",
+        "description": "Sets the body of the message by an expression.",
+        "options": [
+          {
+            "name": "expression",
+            "type": "string",
+            "title": "Expression",
+            "description": "The new content of the body",
+            "default": ""
+          },
+          {
+            "name": "language",
+            "type": "string",
+            "title": "Language",
+            "description": "Expression language: constant (literal text) or simple (${body}, ${header.name})",
+            "default": "constant",
+            "enum": [
+              "constant",
+              "simple"
+            ]
+          }
+        ],
+        "examples": [
+          {
+            "title": "Build a JSON reply from headers",
+            "dil": "# Build a JSON reply from headers\n#\n# setbody replaces the body. With the language simple, ${...} in the\n# expression is filled in from the message: here the order id the flow took\n# from the request becomes part of a small JSON reply.\n\nflow accept-order {\n  rest(method: \"post\", path: \"/orders\") as in\n    -> setheader(name: \"orderId\", language: \"simple\", value: \"${jq('.id')}\") as id\n    -> setbody(language: \"simple\", expression: `{\"order\":\"${header.orderId}\",\"status\":\"accepted\"}`) as reply\n}\n\ntest \"the reply names the order\" {\n  flow: \"accept-order\"\n  input: {body: `{\"id\":\"E-5\",\"lines\":2}`}\n  expect: {body: {order: \"E-5\", status: \"accepted\"}}\n}\n"
+          }
+        ]
+      }
+    ]
+  },
+  "setheader": {
+    "name": "setheader",
+    "steps": [
+      {
+        "name": "setheader",
+        "kind": "action",
+        "title": "setheader action",
+        "tier": "core",
+        "description": "Sets one header of the message by an expression.",
+        "options": [
+          {
+            "name": "language",
+            "type": "string",
+            "title": "Language",
+            "description": "Expression language: constant (literal text) or simple (${body}, ${header.name})",
+            "default": "simple",
+            "enum": [
+              "constant",
+              "simple"
+            ]
+          },
+          {
+            "name": "name",
+            "type": "string",
+            "title": "Name",
+            "description": "Name of the header (case-sensitive); not body and not a metadata header",
+            "required": true
+          },
+          {
+            "name": "value",
+            "type": "string",
+            "title": "Value",
+            "description": "The value of the header",
+            "default": ""
+          }
+        ],
+        "examples": [
+          {
+            "title": "Copy a field of a JSON order into a header",
+            "dil": "# Copy a field of a JSON order into a header\n#\n# setheader sets one header. Later steps, routers and the systems the flow\n# calls can read a header without parsing the body again. The value is a\n# simple expression; jq reads the JSON body. The language constant takes the\n# value as it is.\n\nflow tag-orders {\n  rest(method: \"post\", path: \"/orders\") as in\n    -> setheader(name: \"customer\", language: \"simple\", value: \"${jq('.customer')}\") as customer\n    -> setheader(name: \"channel\", language: \"constant\", value: \"web\") as channel\n    -> queue:orders as orders\n}\n\ntest \"the customer and the channel become headers\" {\n  flow: \"tag-orders\"\n  input: {body: `{\"id\":\"F-1\",\"customer\":\"C042\"}`}\n  mocks: [{step: \"orders\"}]\n  expect: {headers: {customer: \"C042\", channel: \"web\"}}\n}\n"
+          }
+        ]
+      }
+    ]
+  },
+  "timer": {
+    "name": "timer",
+    "steps": [
+      {
+        "name": "timer",
+        "kind": "source",
+        "title": "timer source",
+        "tier": "core",
+        "description": "Produces a message on every tick. The body is the tick counter (1, 2, 3, ...).",
+        "options": [
+          {
+            "name": "path",
+            "type": "string",
+            "title": "Name",
+            "description": "Name of the timer, from the URI (timer:<name>); informational only"
+          },
+          {
+            "name": "period",
+            "type": "integer",
+            "title": "Period",
+            "description": "Milliseconds between two ticks",
+            "default": 1000,
+            "minimum": 1
+          },
+          {
+            "name": "repeatCount",
+            "type": "integer",
+            "title": "Repeat count",
+            "description": "Number of messages to produce; 0 or less (as -1) means unlimited",
+            "default": 0
+          }
+        ],
+        "examples": [
+          {
+            "title": "Report a heartbeat every ten seconds",
+            "dil": "# Report a heartbeat every ten seconds\n#\n# The timer produces a message every period by itself, with the tick counter\n# (1, 2, 3, ...) as body. Here each tick becomes a line in the flow's log, so\n# that you can see the flow is alive. A test bypasses the timer and hands the\n# flow one tick.\n\nflow heartbeat {\n  timer:heartbeat(period: 10000) as tick\n    -> setbody(language: \"simple\", expression: \"alive, beat ${body}\") as describe\n    -> log(showBody: true) as show\n}\n\ntest \"a tick becomes a heartbeat line\" {\n  flow: \"heartbeat\"\n  input: {body: \"3\"}\n  expect: {body: \"alive, beat 3\"}\n}\n"
+          }
+        ]
+      }
+    ]
+  }
+}

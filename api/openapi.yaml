@@ -1,10 +1,17 @@
 openapi: 3.0.3
 info:
   title: AIF Factory API
-  version: 0.1.0
+  version: 0.2.0
   description: >
     The contract between the Factory backend and its web UI. Slice 1: the
-    fleet of integrations, Play and Stop, live counts.
+    fleet of integrations, Play and Stop, live counts. Slice 2: versions, a
+    draft per integration with validation and edits, the graph of a version
+    (flows, steps, the links between them), diffs, deployment of a version,
+    notes, and the step catalog.
+
+    Every operation on DIL (validate, convert, describe, catalog) is done by
+    the workbench, a DIF runtime without flows that the Factory runs. When it
+    cannot be reached, an operation that needs it answers 503 with a Problem.
 
     Conventions. Times are RFC 3339 in UTC. Durations are milliseconds.
     Field names are lowerCamelCase. Counts are cumulative since the
@@ -41,9 +48,10 @@ paths:
       operationId: createIntegration
       summary: >
         Creates an integration with version 1 from a DIL document. It is
-        created stopped. The document is stored as it is and is not validated
-        here: a runtime refuses a document it cannot run when it starts, and
-        the integration then reads `failed` with the reason.
+        created stopped. The document is validated first: one that does not
+        pass is refused with 422 and its diagnostics. A runtime can still
+        refuse a valid document when it starts (a port in use, a system it
+        cannot reach); the integration then reads `failed` with the reason.
       requestBody:
         required: true
         content:
@@ -66,6 +74,10 @@ paths:
               schema:
                 $ref: "#/components/schemas/Problem"
         "413":
+          $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Invalid"
+        "503":
           $ref: "#/components/responses/Problem"
 
   /api/integrations/{id}:
@@ -124,6 +136,14 @@ paths:
   /api/integrations/{id}/stats:
     parameters:
       - $ref: "#/components/parameters/IntegrationId"
+      - name: flow
+        in: query
+        description: >
+          One flow of the integration: its buckets instead of the
+          integration's. A flow that no runtime ever reported answers zero
+          buckets of the range, not 404.
+        schema:
+          type: string
       - name: minutes
         in: query
         description: How many minutes back from now. Default 60, at most 1440.
@@ -150,6 +170,359 @@ paths:
         "404":
           $ref: "#/components/responses/Problem"
 
+  /api/integrations/{id}/versions:
+    parameters:
+      - $ref: "#/components/parameters/IntegrationId"
+    get:
+      operationId: listVersions
+      summary: Every version of the integration, newest first.
+      responses:
+        "200":
+          description: The versions.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VersionList"
+        "404":
+          $ref: "#/components/responses/Problem"
+
+  /api/integrations/{id}/versions/{version}:
+    parameters:
+      - $ref: "#/components/parameters/IntegrationId"
+      - $ref: "#/components/parameters/VersionNumber"
+    get:
+      operationId: getVersion
+      summary: One version with its source and its graph.
+      responses:
+        "200":
+          description: The version.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VersionDetail"
+        "404":
+          $ref: "#/components/responses/Problem"
+
+  /api/integrations/{id}/draft:
+    parameters:
+      - $ref: "#/components/parameters/IntegrationId"
+    get:
+      operationId: getDraft
+      summary: >
+        The draft of the integration. There is at most one; it is kept until
+        it is saved as a version or discarded, also across restarts of the
+        Factory.
+      responses:
+        "200":
+          description: The draft.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Draft"
+        "404":
+          description: The integration does not exist, or has no draft.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+    put:
+      operationId: putDraft
+      summary: >
+        Replaces the source of the draft (creating the draft when there is
+        none) and validates it. A source that does not pass is still kept as
+        the draft: the answer is 200 with `validation.valid` false. Use this
+        to edit the whole document as text.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PutDraft"
+      responses:
+        "200":
+          description: The draft as it is now.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Draft"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "413":
+          $ref: "#/components/responses/Problem"
+        "503":
+          $ref: "#/components/responses/Problem"
+    delete:
+      operationId: discardDraft
+      summary: Discards the draft. Discarding when there is none changes nothing.
+      responses:
+        "204":
+          description: Discarded.
+        "404":
+          $ref: "#/components/responses/Problem"
+
+  /api/integrations/{id}/draft/edits:
+    parameters:
+      - $ref: "#/components/parameters/IntegrationId"
+    post:
+      operationId: editDraft
+      summary: >
+        Applies edits to the draft, in order, and validates the result. When
+        there is no draft, one is first made from `baseVersion` (default: the
+        latest version). The edits change the canonical form of the document,
+        and the draft's source becomes that form printed as DIL text: an
+        edited draft keeps no comments and no hand formatting of the source
+        it came from. All edits apply or none: an edit that names a flow or
+        step the draft does not have answers 422 and changes nothing. A
+        value the step does not accept is applied, and the validation of the
+        answer says what is wrong with it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EditRequest"
+      responses:
+        "200":
+          description: The draft as it is now.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Draft"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: >
+            The draft does not parse, so there is no structure to edit. Fix
+            its source with PUT first, or discard it.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "422":
+          $ref: "#/components/responses/Problem"
+        "503":
+          $ref: "#/components/responses/Problem"
+
+  /api/integrations/{id}/draft/save:
+    parameters:
+      - $ref: "#/components/parameters/IntegrationId"
+    post:
+      operationId: saveDraft
+      summary: >
+        Saves the draft as the next version and discards the draft. The
+        draft is validated again first. Saving does not deploy.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SaveDraft"
+      responses:
+        "201":
+          description: The new version.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VersionDetail"
+        "404":
+          description: The integration does not exist, or has no draft.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          description: >
+            The draft is not based on the latest version (another version
+            was saved since it was made), or it does not differ from the
+            version it is based on. `title` says which.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "422":
+          $ref: "#/components/responses/Invalid"
+        "503":
+          $ref: "#/components/responses/Problem"
+
+  /api/integrations/{id}/deploy:
+    parameters:
+      - $ref: "#/components/parameters/IntegrationId"
+    post:
+      operationId: deployVersion
+      summary: >
+        Makes a version the deployed one. It is validated again first. When
+        the integration runs, its runtime is replaced: the old one drains
+        and stops, the new one starts, and the state reads `starting` until
+        it is ready (`failed` with the reason when it does not start; deploy
+        another version to go back). When it is stopped, only the deployed
+        version changes. Deploying the version that is deployed changes
+        nothing. Counts are kept across versions.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeployRequest"
+      responses:
+        "202":
+          description: Accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IntegrationSummary"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: The integration or the version does not exist.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "422":
+          $ref: "#/components/responses/Invalid"
+        "503":
+          $ref: "#/components/responses/Problem"
+
+  /api/integrations/{id}/diff:
+    parameters:
+      - $ref: "#/components/parameters/IntegrationId"
+      - name: from
+        in: query
+        required: true
+        description: A version number, or `draft`.
+        schema:
+          $ref: "#/components/schemas/Revision"
+      - name: to
+        in: query
+        required: true
+        description: A version number, or `draft`.
+        schema:
+          $ref: "#/components/schemas/Revision"
+    get:
+      operationId: getDiff
+      summary: >
+        The difference between two revisions: a line diff of their canonical
+        DIL text (so that formatting and comments do not show as changes),
+        and what changed in their structure.
+      responses:
+        "200":
+          description: The difference.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Diff"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "404":
+          description: The integration, a version, or the draft does not exist.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+
+  /api/integrations/{id}/notes:
+    parameters:
+      - $ref: "#/components/parameters/IntegrationId"
+    get:
+      operationId: listNotes
+      summary: Every note of the integration, of the integration itself, its flows and its steps.
+      responses:
+        "200":
+          description: The notes.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NoteList"
+        "404":
+          $ref: "#/components/responses/Problem"
+    put:
+      operationId: putNote
+      summary: >
+        Sets the note of a target: the integration (no flow, no step), a flow
+        (a flow, no step) or a step (both). A target has at most one note.
+        Notes belong to the integration, not to a version: a note on a flow
+        or step that a later version does not have stays, and is listed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PutNote"
+      responses:
+        "200":
+          description: The note as stored.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Note"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+    delete:
+      operationId: deleteNote
+      summary: Deletes the note of a target. Deleting a note that does not exist changes nothing.
+      parameters:
+        - name: flow
+          in: query
+          schema:
+            type: string
+        - name: step
+          in: query
+          description: Needs `flow`.
+          schema:
+            type: string
+      responses:
+        "204":
+          description: Deleted.
+        "400":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+
+  /api/catalog:
+    get:
+      operationId: listCatalog
+      summary: >
+        Every step the runtimes of this Factory offer, one entry per name and
+        kind, sorted by name then kind.
+      responses:
+        "200":
+          description: The catalog.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CatalogList"
+        "503":
+          $ref: "#/components/responses/Problem"
+
+  /api/catalog/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        description: The name of a step, such as `setbody` or `queue`.
+        schema:
+          type: string
+    get:
+      operationId: getCatalogEntry
+      summary: A step with every kind it has, each with its options.
+      responses:
+        "200":
+          description: The step.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CatalogEntry"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "503":
+          $ref: "#/components/responses/Problem"
+
   /api/events:
     get:
       operationId: streamEvents
@@ -157,16 +530,20 @@ paths:
       description: >
         A `text/event-stream`. The first event of every connection is
         `fleet.snapshot`, with every integration. After that `fleet.delta`
-        events carry only what changed, at most one a second. A comment line
-        (`: ping`) is sent every 15 seconds when nothing else is. Nothing is
-        replayed after a reconnect: the snapshot of the new connection is the
-        whole truth, so a client replaces what it has. `Last-Event-ID` is
-        ignored.
+        events carry only what changed, at most one a second. An event
+        `ping` is sent every 15 seconds, whatever else is sent, so that a
+        client that hears nothing for 40 seconds knows the stream is dead
+        even when the connection still looks open (a proxy can hold it).
+        Nothing is replayed after a reconnect: the snapshot of the new
+        connection is the whole truth, so a client replaces what it has.
+        `Last-Event-ID` is ignored.
 
 
         Event `fleet.snapshot`: data is a FleetSnapshot.
 
         Event `fleet.delta`: data is a FleetDelta.
+
+        Event `ping`: data is a Ping.
       responses:
         "200":
           description: The stream.
@@ -183,10 +560,25 @@ components:
       required: true
       schema:
         $ref: "#/components/schemas/IntegrationId"
+    VersionNumber:
+      name: version
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
 
   responses:
     Problem:
       description: The request cannot be served; the body says why.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    Invalid:
+      description: >
+        The document does not pass validation. The Problem carries the
+        diagnostics.
       content:
         application/problem+json:
           schema:
@@ -222,6 +614,11 @@ components:
           type: integer
         detail:
           type: string
+        diagnostics:
+          type: array
+          description: Only on a 422 that refuses a document; at most 200.
+          items:
+            $ref: "#/components/schemas/Diagnostic"
 
     DesiredState:
       type: string
@@ -258,7 +655,10 @@ components:
           format: int64
           description: >
             Messages processed to the end, also those an error route handled.
-            Cumulative; never goes down.
+            Cumulative; never goes down. For an integration: the sum over its
+            entry flows only (see FlowSummary.entry), so that a message that
+            crosses several flows counts once; when the deployed version has
+            no entry flow, the sum over all its flows.
         failed:
           type: integer
           format: int64
@@ -281,7 +681,7 @@ components:
     IntegrationSummary:
       type: object
       description: What a tile shows.
-      required: [id, name, desiredState, state, version, replicas, counters, updatedAt]
+      required: [id, name, desiredState, state, version, latestVersion, hasDraft, replicas, counters, updatedAt]
       properties:
         id:
           $ref: "#/components/schemas/IntegrationId"
@@ -300,6 +700,12 @@ components:
         version:
           type: integer
           description: The number of the version that is deployed.
+        latestVersion:
+          type: integer
+          description: The number of the newest version; equal to `version` when the newest is deployed.
+        hasDraft:
+          type: boolean
+          description: Whether the integration has a draft.
         replicas:
           $ref: "#/components/schemas/Replicas"
         counters:
@@ -326,10 +732,17 @@ components:
 
     FlowSummary:
       type: object
-      required: [id, state, counters]
+      required: [id, entry, state, counters]
       properties:
         id:
           type: string
+        entry:
+          type: boolean
+          description: >
+            Whether the flow is an entry flow of the deployed version: its
+            source takes messages from outside the integration, not from
+            another of its flows. A flow the deployed version does not have
+            (an older version had it) is not an entry flow.
         state:
           $ref: "#/components/schemas/FlowState"
         source:
@@ -487,3 +900,604 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/IntegrationId"
+
+    Ping:
+      type: object
+      description: Data of the event `ping`.
+      required: [at]
+      properties:
+        at:
+          type: string
+          format: date-time
+
+    # ---- Slice 2: DIL, versions, drafts, graphs, notes, catalog ----
+
+    Revision:
+      type: string
+      description: A version number (`1`, `2`, ...) or `draft`.
+      pattern: "^([1-9][0-9]*|draft)$"
+      example: "3"
+
+    Scalar:
+      description: The value of a step option. Options are scalars.
+      oneOf:
+        - type: string
+        - type: number
+        - type: boolean
+
+    Diagnostic:
+      type: object
+      description: >
+        One problem the validation found. `flow`, `step` and `option` say
+        where in the structure, when the problem is there; `line`, `col` and
+        `length` say where in the source the diagnostic was made from (for
+        an edited draft: in its printed source), when known.
+      required: [severity, code, message]
+      properties:
+        severity:
+          type: string
+          enum: [error, warning]
+        code:
+          type: string
+          description: A diagnostic code of DIF, such as `unknown-option`.
+        message:
+          type: string
+          description: Plain text. It may quote the document; render it as text, never as markup.
+        flow:
+          type: string
+        step:
+          type: string
+        option:
+          type: string
+        line:
+          type: integer
+          minimum: 1
+        col:
+          type: integer
+          minimum: 1
+        length:
+          type: integer
+          minimum: 0
+
+    Validation:
+      type: object
+      required: [valid, diagnostics, checkedAt]
+      properties:
+        valid:
+          type: boolean
+          description: True when the document parses and no diagnostic has severity `error`.
+        error:
+          type: string
+          description: >
+            One line on why the document is not valid, when no diagnostic
+            says it (a syntax error, a document with no flow). Plain text.
+        diagnostics:
+          type: array
+          description: At most 200.
+          items:
+            $ref: "#/components/schemas/Diagnostic"
+        checkedAt:
+          type: string
+          format: date-time
+
+    StepKind:
+      type: string
+      enum: [source, action, router, sink, error]
+
+    StepLink:
+      type: object
+      description: >
+        A link from this step to another step of the same flow. `kind` is
+        `next` for a plain link, `branch` for an outbound link of a router
+        (with its rule and condition), `error` for the link from an error
+        handler to the first step of its route, `compensate` for the link
+        from a step to the first step of its compensation route.
+      required: [target, kind]
+      properties:
+        target:
+          type: string
+          description: The id of the step the link leads to.
+        kind:
+          type: string
+          enum: [next, branch, error, compensate]
+        rule:
+          type: string
+          description: The rule of a branch, such as `when`, `otherwise`, `split`.
+        language:
+          type: string
+        expression:
+          type: string
+        format:
+          type: string
+          description: The declared format of the body that crosses the link, when declared.
+
+    StepNode:
+      type: object
+      required: [id, kind, function, uri, options, links]
+      properties:
+        id:
+          type: string
+        kind:
+          $ref: "#/components/schemas/StepKind"
+        function:
+          type: string
+          description: >
+            The step of the catalog this step uses: the scheme of its URI,
+            such as `setbody`, `queue` or `https`. `failedexchange` for an
+            error handler.
+        catalogKind:
+          type: string
+          description: >
+            The kind under which `function` is in the catalog, whose options
+            describe this step's options. Usually `kind`; for a sink whose
+            step has no sink of its own (a `queue` sink), `action`. Absent
+            when the catalog has no such step (an error handler).
+        uri:
+          type: string
+          description: The URI as written, such as `queue:review` or `setbody`.
+        options:
+          type: object
+          description: The options as written in the document; values are scalars.
+          additionalProperties:
+            $ref: "#/components/schemas/Scalar"
+        links:
+          type: array
+          description: Outbound links, in the order of the document.
+          items:
+            $ref: "#/components/schemas/StepLink"
+        errorStep:
+          type: string
+          description: For an error handler that catches the failures of one step (`catch`), the id of that step.
+
+    FlowNode:
+      type: object
+      required: [id, entry, steps]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        source:
+          type: string
+          description: The id of the flow's source step.
+        entry:
+          type: boolean
+          description: >
+            Whether the flow takes messages from outside the integration. A
+            flow is not an entry flow when the step of its source is one of
+            `queue`, `topic`, `flowlink`, `subscribe`, `service`, `reply`
+            or `event`.
+        options:
+          type: object
+          description: The flow's options as written (`concurrency`, `history`, ...).
+          additionalProperties:
+            $ref: "#/components/schemas/Scalar"
+        steps:
+          type: array
+          description: Every step of the flow, error handlers and their routes included, in the order of the document.
+          items:
+            $ref: "#/components/schemas/StepNode"
+
+    FlowLink:
+      type: object
+      description: >
+        A message path between two flows of the integration: a step of
+        `from` sends to the flow `to`, through a queue, a topic, a flow link
+        or another channel (`kind`, as DIF names it).
+      required: [from, step, to, kind]
+      properties:
+        from:
+          type: string
+        step:
+          type: string
+          description: The id of the step in `from` that sends.
+        to:
+          type: string
+        kind:
+          type: string
+          example: queue
+
+    Graph:
+      type: object
+      description: >
+        The structure of a document. Derived from it by the Factory; the same
+        document always gives the same graph.
+      required: [flows, links]
+      properties:
+        flows:
+          type: array
+          description: In the order of the document.
+          items:
+            $ref: "#/components/schemas/FlowNode"
+        links:
+          type: array
+          items:
+            $ref: "#/components/schemas/FlowLink"
+
+    VersionSummary:
+      type: object
+      required: [number, createdAt, author, flowCount, sha256, deployed]
+      properties:
+        number:
+          type: integer
+          minimum: 1
+        createdAt:
+          type: string
+          format: date-time
+        author:
+          type: string
+          description: Who made it. `human` in this slice; later a user or an agent session.
+        message:
+          type: string
+          description: What the author said about it, when anything.
+        flowCount:
+          type: integer
+        sha256:
+          type: string
+          description: Of the source, hexadecimal.
+        deployed:
+          type: boolean
+          description: Whether this is the deployed version.
+
+    VersionDetail:
+      allOf:
+        - $ref: "#/components/schemas/VersionSummary"
+        - type: object
+          required: [source, canonical, graph]
+          properties:
+            source:
+              type: string
+              description: The document as it was given or produced, in its own format.
+            canonical:
+              type: string
+              description: The document printed as DIL text by DIF. Diffs compare this.
+            graph:
+              $ref: "#/components/schemas/Graph"
+
+    VersionList:
+      type: object
+      required: [versions]
+      properties:
+        versions:
+          type: array
+          items:
+            $ref: "#/components/schemas/VersionSummary"
+
+    Target:
+      type: object
+      description: >
+        What something is about: the integration (no flow, no step), a flow
+        of it (`flow`), or a step of a flow (`flow` and `step`).
+      properties:
+        flow:
+          type: string
+        step:
+          type: string
+
+    StepChange:
+      type: object
+      description: How a step differs from the step with the same id in the same flow of the other graph.
+      required: [flow, step, change]
+      properties:
+        flow:
+          type: string
+        step:
+          type: string
+        change:
+          type: string
+          enum: [added, removed, changed]
+        options:
+          type: array
+          description: For `changed`, the names of the options that were set, changed or removed, sorted.
+          items:
+            type: string
+        other:
+          type: boolean
+          description: For `changed`, true when something other than options changed (its URI, kind or links).
+
+    Changes:
+      type: object
+      description: >
+        What differs between two graphs, by identity: a flow is the same flow
+        when it has the same id, a step when it has the same id in the same
+        flow. The steps of an added or removed flow are not listed one by one.
+      required: [flowsAdded, flowsRemoved, flowsChanged, steps]
+      properties:
+        flowsAdded:
+          type: array
+          items:
+            type: string
+        flowsRemoved:
+          type: array
+          items:
+            type: string
+        flowsChanged:
+          type: array
+          description: Flows present in both whose name, options or steps differ.
+          items:
+            type: string
+        steps:
+          type: array
+          items:
+            $ref: "#/components/schemas/StepChange"
+
+    Draft:
+      type: object
+      required: [baseVersion, source, validation, updatedAt]
+      properties:
+        baseVersion:
+          type: integer
+          description: The version the draft was made from.
+        source:
+          type: string
+          description: The draft's document. After an edit, its canonical DIL text.
+        validation:
+          $ref: "#/components/schemas/Validation"
+        graph:
+          allOf:
+            - $ref: "#/components/schemas/Graph"
+          description: Absent when the source does not parse.
+        changes:
+          allOf:
+            - $ref: "#/components/schemas/Changes"
+          description: Against the base version; absent when there is no graph.
+        updatedAt:
+          type: string
+          format: date-time
+
+    PutDraft:
+      type: object
+      required: [source]
+      properties:
+        baseVersion:
+          type: integer
+          description: >
+            Only when there is no draft yet: the version it is based on.
+            Default, the latest version. Ignored when a draft exists.
+        source:
+          type: string
+          description: One DIL document, DIL text, JSON, YAML or XML. At most 4 MiB.
+
+    SetOption:
+      type: object
+      required: [op, flow, step, option, value]
+      properties:
+        op:
+          type: string
+          enum: [setOption]
+        flow:
+          type: string
+        step:
+          type: string
+        option:
+          type: string
+        value:
+          $ref: "#/components/schemas/Scalar"
+
+    RemoveOption:
+      type: object
+      description: Removes an option, so that its default applies. Removing an option the step does not set changes nothing.
+      required: [op, flow, step, option]
+      properties:
+        op:
+          type: string
+          enum: [removeOption]
+        flow:
+          type: string
+        step:
+          type: string
+        option:
+          type: string
+
+    Edit:
+      oneOf:
+        - $ref: "#/components/schemas/SetOption"
+        - $ref: "#/components/schemas/RemoveOption"
+      discriminator:
+        propertyName: op
+        mapping:
+          setOption: "#/components/schemas/SetOption"
+          removeOption: "#/components/schemas/RemoveOption"
+
+    EditRequest:
+      type: object
+      required: [edits]
+      properties:
+        baseVersion:
+          type: integer
+          description: Only when there is no draft yet; default, the latest version.
+        edits:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/Edit"
+
+    SaveDraft:
+      type: object
+      properties:
+        message:
+          type: string
+          maxLength: 500
+
+    DeployRequest:
+      type: object
+      required: [version]
+      properties:
+        version:
+          type: integer
+          minimum: 1
+
+    DiffLine:
+      type: object
+      required: [op, text]
+      properties:
+        op:
+          type: string
+          enum: [equal, add, remove]
+        text:
+          type: string
+          description: The line without its line break.
+        oldLine:
+          type: integer
+          description: Its number in `from`; absent for `add`.
+        newLine:
+          type: integer
+          description: Its number in `to`; absent for `remove`.
+
+    Diff:
+      type: object
+      required: [from, to, lines, added, removed]
+      properties:
+        from:
+          $ref: "#/components/schemas/Revision"
+        to:
+          $ref: "#/components/schemas/Revision"
+        lines:
+          type: array
+          description: >
+            Every line of both canonical texts, in order; a client folds long
+            runs of `equal` itself. Every line is `equal` when both are equal.
+          items:
+            $ref: "#/components/schemas/DiffLine"
+        added:
+          type: integer
+        removed:
+          type: integer
+        changes:
+          allOf:
+            - $ref: "#/components/schemas/Changes"
+          description: Absent when one of the two does not parse.
+
+    Note:
+      type: object
+      required: [target, markdown, author, updatedAt]
+      properties:
+        target:
+          $ref: "#/components/schemas/Target"
+        markdown:
+          type: string
+          description: Markdown as written. A client shows it as text in this slice; it never renders it as HTML without sanitising.
+        author:
+          type: string
+          enum: [human, ai]
+        updatedAt:
+          type: string
+          format: date-time
+
+    NoteList:
+      type: object
+      required: [notes]
+      properties:
+        notes:
+          type: array
+          items:
+            $ref: "#/components/schemas/Note"
+
+    PutNote:
+      type: object
+      required: [target, markdown]
+      properties:
+        target:
+          $ref: "#/components/schemas/Target"
+        markdown:
+          type: string
+          minLength: 1
+          maxLength: 65536
+
+    CatalogItem:
+      type: object
+      required: [name, kind, tier, description]
+      properties:
+        name:
+          type: string
+        kind:
+          type: string
+          enum: [source, action, router, sink]
+        tier:
+          type: string
+          enum: [core, extended]
+        pattern:
+          type: string
+          description: The enterprise integration pattern it implements, when one.
+        description:
+          type: string
+
+    CatalogList:
+      type: object
+      required: [steps]
+      properties:
+        steps:
+          type: array
+          items:
+            $ref: "#/components/schemas/CatalogItem"
+
+    OptionSpec:
+      type: object
+      required: [name, type, description]
+      properties:
+        name:
+          type: string
+        type:
+          type: string
+          enum: [string, integer, number, boolean]
+        title:
+          type: string
+        description:
+          type: string
+        default:
+          $ref: "#/components/schemas/Scalar"
+        enum:
+          type: array
+          items:
+            $ref: "#/components/schemas/Scalar"
+        minimum:
+          type: number
+        required:
+          type: boolean
+
+    CatalogExample:
+      type: object
+      required: [title, dil]
+      properties:
+        title:
+          type: string
+        dil:
+          type: string
+
+    CatalogStep:
+      type: object
+      required: [name, kind, tier, description, options]
+      properties:
+        name:
+          type: string
+        kind:
+          type: string
+          enum: [source, action, router, sink]
+        title:
+          type: string
+        tier:
+          type: string
+          enum: [core, extended]
+        description:
+          type: string
+        options:
+          type: array
+          items:
+            $ref: "#/components/schemas/OptionSpec"
+        examples:
+          type: array
+          items:
+            $ref: "#/components/schemas/CatalogExample"
+
+    CatalogEntry:
+      type: object
+      required: [name, steps]
+      properties:
+        name:
+          type: string
+        steps:
+          type: array
+          description: One per kind the step has.
+          items:
+            $ref: "#/components/schemas/CatalogStep"

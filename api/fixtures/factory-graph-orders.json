@@ -1,0 +1,273 @@
+{
+  "flows": [
+    {
+      "id": "intake",
+      "name": "Order intake",
+      "source": "tick",
+      "entry": true,
+      "steps": [
+        {
+          "id": "tick",
+          "kind": "source",
+          "function": "timer",
+          "catalogKind": "source",
+          "uri": "timer:orders",
+          "options": {
+            "period": 1000
+          },
+          "links": [
+            {
+              "target": "amount",
+              "kind": "next"
+            }
+          ]
+        },
+        {
+          "id": "amount",
+          "kind": "action",
+          "function": "setheader",
+          "catalogKind": "action",
+          "uri": "setheader",
+          "options": {
+            "name": "amount",
+            "language": "simple",
+            "value": "${body}"
+          },
+          "links": [
+            {
+              "target": "make-order",
+              "kind": "next"
+            }
+          ]
+        },
+        {
+          "id": "make-order",
+          "kind": "action",
+          "function": "setbody",
+          "catalogKind": "action",
+          "uri": "setbody",
+          "options": {
+            "language": "simple",
+            "expression": "{\"id\":\"ORD-${body}\",\"amount\":${body}}"
+          },
+          "links": [
+            {
+              "target": "by-amount",
+              "kind": "next"
+            }
+          ]
+        },
+        {
+          "id": "by-amount",
+          "kind": "router",
+          "function": "content",
+          "catalogKind": "router",
+          "uri": "content",
+          "options": {},
+          "links": [
+            {
+              "target": "to-review",
+              "kind": "branch",
+              "rule": "when",
+              "language": "simple",
+              "expression": "${header.amount} > 50"
+            },
+            {
+              "target": "to-fulfil",
+              "kind": "branch",
+              "rule": "otherwise"
+            }
+          ]
+        },
+        {
+          "id": "to-review",
+          "kind": "sink",
+          "function": "queue",
+          "catalogKind": "action",
+          "uri": "queue:review",
+          "options": {},
+          "links": []
+        },
+        {
+          "id": "to-fulfil",
+          "kind": "sink",
+          "function": "queue",
+          "catalogKind": "action",
+          "uri": "queue:fulfil",
+          "options": {},
+          "links": []
+        },
+        {
+          "id": "retry",
+          "kind": "error",
+          "function": "failedexchange",
+          "uri": "failedexchange",
+          "options": {
+            "maximumRedeliveries": 2,
+            "redeliveryDelay": 200
+          },
+          "links": []
+        }
+      ]
+    },
+    {
+      "id": "review",
+      "name": "Review large orders",
+      "source": "next",
+      "entry": false,
+      "steps": [
+        {
+          "id": "next",
+          "kind": "source",
+          "function": "queue",
+          "catalogKind": "source",
+          "uri": "queue:review",
+          "options": {},
+          "links": [
+            {
+              "target": "approve",
+              "kind": "next"
+            }
+          ]
+        },
+        {
+          "id": "approve",
+          "kind": "action",
+          "function": "setheader",
+          "catalogKind": "action",
+          "uri": "setheader",
+          "options": {
+            "name": "approved",
+            "language": "constant",
+            "value": "true"
+          },
+          "links": [
+            {
+              "target": "to-fulfil",
+              "kind": "next"
+            }
+          ]
+        },
+        {
+          "id": "to-fulfil",
+          "kind": "sink",
+          "function": "queue",
+          "catalogKind": "action",
+          "uri": "queue:fulfil",
+          "options": {},
+          "links": []
+        }
+      ]
+    },
+    {
+      "id": "fulfil",
+      "name": "Fulfil orders",
+      "source": "next",
+      "entry": false,
+      "steps": [
+        {
+          "id": "next",
+          "kind": "source",
+          "function": "queue",
+          "catalogKind": "source",
+          "uri": "queue:fulfil",
+          "options": {},
+          "links": [
+            {
+              "target": "ask-price",
+              "kind": "next"
+            }
+          ]
+        },
+        {
+          "id": "ask-price",
+          "kind": "action",
+          "function": "flowlink",
+          "catalogKind": "action",
+          "uri": "flowlink",
+          "options": {
+            "targetFlowId": "price"
+          },
+          "links": [
+            {
+              "target": "done",
+              "kind": "next"
+            }
+          ]
+        },
+        {
+          "id": "done",
+          "kind": "sink",
+          "function": "log",
+          "catalogKind": "action",
+          "uri": "log",
+          "options": {
+            "showBody": true,
+            "showHeaders": false
+          },
+          "links": []
+        }
+      ]
+    },
+    {
+      "id": "price",
+      "name": "Price an order",
+      "source": "in",
+      "entry": false,
+      "steps": [
+        {
+          "id": "in",
+          "kind": "source",
+          "function": "flowlink",
+          "catalogKind": "source",
+          "uri": "flowlink",
+          "options": {},
+          "links": [
+            {
+              "target": "total",
+              "kind": "next"
+            }
+          ]
+        },
+        {
+          "id": "total",
+          "kind": "sink",
+          "function": "setbody",
+          "catalogKind": "action",
+          "uri": "setbody",
+          "options": {
+            "language": "simple",
+            "expression": "{\"total\":${jq('.amount')}}"
+          },
+          "links": []
+        }
+      ]
+    }
+  ],
+  "links": [
+    {
+      "from": "intake",
+      "step": "to-review",
+      "to": "review",
+      "kind": "queue"
+    },
+    {
+      "from": "intake",
+      "step": "to-fulfil",
+      "to": "fulfil",
+      "kind": "queue"
+    },
+    {
+      "from": "review",
+      "step": "to-fulfil",
+      "to": "fulfil",
+      "kind": "queue"
+    },
+    {
+      "from": "fulfil",
+      "step": "ask-price",
+      "to": "price",
+      "kind": "flowlink"
+    }
+  ]
+}

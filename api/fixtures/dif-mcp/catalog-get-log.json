@@ -1,0 +1,65 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "resultType": "complete",
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "dif",
+        "version": "0.1.0"
+      }
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"name\":\"log\",\"steps\":[{\"name\":\"log\",\"kind\":\"action\",\"title\":\"log action\",\"description\":\"Logs the message and passes it on unchanged.\",\"tier\":\"core\",\"options\":[{\"name\":\"showBody\",\"type\":\"boolean\",\"title\":\"Show body\",\"description\":\"Log the message body\",\"default\":false},{\"name\":\"showException\",\"type\":\"boolean\",\"title\":\"Show exception\",\"description\":\"Log exceptions; accepted for DIL compatibility, has no effect yet\",\"default\":false},{\"name\":\"showHeaders\",\"type\":\"boolean\",\"title\":\"Show headers\",\"description\":\"Log all message headers; the values of credential headers such as Authorization and Cookie are shown as ***\",\"default\":false}],\"capabilities\":[],\"effect\":{\"keepsBody\":true,\"headers\":\"keep\"},\"examples\":[{\"title\":\"Log what comes in\",\"dil\":\"# Log what comes in\\n#\\n# log writes a line to the flow's log (logs/<flow>.log, see log <flow> in the\\n# shell) and passes the message on unchanged. showBody and showHeaders add the\\n# body and the headers; credential headers such as Authorization are shown as\\n# ***.\\n\\nflow inspect {\\n  rest(method: \\\"post\\\", path: \\\"/inspect\\\") as in\\n    -> log(showBody: true, showHeaders: true) as trace\\n    -> setbody(language: \\\"constant\\\", expression: \\\"logged\\\") as answer\\n}\\n\\ntest \\\"the message is logged and answered\\\" {\\n  flow: \\\"inspect\\\"\\n  input: {body: \\\"hello\\\", headers: {Authorization: \\\"Bearer not-a-secret\\\"}}\\n  expect: {body: \\\"logged\\\", trailContains: [\\\"trace\\\"]}\\n}\\n\"}]}]}"
+      }
+    ],
+    "structuredContent": {
+      "name": "log",
+      "steps": [
+        {
+          "name": "log",
+          "kind": "action",
+          "title": "log action",
+          "description": "Logs the message and passes it on unchanged.",
+          "tier": "core",
+          "options": [
+            {
+              "name": "showBody",
+              "type": "boolean",
+              "title": "Show body",
+              "description": "Log the message body",
+              "default": false
+            },
+            {
+              "name": "showException",
+              "type": "boolean",
+              "title": "Show exception",
+              "description": "Log exceptions; accepted for DIL compatibility, has no effect yet",
+              "default": false
+            },
+            {
+              "name": "showHeaders",
+              "type": "boolean",
+              "title": "Show headers",
+              "description": "Log all message headers; the values of credential headers such as Authorization and Cookie are shown as ***",
+              "default": false
+            }
+          ],
+          "capabilities": [],
+          "effect": {
+            "keepsBody": true,
+            "headers": "keep"
+          },
+          "examples": [
+            {
+              "title": "Log what comes in",
+              "dil": "# Log what comes in\n#\n# log writes a line to the flow's log (logs/<flow>.log, see log <flow> in the\n# shell) and passes the message on unchanged. showBody and showHeaders add the\n# body and the headers; credential headers such as Authorization are shown as\n# ***.\n\nflow inspect {\n  rest(method: \"post\", path: \"/inspect\") as in\n    -> log(showBody: true, showHeaders: true) as trace\n    -> setbody(language: \"constant\", expression: \"logged\") as answer\n}\n\ntest \"the message is logged and answered\" {\n  flow: \"inspect\"\n  input: {body: \"hello\", headers: {Authorization: \"Bearer not-a-secret\"}}\n  expect: {body: \"logged\", trailContains: [\"trace\"]}\n}\n"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

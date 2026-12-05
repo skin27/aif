@@ -1,0 +1,166 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "resultType": "complete",
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "dif",
+        "version": "0.1.0"
+      }
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"name\":\"queue\",\"steps\":[{\"name\":\"queue\",\"kind\":\"action\",\"pattern\":\"Point-to-Point Channel\",\"title\":\"queue action\",\"description\":\"Sends a copy to a named queue. Durable queues require enqueue delivery; memory queues may wait for processing.\",\"tier\":\"core\",\"options\":[{\"name\":\"delivery\",\"type\":\"string\",\"description\":\"processed waits for the consumer; enqueue returns after buffering\",\"default\":\"processed\",\"enum\":[\"processed\",\"enqueue\"]},{\"name\":\"enqueueTimeout\",\"type\":\"integer\",\"description\":\"Admission timeout in milliseconds; positive value required with overflow block\",\"default\":0,\"minimum\":0},{\"name\":\"exchange\",\"type\":\"string\",\"title\":\"Exchange\",\"description\":\"one-way (the default): the message passes on unchanged; request-reply: the outcome of the consumer replaces the message\",\"default\":\"one-way\",\"enum\":[\"one-way\",\"request-reply\"]},{\"name\":\"exchangePattern\",\"type\":\"string\",\"title\":\"Exchange pattern\",\"description\":\"The designer's spelling of exchange: InOnly is one-way, InOut request-reply\",\"default\":\"InOnly\",\"enum\":[\"InOnly\",\"InOut\"]},{\"name\":\"overflow\",\"type\":\"string\",\"description\":\"Admission policy when the channel is full\",\"default\":\"fail\",\"enum\":[\"fail\",\"block\"]},{\"name\":\"path\",\"type\":\"string\",\"description\":\"Logical queue name from queue:<name>; alternative to targetQueueId\"},{\"name\":\"requestTimeout\",\"type\":\"integer\",\"title\":\"Request timeout\",\"description\":\"Milliseconds to wait for the target flow\",\"default\":20000,\"minimum\":1},{\"name\":\"requestTimout\",\"type\":\"integer\",\"title\":\"Request timeout (misspelled)\",\"description\":\"Same as requestTimeout, as the designer writes it; it wins when both are set\",\"minimum\":1},{\"name\":\"targetQueueId\",\"type\":\"string\",\"title\":\"Target queue\",\"description\":\"Logical queue name; defaults to the receiver flow id in legacy flows\"},{\"name\":\"transport\",\"type\":\"string\",\"title\":\"Transport\",\"description\":\"Broker of the Java platform, such as activemq; informational only, as queues are in memory\",\"default\":\"activemq\"}],\"exchanges\":[\"one-way\",\"request-reply\"],\"capabilities\":[],\"effect\":{\"keepsBody\":true,\"headers\":\"keep\"},\"examples\":[{\"title\":\"Hand orders to a worker flow and answer at once\",\"dil\":\"# Hand orders to a worker flow and answer at once\\n#\\n# The queue action puts a copy of the message on the queue orders, which the\\n# flow worker reads. With delivery: \\\"enqueue\\\" it goes on as soon as the queue\\n# holds the copy, without waiting for the worker, so the caller gets its\\n# answer at once.\\n\\nflow take-orders {\\n  rest(method: \\\"post\\\", path: \\\"/orders\\\") as in\\n    -> queue:orders(delivery: \\\"enqueue\\\") as enqueue\\n    -> setbody(language: \\\"constant\\\", expression: \\\"queued\\\") as answer\\n}\\n\\nflow worker {\\n  queue:orders as next\\n    -> log(showBody: true) as done\\n}\\n\\ntest \\\"an order is queued and answered\\\" {\\n  flow: \\\"take-orders\\\"\\n  input: {body: `{\\\"id\\\":\\\"M-1\\\"}`}\\n  expect: {status: \\\"ok\\\", body: \\\"queued\\\", trailContains: [\\\"enqueue\\\"]}\\n}\\n\"}]},{\"name\":\"queue\",\"kind\":\"source\",\"pattern\":\"Point-to-Point Channel\",\"title\":\"queue source\",\"description\":\"Consumes a named queue. Durable deliveries are acknowledged after terminal processing; memory storage remains the default.\",\"tier\":\"core\",\"options\":[{\"name\":\"path\",\"type\":\"string\",\"title\":\"Queue\",\"description\":\"Name of the queue, from the URI (queue:<name>); defaults to the id of the flow\",\"required\":true},{\"name\":\"transport\",\"type\":\"string\",\"title\":\"Transport\",\"description\":\"Broker of the Java platform, such as activemq; informational only, as queues are in memory\",\"default\":\"activemq\"}],\"exchanges\":[\"request-reply\",\"one-way\"],\"capabilities\":[],\"examples\":[{\"title\":\"Work through the orders of a queue\",\"dil\":\"# Work through the orders of a queue\\n#\\n# A queue source takes the messages that other flows put on the queue orders,\\n# one by one, with their headers. Here a worker flow stamps each order and\\n# logs it. The flow intake fills the queue.\\n\\nflow intake {\\n  rest(method: \\\"post\\\", path: \\\"/orders\\\", exchange: \\\"one-way\\\") as in\\n    -> queue:orders as orders\\n}\\n\\nflow worker {\\n  queue:orders as next\\n    -> setheader(name: \\\"status\\\", language: \\\"constant\\\", value: \\\"processed\\\") as stamp\\n    -> log(showBody: true, showHeaders: true) as done\\n}\\n\\ntest \\\"the worker stamps an order\\\" {\\n  flow: \\\"worker\\\"\\n  input: {body: `{\\\"id\\\":\\\"L-1\\\"}`}\\n  expect: {headers: {status: \\\"processed\\\"}, body: {id: \\\"L-1\\\"}}\\n}\\n\"}]}]}"
+      }
+    ],
+    "structuredContent": {
+      "name": "queue",
+      "steps": [
+        {
+          "name": "queue",
+          "kind": "action",
+          "pattern": "Point-to-Point Channel",
+          "title": "queue action",
+          "description": "Sends a copy to a named queue. Durable queues require enqueue delivery; memory queues may wait for processing.",
+          "tier": "core",
+          "options": [
+            {
+              "name": "delivery",
+              "type": "string",
+              "description": "processed waits for the consumer; enqueue returns after buffering",
+              "default": "processed",
+              "enum": [
+                "processed",
+                "enqueue"
+              ]
+            },
+            {
+              "name": "enqueueTimeout",
+              "type": "integer",
+              "description": "Admission timeout in milliseconds; positive value required with overflow block",
+              "default": 0,
+              "minimum": 0
+            },
+            {
+              "name": "exchange",
+              "type": "string",
+              "title": "Exchange",
+              "description": "one-way (the default): the message passes on unchanged; request-reply: the outcome of the consumer replaces the message",
+              "default": "one-way",
+              "enum": [
+                "one-way",
+                "request-reply"
+              ]
+            },
+            {
+              "name": "exchangePattern",
+              "type": "string",
+              "title": "Exchange pattern",
+              "description": "The designer's spelling of exchange: InOnly is one-way, InOut request-reply",
+              "default": "InOnly",
+              "enum": [
+                "InOnly",
+                "InOut"
+              ]
+            },
+            {
+              "name": "overflow",
+              "type": "string",
+              "description": "Admission policy when the channel is full",
+              "default": "fail",
+              "enum": [
+                "fail",
+                "block"
+              ]
+            },
+            {
+              "name": "path",
+              "type": "string",
+              "description": "Logical queue name from queue:<name>; alternative to targetQueueId"
+            },
+            {
+              "name": "requestTimeout",
+              "type": "integer",
+              "title": "Request timeout",
+              "description": "Milliseconds to wait for the target flow",
+              "default": 20000,
+              "minimum": 1
+            },
+            {
+              "name": "requestTimout",
+              "type": "integer",
+              "title": "Request timeout (misspelled)",
+              "description": "Same as requestTimeout, as the designer writes it; it wins when both are set",
+              "minimum": 1
+            },
+            {
+              "name": "targetQueueId",
+              "type": "string",
+              "title": "Target queue",
+              "description": "Logical queue name; defaults to the receiver flow id in legacy flows"
+            },
+            {
+              "name": "transport",
+              "type": "string",
+              "title": "Transport",
+              "description": "Broker of the Java platform, such as activemq; informational only, as queues are in memory",
+              "default": "activemq"
+            }
+          ],
+          "exchanges": [
+            "one-way",
+            "request-reply"
+          ],
+          "capabilities": [],
+          "effect": {
+            "keepsBody": true,
+            "headers": "keep"
+          },
+          "examples": [
+            {
+              "title": "Hand orders to a worker flow and answer at once",
+              "dil": "# Hand orders to a worker flow and answer at once\n#\n# The queue action puts a copy of the message on the queue orders, which the\n# flow worker reads. With delivery: \"enqueue\" it goes on as soon as the queue\n# holds the copy, without waiting for the worker, so the caller gets its\n# answer at once.\n\nflow take-orders {\n  rest(method: \"post\", path: \"/orders\") as in\n    -> queue:orders(delivery: \"enqueue\") as enqueue\n    -> setbody(language: \"constant\", expression: \"queued\") as answer\n}\n\nflow worker {\n  queue:orders as next\n    -> log(showBody: true) as done\n}\n\ntest \"an order is queued and answered\" {\n  flow: \"take-orders\"\n  input: {body: `{\"id\":\"M-1\"}`}\n  expect: {status: \"ok\", body: \"queued\", trailContains: [\"enqueue\"]}\n}\n"
+            }
+          ]
+        },
+        {
+          "name": "queue",
+          "kind": "source",
+          "pattern": "Point-to-Point Channel",
+          "title": "queue source",
+          "description": "Consumes a named queue. Durable deliveries are acknowledged after terminal processing; memory storage remains the default.",
+          "tier": "core",
+          "options": [
+            {
+              "name": "path",
+              "type": "string",
+              "title": "Queue",
+              "description": "Name of the queue, from the URI (queue:<name>); defaults to the id of the flow",
+              "required": true
+            },
+            {
+              "name": "transport",
+              "type": "string",
+              "title": "Transport",
+              "description": "Broker of the Java platform, such as activemq; informational only, as queues are in memory",
+              "default": "activemq"
+            }
+          ],
+          "exchanges": [
+            "request-reply",
+            "one-way"
+          ],
+          "capabilities": [],
+          "examples": [
+            {
+              "title": "Work through the orders of a queue",
+              "dil": "# Work through the orders of a queue\n#\n# A queue source takes the messages that other flows put on the queue orders,\n# one by one, with their headers. Here a worker flow stamps each order and\n# logs it. The flow intake fills the queue.\n\nflow intake {\n  rest(method: \"post\", path: \"/orders\", exchange: \"one-way\") as in\n    -> queue:orders as orders\n}\n\nflow worker {\n  queue:orders as next\n    -> setheader(name: \"status\", language: \"constant\", value: \"processed\") as stamp\n    -> log(showBody: true, showHeaders: true) as done\n}\n\ntest \"the worker stamps an order\" {\n  flow: \"worker\"\n  input: {body: `{\"id\":\"L-1\"}`}\n  expect: {headers: {status: \"processed\"}, body: {id: \"L-1\"}}\n}\n"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

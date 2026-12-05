@@ -1,0 +1,50 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "resultType": "complete",
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "dif",
+        "version": "0.1.0"
+      }
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"valid\":false,\"error\":\"inline.dil: integration \\\"\\\": flow review: step next: queue: unknown option nosuch\",\"diagnostics\":[{\"flow\":\"review\",\"step\":\"next\",\"severity\":\"error\",\"code\":\"unknown-option\",\"message\":\"queue: unknown option nosuch\",\"file\":\"inline.dil\",\"line\":21,\"col\":16,\"length\":6,\"option\":\"nosuch\"},{\"flow\":\"fulfil\",\"step\":\"done\",\"severity\":\"error\",\"code\":\"unknown-option\",\"message\":\"log: unknown option level\",\"file\":\"inline.dil\",\"line\":29,\"col\":28,\"length\":5,\"option\":\"level\"}],\"capabilities\":[]}"
+      }
+    ],
+    "structuredContent": {
+      "valid": false,
+      "error": "inline.dil: integration \"\": flow review: step next: queue: unknown option nosuch",
+      "diagnostics": [
+        {
+          "flow": "review",
+          "step": "next",
+          "severity": "error",
+          "code": "unknown-option",
+          "message": "queue: unknown option nosuch",
+          "file": "inline.dil",
+          "line": 21,
+          "col": 16,
+          "length": 6,
+          "option": "nosuch"
+        },
+        {
+          "flow": "fulfil",
+          "step": "done",
+          "severity": "error",
+          "code": "unknown-option",
+          "message": "log: unknown option level",
+          "file": "inline.dil",
+          "line": 29,
+          "col": 28,
+          "length": 5,
+          "option": "level"
+        }
+      ],
+      "capabilities": []
+    }
+  }
+}

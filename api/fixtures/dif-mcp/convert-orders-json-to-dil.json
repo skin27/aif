@@ -1,0 +1,23 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "resultType": "complete",
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "dif",
+        "version": "0.1.0"
+      }
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"format\":\"dil\",\"content\":\"flow intake(name: \\\"Order intake\\\") {\\n  timer:orders(period: 1000) as tick\\n    -> setheader(name: \\\"amount\\\", language: \\\"simple\\\", value: \\\"${body}\\\") as amount\\n    -> setbody(language: \\\"simple\\\", expression: '{\\\"id\\\":\\\"ORD-${body}\\\",\\\"amount\\\":${body}}') as make-order\\n    -> content as by-amount {\\n      when simple \\\"${header.amount} > 50\\\"\\n        -> queue:review as to-review\\n      otherwise\\n        -> queue:fulfil as to-fulfil\\n    }\\n\\n  on error(maximumRedeliveries: 2, redeliveryDelay: 200) as retry\\n}\\n\\nflow review(name: \\\"Review large orders\\\") {\\n  queue:review as next\\n    -> setheader(name: \\\"approved\\\", language: \\\"constant\\\", value: \\\"true\\\") as approve\\n    -> queue:fulfil as to-fulfil\\n}\\n\\nflow fulfil(name: \\\"Fulfil orders\\\") {\\n  queue:fulfil as next\\n    -> flowlink(targetFlowId: \\\"price\\\") as ask-price\\n    -> log(showBody: true, showHeaders: false) as done\\n}\\n\\nflow price(name: \\\"Price an order\\\") {\\n  flowlink as in\\n    -> setbody(language: \\\"simple\\\", expression: \\\"{\\\\\\\"total\\\\\\\":${jq('.amount')}}\\\") as total\\n}\\n\"}"
+      }
+    ],
+    "structuredContent": {
+      "format": "dil",
+      "content": "flow intake(name: \"Order intake\") {\n  timer:orders(period: 1000) as tick\n    -> setheader(name: \"amount\", language: \"simple\", value: \"${body}\") as amount\n    -> setbody(language: \"simple\", expression: '{\"id\":\"ORD-${body}\",\"amount\":${body}}') as make-order\n    -> content as by-amount {\n      when simple \"${header.amount} > 50\"\n        -> queue:review as to-review\n      otherwise\n        -> queue:fulfil as to-fulfil\n    }\n\n  on error(maximumRedeliveries: 2, redeliveryDelay: 200) as retry\n}\n\nflow review(name: \"Review large orders\") {\n  queue:review as next\n    -> setheader(name: \"approved\", language: \"constant\", value: \"true\") as approve\n    -> queue:fulfil as to-fulfil\n}\n\nflow fulfil(name: \"Fulfil orders\") {\n  queue:fulfil as next\n    -> flowlink(targetFlowId: \"price\") as ask-price\n    -> log(showBody: true, showHeaders: false) as done\n}\n\nflow price(name: \"Price an order\") {\n  flowlink as in\n    -> setbody(language: \"simple\", expression: \"{\\\"total\\\":${jq('.amount')}}\") as total\n}\n"
+    }
+  }
+}

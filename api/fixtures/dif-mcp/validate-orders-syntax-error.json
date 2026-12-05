@@ -1,0 +1,36 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "resultType": "complete",
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "dif",
+        "version": "0.1.0"
+      }
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"valid\":false,\"error\":\"inline.dil:12:30: expected a branch: a rule (or _ for none), an optional condition, '->' and its steps, found '{'\",\"diagnostics\":[{\"flow\":\"\",\"severity\":\"error\",\"code\":\"syntax-error\",\"message\":\"expected a branch: a rule (or _ for none), an optional condition, '->' and its steps, found '{'\",\"file\":\"inline.dil\",\"line\":12,\"col\":30,\"length\":1}],\"capabilities\":[]}"
+      }
+    ],
+    "structuredContent": {
+      "valid": false,
+      "error": "inline.dil:12:30: expected a branch: a rule (or _ for none), an optional condition, '->' and its steps, found '{'",
+      "diagnostics": [
+        {
+          "flow": "",
+          "severity": "error",
+          "code": "syntax-error",
+          "message": "expected a branch: a rule (or _ for none), an optional condition, '->' and its steps, found '{'",
+          "file": "inline.dil",
+          "line": 12,
+          "col": 30,
+          "length": 1
+        }
+      ],
+      "capabilities": []
+    }
+  }
+}

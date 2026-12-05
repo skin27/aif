@@ -1,0 +1,924 @@
+{
+  "steps": [
+    {
+      "name": "aggregate",
+      "kind": "router",
+      "tier": "core",
+      "pattern": "Aggregator",
+      "description": "Collects messages; when the group is complete (the last part of a split, completionSize messages, completionTimeout without a new message, or every completionInterval), releases a message with the aggregate of their bodies, made from the last, along the link, ignoring what comes of it"
+    },
+    {
+      "name": "as2",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Request-Reply",
+      "description": "Sends the body to a trading partner by AS2 (RFC 4130): compressed, signed and encrypted as as2MessageStructure says, in a POST to the partner, and checks the receipt (MDN) in the response"
+    },
+    {
+      "name": "as2",
+      "kind": "source",
+      "tier": "extended",
+      "pattern": "Request-Reply",
+      "description": "Receives documents by AS2 (RFC 4130): an HTTP server on serverPortNumber that decrypts, checks the signature, decompresses and makes a message of every document; the body is the document, with the headers AS2-From, AS2-To, AS2-Message-Id, Subject, file.name, AS2-Signed, AS2-Encrypted, AS2-Compressed and AS2-Signer"
+    },
+    {
+      "name": "aws-s3",
+      "kind": "action",
+      "tier": "extended",
+      "description": "Reads, writes, deletes, or lists objects in Amazon S3 (or an S3-compatible endpoint) using AWS Signature Version 4 over HTTPS"
+    },
+    {
+      "name": "base64tobinary",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Message Translator",
+      "description": "Decodes a base64 body to bytes, which stay the body as they are"
+    },
+    {
+      "name": "base64totext",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Message Translator",
+      "description": "Decodes a base64 body to text"
+    },
+    {
+      "name": "content",
+      "kind": "router",
+      "tier": "core",
+      "pattern": "Content-Based Router",
+      "description": "Sends the message along the first outbound link whose condition (the link's language and expression) holds, else along the link without a condition"
+    },
+    {
+      "name": "counter",
+      "kind": "source",
+      "tier": "extended",
+      "description": "Produces a message every period with a counter as body (start, start+1, ...) and Content-Type text/plain"
+    },
+    {
+      "name": "csvtoxml",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Message Translator",
+      "description": "Converts a CSV body to XML: <rows><row><field>…</field>…</row>…</rows>"
+    },
+    {
+      "name": "deadletter",
+      "kind": "sink",
+      "tier": "core",
+      "pattern": "Dead Letter Channel",
+      "description": "Puts the message on a named dead-letter queue; the channel runtime selects memory or durable storage"
+    },
+    {
+      "name": "delay",
+      "kind": "action",
+      "tier": "extended",
+      "description": "Holds the message for a while, then passes it on"
+    },
+    {
+      "name": "docconverter",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Message Translator",
+      "description": "Converts the body between CSV, XML, JSON and YAML"
+    },
+    {
+      "name": "dowhile",
+      "kind": "router",
+      "tier": "extended",
+      "description": "Sends the message along the link with rule dowhile as long as the link's condition holds for it, checked before every round, with header loop.index; then along the other link, if any"
+    },
+    {
+      "name": "edifacttoxml",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Message Translator",
+      "description": "Converts an EDIFACT interchange into structural Smooks-style XML"
+    },
+    {
+      "name": "editoxml",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Message Translator",
+      "description": "Converts a delimited EDI body into XML: <edi-message> with a <delimiters> element and an element per segment, named after its first field, holding <field.N>, <component.N> and <sub-component.N>"
+    },
+    {
+      "name": "encoder",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Message Translator",
+      "description": "Converts the body from one charset to another: UTF-8, ISO-8859-1, US-ASCII or windows-1252"
+    },
+    {
+      "name": "encrypt",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Message Translator",
+      "description": "Encrypts the message body with an OpenPGP public key"
+    },
+    {
+      "name": "enrich",
+      "kind": "router",
+      "tier": "extended",
+      "pattern": "Content Enricher",
+      "description": "Sends a copy of the message along the outbound link with rule enrich, merges what comes out into the message and sends it on along the other link"
+    },
+    {
+      "name": "event",
+      "kind": "source",
+      "tier": "extended",
+      "pattern": "Publish-Subscribe Channel",
+      "description": "Receives the events of the flows of this process: flow.started, flow.paused, flow.resumed, flow.stopped, source.failed, exchange.completed, exchange.handled, exchange.failed, step.completed and step.failed, or * for all"
+    },
+    {
+      "name": "exceltoxml",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Message Translator",
+      "description": "Converts an xlsx workbook (not the older xls) into XML: <workbook> holds an element per rule, named after the rule's name, else its worksheet, with a <row> per row of the rule's cells and an element per cell (field1, field2, ."
+    },
+    {
+      "name": "file",
+      "kind": "sink",
+      "tier": "core",
+      "description": "Writes the message body to a file in a directory"
+    },
+    {
+      "name": "file",
+      "kind": "source",
+      "tier": "core",
+      "pattern": "Polling Consumer",
+      "description": "Polls a directory and produces a message for every file"
+    },
+    {
+      "name": "fileenrich",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Content Enricher",
+      "description": "Replaces the body with the content of the first file (by name) in a directory that the options select; without one the message passes on unchanged"
+    },
+    {
+      "name": "filter",
+      "kind": "router",
+      "tier": "core",
+      "pattern": "Message Filter",
+      "description": "Passes the message on when the condition holds and stops it otherwise"
+    },
+    {
+      "name": "flowlink",
+      "kind": "action",
+      "tier": "core",
+      "description": "Sends a copy of the message to another flow in this dif process, whose source is a flowlink source"
+    },
+    {
+      "name": "flowlink",
+      "kind": "source",
+      "tier": "core",
+      "description": "Emits the messages other flows send to this flow with a flowlink step"
+    },
+    {
+      "name": "flv",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Message Translator",
+      "description": "Converts a flat file of fixed-length values into XML: <flv-message> holds a <rule> for every rule and a <segment> for every line, which a rule cuts into its fields by their length, from the start of the line"
+    },
+    {
+      "name": "formtoxml",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Message Translator",
+      "description": "Converts a form-urlencoded body (a=1&b=2) into XML: <form><a>1</a><b>2</b></form>, one element per field in the order of the body"
+    },
+    {
+      "name": "ftp",
+      "kind": "sink",
+      "tier": "extended",
+      "description": "Writes the message body to a file in a directory of an FTP server"
+    },
+    {
+      "name": "ftp",
+      "kind": "source",
+      "tier": "extended",
+      "pattern": "Polling Consumer",
+      "description": "Polls a directory of an FTP server and produces a message for every file"
+    },
+    {
+      "name": "ftpenrich",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Content Enricher",
+      "description": "Replaces the body with the content of the first file of an FTP directory that the options select (a content enricher that polls); sets file.name and Content-Type"
+    },
+    {
+      "name": "ftps",
+      "kind": "sink",
+      "tier": "extended",
+      "description": "Writes the message body to a file in a directory of an FTPS server"
+    },
+    {
+      "name": "ftps",
+      "kind": "source",
+      "tier": "extended",
+      "pattern": "Polling Consumer",
+      "description": "Polls a directory of an FTPS server and produces a message for every file"
+    },
+    {
+      "name": "ftpsenrich",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Content Enricher",
+      "description": "Replaces the body with the content of the first file of an FTPS directory that the options select (a content enricher that polls); sets file.name and Content-Type"
+    },
+    {
+      "name": "gettenantvariable",
+      "kind": "action",
+      "tier": "extended",
+      "description": "Sets a header to the value of a tenant variable, or to \"\" when it is not set"
+    },
+    {
+      "name": "googledrive",
+      "kind": "action",
+      "tier": "extended",
+      "description": "Writes the body to a file in a Google Drive folder and passes the message on with the header googledrive.id set to the file's id"
+    },
+    {
+      "name": "googledrive",
+      "kind": "source",
+      "tier": "extended",
+      "pattern": "Polling Consumer",
+      "description": "Polls a Google Drive folder and produces a message for every file"
+    },
+    {
+      "name": "graphql",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Request-Reply",
+      "description": "Posts a GraphQL query to an endpoint and replaces the body with the response; an error status fails the message"
+    },
+    {
+      "name": "guard",
+      "kind": "action",
+      "tier": "extended",
+      "description": "Evaluates a condition in simple, xpath or jsonpath and passes the message on if it holds, or fails with a GuardError"
+    },
+    {
+      "name": "headerstopdf",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Message Translator",
+      "description": "Loads a PDF AcroForm template from a URL, file path or DIL resource, fills form fields whose names match message headers, and writes the resulting PDF to the message body with Content-Type application/pdf"
+    },
+    {
+      "name": "https",
+      "kind": "action",
+      "tier": "core",
+      "description": "Calls an HTTPS endpoint with the message; the response becomes the message"
+    },
+    {
+      "name": "https",
+      "kind": "source",
+      "tier": "core",
+      "pattern": "Request-Reply",
+      "description": "Receives HTTPS requests and replies with the flow's outcome (request-reply)"
+    },
+    {
+      "name": "idempotent",
+      "kind": "router",
+      "tier": "extended",
+      "pattern": "Idempotent Receiver",
+      "description": "Guards its downstream branch with a completion-based idempotency key"
+    },
+    {
+      "name": "if",
+      "kind": "router",
+      "tier": "extended",
+      "pattern": "Content-Based Router",
+      "description": "Sends the message along the link with rule if when its condition (the link's language and expression) holds, else along the link without a condition; as an action, without one, the message stops"
+    },
+    {
+      "name": "imaps",
+      "kind": "source",
+      "tier": "extended",
+      "pattern": "Polling Consumer",
+      "description": "Polls a mailbox of an IMAP server over TLS and produces a message for every email that is unseen (unseen) and matches the search options, the oldest first"
+    },
+    {
+      "name": "jolt",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Message Translator",
+      "description": "Transforms a JSON body with a Jolt specification chain (shift, default, remove, modify-overwrite-beta, modify-default-beta, cardinality)"
+    },
+    {
+      "name": "jslt",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Message Translator",
+      "description": "Transforms a JSON body with a JSLT stylesheet"
+    },
+    {
+      "name": "jsonata",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Message Translator",
+      "description": "Transforms a JSON body with a JSONata expression"
+    },
+    {
+      "name": "jsontoxml",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Message Translator",
+      "description": "Converts a JSON body to XML as json-lib does: members become elements, @name members attributes, #text text, and array items elements named elementName"
+    },
+    {
+      "name": "jsontoxmlsimple",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Message Translator",
+      "description": "Converts a JSON body to XML as org.json does: members become elements, array items repeat the member's element, the member content becomes text"
+    },
+    {
+      "name": "jsonvalidator",
+      "kind": "action",
+      "tier": "extended",
+      "description": "Validates a JSON body against a JSON Schema, a DIL resource (jsonvalidator:ref:<name>); a valid message passes on unchanged, while an invalid one gets JsonValidationException and the problems as its body"
+    },
+    {
+      "name": "langchain4jagent",
+      "kind": "action",
+      "tier": "extended",
+      "description": "Runs an LLM agent call (Google Gemini or OpenAI-compatible, resolved from dil.core.connections via agent or set directly) with optional bounded per-memoryId conversation memory, replacing the body with the reply"
+    },
+    {
+      "name": "langchain4jchat",
+      "kind": "action",
+      "tier": "extended",
+      "description": "Sends the message body to a configured LLM chat model (Google Gemini or OpenAI-compatible, resolved from dil.core.connections via chatModel or set directly) and replaces the body with the reply"
+    },
+    {
+      "name": "log",
+      "kind": "action",
+      "tier": "core",
+      "description": "Logs the message and passes it on unchanged"
+    },
+    {
+      "name": "logger",
+      "kind": "action",
+      "tier": "extended",
+      "description": "Writes an expression, such as ${body}, to the flow's log at a level, and passes the message on"
+    },
+    {
+      "name": "loop",
+      "kind": "router",
+      "tier": "extended",
+      "description": "Sends the message along the link with rule loop a number of times (the link's expression), each round with the message the round before produced, and headers loop.index and loop.size; then along the other link, if any"
+    },
+    {
+      "name": "mapper",
+      "kind": "action",
+      "tier": "core",
+      "pattern": "Message Translator",
+      "description": "Invokes a named dil.core map with its input and output format contracts: mapper:<name> or mapper:<namespace>:<name>"
+    },
+    {
+      "name": "message",
+      "kind": "source",
+      "tier": "core",
+      "description": "Produces no messages by itself; messages are sent to the flow (the CLI's send command uses the flow's configured message)"
+    },
+    {
+      "name": "multipart",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Message Translator",
+      "description": "Wraps the body in a multipart/form-data body, to post it as a form: a part named fname holds the body, followed by the text fields of formFields"
+    },
+    {
+      "name": "oauth2token",
+      "kind": "sink",
+      "tier": "extended",
+      "description": "Fetches an OAuth2 access token from a token endpoint and keeps it in tenant variables, renewing it when it expires within expiryDelay"
+    },
+    {
+      "name": "openai",
+      "kind": "action",
+      "tier": "extended",
+      "description": "Sends the message body to an OpenAI-compatible Chat Completions endpoint and replaces the body with the assistant reply"
+    },
+    {
+      "name": "passthrough",
+      "kind": "action",
+      "tier": "core",
+      "description": "Passes the message on unchanged"
+    },
+    {
+      "name": "pdftotext",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Message Translator",
+      "description": "Extracts plain text from a PDF document in the message body and sets Content-Type to text/plain"
+    },
+    {
+      "name": "quartz",
+      "kind": "source",
+      "tier": "extended",
+      "description": "Produces a message, without a body, at every time a Quartz cron expression matches, with header quartz.firetime"
+    },
+    {
+      "name": "queue",
+      "kind": "action",
+      "tier": "core",
+      "pattern": "Point-to-Point Channel",
+      "description": "Sends a copy to a named queue"
+    },
+    {
+      "name": "queue",
+      "kind": "source",
+      "tier": "core",
+      "pattern": "Point-to-Point Channel",
+      "description": "Consumes a named queue"
+    },
+    {
+      "name": "recipient",
+      "kind": "router",
+      "tier": "core",
+      "pattern": "Recipient List",
+      "description": "Sends a copy of the message to every outbound link, in order (or concurrently when parallelProcessing is true)"
+    },
+    {
+      "name": "removecookie",
+      "kind": "action",
+      "tier": "extended",
+      "description": "Removes the cookies with a name and domain from the cookie store"
+    },
+    {
+      "name": "removeheaders",
+      "kind": "action",
+      "tier": "core",
+      "pattern": "Content Filter",
+      "description": "Removes the headers whose name matches a pattern"
+    },
+    {
+      "name": "removetenantvariable",
+      "kind": "action",
+      "tier": "extended",
+      "description": "Removes a tenant variable"
+    },
+    {
+      "name": "removevar",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Content Filter",
+      "description": "Removes flow-scoped variables whose name matches a pattern"
+    },
+    {
+      "name": "repeater",
+      "kind": "source",
+      "tier": "extended",
+      "description": "Produces a message every period, like the timer source"
+    },
+    {
+      "name": "replace",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Message Translator",
+      "description": "Replaces every match of a regular expression in the body"
+    },
+    {
+      "name": "reply",
+      "kind": "sink",
+      "tier": "extended",
+      "pattern": "Request-Reply",
+      "description": "Publishes a response to the message's Reply-To queue"
+    },
+    {
+      "name": "reply",
+      "kind": "source",
+      "tier": "extended",
+      "pattern": "Request-Reply",
+      "description": "Matches responses and emits results or timeouts"
+    },
+    {
+      "name": "request",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Request-Reply",
+      "description": "Submits a process-local asynchronous request and returns a receipt"
+    },
+    {
+      "name": "rest",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Request-Reply",
+      "description": "Calls a REST endpoint, host/path, with the message, as the https action does, and replaces the body with the response"
+    },
+    {
+      "name": "rest",
+      "kind": "source",
+      "tier": "core",
+      "pattern": "Request-Reply",
+      "description": "Receives HTTPS requests with one method on a path of the REST address and replies with the flow's outcome, as Camel's REST DSL does"
+    },
+    {
+      "name": "restopenapi",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Request-Reply",
+      "description": "Invokes an operation defined in an OpenAPI 3.x specification (JSON or YAML, from dil.core.resources or specFile), substituting {param} path templates from message headers and replacing the body with the response"
+    },
+    {
+      "name": "restopenapi",
+      "kind": "source",
+      "tier": "extended",
+      "pattern": "Request-Reply",
+      "description": "Serves HTTP endpoints defined by an OpenAPI 3.x specification (JSON or YAML, from dil.core.resources or specFile) on the shared HTTPS listener, validating methods and extracting path parameters as message headers"
+    },
+    {
+      "name": "return",
+      "kind": "action",
+      "tier": "core",
+      "pattern": "Request-Reply",
+      "description": "Chooses the reply of the exchange: the message as it is, or with the body of an expression"
+    },
+    {
+      "name": "schematron",
+      "kind": "action",
+      "tier": "extended",
+      "description": "Checks an XML body against ISO Schematron rules: a DIL resource (schematron:ref:<name>) or a file"
+    },
+    {
+      "name": "service",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Request-Reply",
+      "description": "Invokes a named dil.core service contract: service:<name> or service:<namespace>:<name>"
+    },
+    {
+      "name": "service",
+      "kind": "sink",
+      "tier": "extended",
+      "pattern": "Point-to-Point Channel",
+      "description": "Sends a message to a named InOnly dil.core service contract: service:<name> or service:<namespace>:<name>"
+    },
+    {
+      "name": "service",
+      "kind": "source",
+      "tier": "extended",
+      "pattern": "Request-Reply",
+      "description": "Exposes an internal provider flow for a named dil.core service contract: service:<name> or service:<namespace>:<name>"
+    },
+    {
+      "name": "setbody",
+      "kind": "action",
+      "tier": "core",
+      "description": "Sets the body of the message by an expression"
+    },
+    {
+      "name": "setbodyasstring",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Message Translator",
+      "description": "Makes the body a string: bytes become their text, a decoded JSON body its JSON"
+    },
+    {
+      "name": "setbodybyheader",
+      "kind": "action",
+      "tier": "extended",
+      "description": "Replaces the body with the value of a header (empty if it is not set)"
+    },
+    {
+      "name": "setcookie",
+      "kind": "action",
+      "tier": "extended",
+      "description": "Adds a cookie to the cookie store, so the https and rest actions send it to the domain"
+    },
+    {
+      "name": "setheader",
+      "kind": "action",
+      "tier": "core",
+      "description": "Sets one header of the message by an expression"
+    },
+    {
+      "name": "setheaderbybody",
+      "kind": "action",
+      "tier": "extended",
+      "description": "Sets a header to the body"
+    },
+    {
+      "name": "setheaders",
+      "kind": "action",
+      "tier": "extended",
+      "description": "Sets the headers of a core message (setheaders:message:<name>) on the message"
+    },
+    {
+      "name": "setoneway",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Event Message",
+      "description": "Kept for compatibility: the exchange belongs to the endpoint"
+    },
+    {
+      "name": "setrequestreply",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Request-Reply",
+      "description": "Kept for compatibility: the exchange belongs to the endpoint; request-reply is the default of a source that has the choice, so this step can be removed"
+    },
+    {
+      "name": "settenantvariable",
+      "kind": "action",
+      "tier": "extended",
+      "description": "Sets a tenant variable, which the flows of a tenant share, to the value of an expression"
+    },
+    {
+      "name": "setuuid",
+      "kind": "action",
+      "tier": "extended",
+      "description": "Sets a header to a new random UUID (version 4)"
+    },
+    {
+      "name": "setvar",
+      "kind": "action",
+      "tier": "core",
+      "description": "Sets one flow-scoped variable by an expression"
+    },
+    {
+      "name": "sftp",
+      "kind": "sink",
+      "tier": "extended",
+      "description": "Writes the message body to a file in a directory of an SFTP server"
+    },
+    {
+      "name": "sftp",
+      "kind": "source",
+      "tier": "extended",
+      "pattern": "Polling Consumer",
+      "description": "Polls a directory of an SFTP server and produces a message for every file"
+    },
+    {
+      "name": "sftpenrich",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Content Enricher",
+      "description": "Replaces the body with the content of the first file of an SFTP directory that the options select (a content enricher that polls); sets file.name and Content-Type"
+    },
+    {
+      "name": "simplereplace",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Message Translator",
+      "description": "Evaluates the body as a simple expression: ${body} and ${header.name} in the body are replaced by their values"
+    },
+    {
+      "name": "simplevalidator",
+      "kind": "action",
+      "tier": "extended",
+      "description": "Passes the message on when a simple condition holds for it, and fails it otherwise"
+    },
+    {
+      "name": "smb",
+      "kind": "action",
+      "tier": "extended",
+      "description": "Writes the message body to a file in a directory of a share of an SMB (Windows) file server, and passes the message on unchanged"
+    },
+    {
+      "name": "smb",
+      "kind": "sink",
+      "tier": "extended",
+      "description": "Writes the message body to a file in a directory of an SMB server"
+    },
+    {
+      "name": "smb",
+      "kind": "source",
+      "tier": "extended",
+      "pattern": "Polling Consumer",
+      "description": "Polls a directory of an SMB server and produces a message for every file"
+    },
+    {
+      "name": "smbenrich",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Content Enricher",
+      "description": "Replaces the body with the content of the first file of an SMB directory that the options select (a content enricher that polls); sets file.name and Content-Type"
+    },
+    {
+      "name": "smtp",
+      "kind": "action",
+      "tier": "extended",
+      "description": "Sends the message as an email over TLS (smtp: STARTTLS, required; smtps: TLS from the start) and passes it on unchanged"
+    },
+    {
+      "name": "smtps",
+      "kind": "action",
+      "tier": "extended",
+      "description": "Sends the message as an email over TLS (smtp: STARTTLS, required; smtps: TLS from the start) and passes it on unchanged"
+    },
+    {
+      "name": "soap",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Request-Reply",
+      "description": "Calls a SOAP 1.1 web service: the body, the payload of the operation, goes in a SOAP envelope in a POST to the address of the step, and the response replaces the body (with extract, only the first element of the SOAP body)"
+    },
+    {
+      "name": "split",
+      "kind": "router",
+      "tier": "core",
+      "pattern": "Splitter",
+      "description": "Splits the body into parts and sends each part along the outbound link with rule split; the message itself continues on the other link"
+    },
+    {
+      "name": "splitandaggregate",
+      "kind": "router",
+      "tier": "extended",
+      "pattern": "Composed Message Processor",
+      "description": "Splits the body, sends every part along the outbound link with rule split, aggregates what comes out and sends the message with the aggregate on along the other link"
+    },
+    {
+      "name": "splitandaggregatewithnamespace",
+      "kind": "router",
+      "tier": "extended",
+      "pattern": "Composed Message Processor",
+      "description": "Like splitandaggregate, with an xpath that may use a namespace prefix: splits the body, sends every part along the outbound link with rule split, aggregates what comes out and sends the message with the aggregate on along the other link"
+    },
+    {
+      "name": "splitwithnamespace",
+      "kind": "router",
+      "tier": "extended",
+      "pattern": "Splitter",
+      "description": "Like split, with an xpath that may use the namespace prefix nsprefix: splits the body into parts and sends each part along the outbound link with rule split; the message itself continues on the other link"
+    },
+    {
+      "name": "springaichat",
+      "kind": "action",
+      "tier": "extended",
+      "description": "Sends the message body to a Spring AI chat model (Google Gemini or OpenAI-compatible, resolved from dil.core.connections via chatModel or set directly) and replaces the body with the reply"
+    },
+    {
+      "name": "sql",
+      "kind": "action",
+      "tier": "extended",
+      "description": "Runs an SQL statement on a database"
+    },
+    {
+      "name": "sql2",
+      "kind": "action",
+      "tier": "extended",
+      "description": "Runs an SQL statement with parameters on a database that dil.core.connections defines"
+    },
+    {
+      "name": "store",
+      "kind": "action",
+      "tier": "extended",
+      "description": "Gets, puts or removes an entry of a store that dil.core.stores declares (store:<name>)"
+    },
+    {
+      "name": "subscribe",
+      "kind": "source",
+      "tier": "extended",
+      "pattern": "Publish-Subscribe Channel",
+      "description": "Receives every message that leaves a step of another flow, without that flow knowing: subscribe:<flow>/<step>"
+    },
+    {
+      "name": "texttobase64",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Message Translator",
+      "description": "Encodes the body as base64"
+    },
+    {
+      "name": "throttle",
+      "kind": "action",
+      "tier": "core",
+      "pattern": "Throttler",
+      "description": "Lets at most maxRequests messages pass per timePeriod; later messages wait"
+    },
+    {
+      "name": "timer",
+      "kind": "source",
+      "tier": "core",
+      "description": "Produces a message on every tick"
+    },
+    {
+      "name": "topic",
+      "kind": "action",
+      "tier": "core",
+      "pattern": "Publish-Subscribe Channel",
+      "description": "Enqueues a copy for every active topic subscription, or fails without delivering when any buffer is full"
+    },
+    {
+      "name": "topic",
+      "kind": "source",
+      "tier": "core",
+      "pattern": "Publish-Subscribe Channel",
+      "description": "Subscribes to a named in-memory topic while running, with a separate buffer and no replay after stopping"
+    },
+    {
+      "name": "unzip",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Message Translator",
+      "description": "Extracts the one file of a zip archive in the body; its name becomes the header file.name"
+    },
+    {
+      "name": "validate",
+      "kind": "action",
+      "tier": "core",
+      "description": "Validates a JSON body against a JSON Schema; an invalid message fails with every problem found"
+    },
+    {
+      "name": "velocity",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Message Translator",
+      "description": "Replaces the body with the result of a Velocity template: a DIL resource (velocity:ref:<name>) or a file"
+    },
+    {
+      "name": "view",
+      "kind": "action",
+      "tier": "extended",
+      "description": "Reads rows from a declarative materialized view declared in dil.core.views (view:<name>)"
+    },
+    {
+      "name": "wastebin",
+      "kind": "router",
+      "tier": "extended",
+      "description": "Drops the message; as an action, the steps after it never get it"
+    },
+    {
+      "name": "wastebin",
+      "kind": "sink",
+      "tier": "extended",
+      "description": "Drops the message; as an action, the steps after it never get it"
+    },
+    {
+      "name": "wiretap",
+      "kind": "router",
+      "tier": "core",
+      "pattern": "Wire Tap",
+      "description": "Sends a copy of the message to the outbound link with rule wiretap; the message continues on the other link"
+    },
+    {
+      "name": "xmltocsv",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Message Translator",
+      "description": "Converts an XML body to CSV: each child of the root is a record, each of its children a field"
+    },
+    {
+      "name": "xmltoedi",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Message Translator",
+      "description": "Converts the XML that editoxml produces back into delimited EDI, with the delimiters of its <delimiters> element (default LB ~ ^ !)"
+    },
+    {
+      "name": "xmltoedifact",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Message Translator",
+      "description": "Converts the XML form of an EDIFACT interchange, as Smooks writes it, into EDIFACT with the default delimiters"
+    },
+    {
+      "name": "xmltoexcel",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Message Translator",
+      "description": "Converts an XML body into an Excel workbook (xlsx or xls): each child of the root is a row, each of its children a cell, as xmltocsv does for CSV"
+    },
+    {
+      "name": "xmltojson",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Message Translator",
+      "description": "Converts an XML body to JSON as json-lib (Camel's xmljson) does: attributes as @name, namespace declarations as @xmlns, text beside attributes or children as #text, elements with one name and elements that hold only such elements as arrays, the root element left out"
+    },
+    {
+      "name": "xmltojsonsimple",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Message Translator",
+      "description": "Converts an XML body to JSON: {\"root\": ...}, attributes as @name, children by name, text beside them as jsonContent, repeated elements as arrays"
+    },
+    {
+      "name": "xmlvalidator",
+      "kind": "action",
+      "tier": "extended",
+      "description": "Validates an XML body against an XML Schema (XSD 1.0 and 1.1), a DIL resource (xmlvalidator:ref:<name>) or a file"
+    },
+    {
+      "name": "xslt",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Message Translator",
+      "description": "Transforms an XML body with an XSLT 2.0/3.0 stylesheet (XSLT 1.0 stylesheets run too)"
+    },
+    {
+      "name": "zip",
+      "kind": "action",
+      "tier": "extended",
+      "pattern": "Message Translator",
+      "description": "Compresses the body into a zip archive with one file, named after the header file.name (else the trace id)"
+    }
+  ]
+}

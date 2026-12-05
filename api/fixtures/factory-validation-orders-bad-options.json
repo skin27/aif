@@ -1,0 +1,28 @@
+{
+  "valid": false,
+  "diagnostics": [
+    {
+      "flow": "review",
+      "step": "next",
+      "severity": "error",
+      "code": "unknown-option",
+      "message": "queue: unknown option nosuch",
+      "line": 21,
+      "col": 16,
+      "length": 6,
+      "option": "nosuch"
+    },
+    {
+      "flow": "fulfil",
+      "step": "done",
+      "severity": "error",
+      "code": "unknown-option",
+      "message": "log: unknown option level",
+      "line": 29,
+      "col": 28,
+      "length": 5,
+      "option": "level"
+    }
+  ],
+  "checkedAt": "2026-12-05T23:00:00Z"
+}

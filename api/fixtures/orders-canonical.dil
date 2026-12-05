@@ -1,0 +1,30 @@
+flow intake(name: "Order intake") {
+  timer:orders(period: 1000) as tick
+    -> setheader(name: "amount", language: "simple", value: "${body}") as amount
+    -> setbody(language: "simple", expression: '{"id":"ORD-${body}","amount":${body}}') as make-order
+    -> content as by-amount {
+      when simple "${header.amount} > 50"
+        -> queue:review as to-review
+      otherwise
+        -> queue:fulfil as to-fulfil
+    }
+
+  on error(maximumRedeliveries: 2, redeliveryDelay: 200) as retry
+}
+
+flow review(name: "Review large orders") {
+  queue:review as next
+    -> setheader(name: "approved", language: "constant", value: "true") as approve
+    -> queue:fulfil as to-fulfil
+}
+
+flow fulfil(name: "Fulfil orders") {
+  queue:fulfil as next
+    -> flowlink(targetFlowId: "price") as ask-price
+    -> log(showBody: true, showHeaders: false) as done
+}
+
+flow price(name: "Price an order") {
+  flowlink as in
+    -> setbody(language: "simple", expression: "{\"total\":${jq('.amount')}}") as total
+}

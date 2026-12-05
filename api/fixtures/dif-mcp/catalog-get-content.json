@@ -1,0 +1,73 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "resultType": "complete",
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "dif",
+        "version": "0.1.0"
+      }
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"name\":\"content\",\"steps\":[{\"name\":\"content\",\"kind\":\"router\",\"pattern\":\"Content-Based Router\",\"title\":\"content router\",\"description\":\"Sends the message along the first outbound link whose condition (the link's language and expression) holds, else along the link without a condition.\",\"tier\":\"core\",\"options\":[{\"name\":\"exchangePattern\",\"type\":\"string\",\"title\":\"Exchange pattern\",\"description\":\"Accepted for compatibility; has no effect\",\"default\":\"InOut\",\"enum\":[\"InOnly\",\"InOut\"]},{\"name\":\"expression\",\"type\":\"string\",\"title\":\"Expression\",\"description\":\"Accepted for compatibility; has no effect. The conditions are the language and expression of the outbound links\"},{\"name\":\"namespace\",\"type\":\"string\",\"title\":\"Namespace\",\"description\":\"The namespace the prefix ns stands for in xpath conditions, such as /ns:order/ns:id\"}],\"capabilities\":[],\"effect\":{\"keepsBody\":true,\"headers\":\"keep\",\"reply\":true},\"examples\":[{\"title\":\"Route rush orders to their own queue\",\"dil\":\"# Route rush orders to their own queue\\n#\\n# Orders come in over REST. The content router reads the header type: a rush\\n# order goes to the queue rush, any other order to the queue standard.\\n\\nflow route-orders {\\n  rest(method: \\\"post\\\", path: \\\"/orders\\\") as in\\n    -> content as by-type {\\n         when simple \\\"${header.type} == 'rush'\\\" -> queue:rush as rush\\n         otherwise -> queue:standard as standard\\n       }\\n}\\n\\ntest \\\"a rush order goes to the rush queue\\\" {\\n  flow: \\\"route-orders\\\"\\n  input: {body: `{\\\"id\\\":\\\"A-1\\\"}`, headers: {type: \\\"rush\\\"}}\\n  mocks: [{step: \\\"rush\\\", called: 1}, {step: \\\"standard\\\", called: 0}]\\n  expect: {status: \\\"ok\\\", trailContains: [\\\"rush\\\"]}\\n}\\n\\ntest \\\"any other order goes to the standard queue\\\" {\\n  flow: \\\"route-orders\\\"\\n  input: {body: `{\\\"id\\\":\\\"A-2\\\"}`, headers: {type: \\\"normal\\\"}}\\n  mocks: [{step: \\\"rush\\\", called: 0}, {step: \\\"standard\\\", called: 1}]\\n  expect: {status: \\\"ok\\\", trailContains: [\\\"standard\\\"]}\\n}\\n\"},{\"title\":\"Route by a JSON field\",\"dil\":\"# Route by a JSON field\\n#\\n# A shop sells in several countries. The content router reads the field\\n# country of the JSON order with jq: Dutch orders go to the warehouse in\\n# Rotterdam, all others to the central warehouse. The routes are tried in the\\n# order they are written.\\n\\nflow route-by-country {\\n  rest(method: \\\"post\\\", path: \\\"/orders\\\") as in\\n    -> content as by-country {\\n         when simple \\\"${jq('.country')} == 'NL'\\\" -> queue:rotterdam as rotterdam\\n         otherwise -> queue:central as central\\n       }\\n}\\n\\ntest \\\"a Dutch order goes to Rotterdam\\\" {\\n  flow: \\\"route-by-country\\\"\\n  input: {body: `{\\\"id\\\":\\\"B-1\\\",\\\"country\\\":\\\"NL\\\"}`}\\n  mocks: [{step: \\\"rotterdam\\\", called: 1}, {step: \\\"central\\\", called: 0}]\\n  expect: {status: \\\"ok\\\", trailContains: [\\\"rotterdam\\\"]}\\n}\\n\\ntest \\\"a Belgian order goes to the central warehouse\\\" {\\n  flow: \\\"route-by-country\\\"\\n  input: {body: `{\\\"id\\\":\\\"B-2\\\",\\\"country\\\":\\\"BE\\\"}`}\\n  mocks: [{step: \\\"rotterdam\\\", called: 0}, {step: \\\"central\\\", called: 1}]\\n  expect: {status: \\\"ok\\\", trailContains: [\\\"central\\\"]}\\n}\\n\"}]}]}"
+      }
+    ],
+    "structuredContent": {
+      "name": "content",
+      "steps": [
+        {
+          "name": "content",
+          "kind": "router",
+          "pattern": "Content-Based Router",
+          "title": "content router",
+          "description": "Sends the message along the first outbound link whose condition (the link's language and expression) holds, else along the link without a condition.",
+          "tier": "core",
+          "options": [
+            {
+              "name": "exchangePattern",
+              "type": "string",
+              "title": "Exchange pattern",
+              "description": "Accepted for compatibility; has no effect",
+              "default": "InOut",
+              "enum": [
+                "InOnly",
+                "InOut"
+              ]
+            },
+            {
+              "name": "expression",
+              "type": "string",
+              "title": "Expression",
+              "description": "Accepted for compatibility; has no effect. The conditions are the language and expression of the outbound links"
+            },
+            {
+              "name": "namespace",
+              "type": "string",
+              "title": "Namespace",
+              "description": "The namespace the prefix ns stands for in xpath conditions, such as /ns:order/ns:id"
+            }
+          ],
+          "capabilities": [],
+          "effect": {
+            "keepsBody": true,
+            "headers": "keep",
+            "reply": true
+          },
+          "examples": [
+            {
+              "title": "Route rush orders to their own queue",
+              "dil": "# Route rush orders to their own queue\n#\n# Orders come in over REST. The content router reads the header type: a rush\n# order goes to the queue rush, any other order to the queue standard.\n\nflow route-orders {\n  rest(method: \"post\", path: \"/orders\") as in\n    -> content as by-type {\n         when simple \"${header.type} == 'rush'\" -> queue:rush as rush\n         otherwise -> queue:standard as standard\n       }\n}\n\ntest \"a rush order goes to the rush queue\" {\n  flow: \"route-orders\"\n  input: {body: `{\"id\":\"A-1\"}`, headers: {type: \"rush\"}}\n  mocks: [{step: \"rush\", called: 1}, {step: \"standard\", called: 0}]\n  expect: {status: \"ok\", trailContains: [\"rush\"]}\n}\n\ntest \"any other order goes to the standard queue\" {\n  flow: \"route-orders\"\n  input: {body: `{\"id\":\"A-2\"}`, headers: {type: \"normal\"}}\n  mocks: [{step: \"rush\", called: 0}, {step: \"standard\", called: 1}]\n  expect: {status: \"ok\", trailContains: [\"standard\"]}\n}\n"
+            },
+            {
+              "title": "Route by a JSON field",
+              "dil": "# Route by a JSON field\n#\n# A shop sells in several countries. The content router reads the field\n# country of the JSON order with jq: Dutch orders go to the warehouse in\n# Rotterdam, all others to the central warehouse. The routes are tried in the\n# order they are written.\n\nflow route-by-country {\n  rest(method: \"post\", path: \"/orders\") as in\n    -> content as by-country {\n         when simple \"${jq('.country')} == 'NL'\" -> queue:rotterdam as rotterdam\n         otherwise -> queue:central as central\n       }\n}\n\ntest \"a Dutch order goes to Rotterdam\" {\n  flow: \"route-by-country\"\n  input: {body: `{\"id\":\"B-1\",\"country\":\"NL\"}`}\n  mocks: [{step: \"rotterdam\", called: 1}, {step: \"central\", called: 0}]\n  expect: {status: \"ok\", trailContains: [\"rotterdam\"]}\n}\n\ntest \"a Belgian order goes to the central warehouse\" {\n  flow: \"route-by-country\"\n  input: {body: `{\"id\":\"B-2\",\"country\":\"BE\"}`}\n  mocks: [{step: \"rotterdam\", called: 0}, {step: \"central\", called: 1}]\n  expect: {status: \"ok\", trailContains: [\"central\"]}\n}\n"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,275 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "resultType": "complete",
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "dif",
+        "version": "0.1.0"
+      }
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"documents\":[{\"name\":\"inline.dil\",\"imports\":[],\"integrations\":[{}]}],\"flows\":[{\"origin\":\"inline.dil\",\"integration\":{},\"references\":[],\"flow\":{\"id\":\"intake\",\"name\":\"Order intake\",\"source\":\"tick\",\"steps\":[{\"id\":\"tick\",\"kind\":\"source\",\"step\":\"timer\",\"links\":[{\"target\":\"amount\"}]},{\"id\":\"amount\",\"kind\":\"action\",\"step\":\"setheader\",\"links\":[{\"target\":\"make-order\"}]},{\"id\":\"make-order\",\"kind\":\"action\",\"step\":\"setbody\",\"links\":[{\"target\":\"by-amount\"}]},{\"id\":\"by-amount\",\"kind\":\"router\",\"step\":\"content\",\"links\":[{\"target\":\"to-review\",\"rule\":\"when\",\"language\":\"simple\"},{\"target\":\"to-fulfil\",\"rule\":\"otherwise\"}]},{\"id\":\"to-review\",\"kind\":\"sink\",\"step\":\"queue\",\"links\":[]},{\"id\":\"to-fulfil\",\"kind\":\"sink\",\"step\":\"queue\",\"links\":[]}],\"error\":{\"id\":\"retry\",\"redeliveries\":2,\"delayMillis\":200},\"configuration\":[{\"stepId\":\"amount\",\"option\":\"name\",\"required\":true}]}},{\"origin\":\"inline.dil\",\"integration\":{},\"references\":[],\"flow\":{\"id\":\"review\",\"name\":\"Review large orders\",\"source\":\"next\",\"steps\":[{\"id\":\"next\",\"kind\":\"source\",\"step\":\"queue\",\"links\":[{\"target\":\"approve\"}]},{\"id\":\"approve\",\"kind\":\"action\",\"step\":\"setheader\",\"links\":[{\"target\":\"to-fulfil\"}]},{\"id\":\"to-fulfil\",\"kind\":\"sink\",\"step\":\"queue\",\"links\":[]}],\"configuration\":[{\"stepId\":\"approve\",\"option\":\"name\",\"required\":true},{\"stepId\":\"next\",\"option\":\"path\",\"required\":true}]}},{\"origin\":\"inline.dil\",\"integration\":{},\"references\":[],\"flow\":{\"id\":\"fulfil\",\"name\":\"Fulfil orders\",\"source\":\"next\",\"steps\":[{\"id\":\"next\",\"kind\":\"source\",\"step\":\"queue\",\"links\":[{\"target\":\"ask-price\"}]},{\"id\":\"ask-price\",\"kind\":\"action\",\"step\":\"flowlink\",\"links\":[{\"target\":\"done\"}]},{\"id\":\"done\",\"kind\":\"sink\",\"step\":\"log\",\"links\":[]}],\"configuration\":[{\"stepId\":\"ask-price\",\"option\":\"targetFlowId\",\"required\":true},{\"stepId\":\"next\",\"option\":\"path\",\"required\":true}]}},{\"origin\":\"inline.dil\",\"integration\":{},\"references\":[],\"flow\":{\"id\":\"price\",\"name\":\"Price an order\",\"source\":\"in\",\"steps\":[{\"id\":\"in\",\"kind\":\"source\",\"step\":\"flowlink\",\"links\":[{\"target\":\"total\"}]},{\"id\":\"total\",\"kind\":\"sink\",\"step\":\"setbody\",\"links\":[]}],\"configuration\":[{\"stepId\":\"in\",\"option\":\"flowId\",\"required\":true}]}}],\"links\":[{\"from\":\"intake\",\"step\":\"to-review\",\"to\":\"review\",\"kind\":\"queue\"},{\"from\":\"intake\",\"step\":\"to-fulfil\",\"to\":\"fulfil\",\"kind\":\"queue\"},{\"from\":\"review\",\"step\":\"to-fulfil\",\"to\":\"fulfil\",\"kind\":\"queue\"},{\"from\":\"fulfil\",\"step\":\"ask-price\",\"to\":\"price\",\"kind\":\"flowlink\"}]}"
+      }
+    ],
+    "structuredContent": {
+      "documents": [
+        {
+          "name": "inline.dil",
+          "imports": [],
+          "integrations": [
+            {}
+          ]
+        }
+      ],
+      "flows": [
+        {
+          "origin": "inline.dil",
+          "integration": {},
+          "references": [],
+          "flow": {
+            "id": "intake",
+            "name": "Order intake",
+            "source": "tick",
+            "steps": [
+              {
+                "id": "tick",
+                "kind": "source",
+                "step": "timer",
+                "links": [
+                  {
+                    "target": "amount"
+                  }
+                ]
+              },
+              {
+                "id": "amount",
+                "kind": "action",
+                "step": "setheader",
+                "links": [
+                  {
+                    "target": "make-order"
+                  }
+                ]
+              },
+              {
+                "id": "make-order",
+                "kind": "action",
+                "step": "setbody",
+                "links": [
+                  {
+                    "target": "by-amount"
+                  }
+                ]
+              },
+              {
+                "id": "by-amount",
+                "kind": "router",
+                "step": "content",
+                "links": [
+                  {
+                    "target": "to-review",
+                    "rule": "when",
+                    "language": "simple"
+                  },
+                  {
+                    "target": "to-fulfil",
+                    "rule": "otherwise"
+                  }
+                ]
+              },
+              {
+                "id": "to-review",
+                "kind": "sink",
+                "step": "queue",
+                "links": []
+              },
+              {
+                "id": "to-fulfil",
+                "kind": "sink",
+                "step": "queue",
+                "links": []
+              }
+            ],
+            "error": {
+              "id": "retry",
+              "redeliveries": 2,
+              "delayMillis": 200
+            },
+            "configuration": [
+              {
+                "stepId": "amount",
+                "option": "name",
+                "required": true
+              }
+            ]
+          }
+        },
+        {
+          "origin": "inline.dil",
+          "integration": {},
+          "references": [],
+          "flow": {
+            "id": "review",
+            "name": "Review large orders",
+            "source": "next",
+            "steps": [
+              {
+                "id": "next",
+                "kind": "source",
+                "step": "queue",
+                "links": [
+                  {
+                    "target": "approve"
+                  }
+                ]
+              },
+              {
+                "id": "approve",
+                "kind": "action",
+                "step": "setheader",
+                "links": [
+                  {
+                    "target": "to-fulfil"
+                  }
+                ]
+              },
+              {
+                "id": "to-fulfil",
+                "kind": "sink",
+                "step": "queue",
+                "links": []
+              }
+            ],
+            "configuration": [
+              {
+                "stepId": "approve",
+                "option": "name",
+                "required": true
+              },
+              {
+                "stepId": "next",
+                "option": "path",
+                "required": true
+              }
+            ]
+          }
+        },
+        {
+          "origin": "inline.dil",
+          "integration": {},
+          "references": [],
+          "flow": {
+            "id": "fulfil",
+            "name": "Fulfil orders",
+            "source": "next",
+            "steps": [
+              {
+                "id": "next",
+                "kind": "source",
+                "step": "queue",
+                "links": [
+                  {
+                    "target": "ask-price"
+                  }
+                ]
+              },
+              {
+                "id": "ask-price",
+                "kind": "action",
+                "step": "flowlink",
+                "links": [
+                  {
+                    "target": "done"
+                  }
+                ]
+              },
+              {
+                "id": "done",
+                "kind": "sink",
+                "step": "log",
+                "links": []
+              }
+            ],
+            "configuration": [
+              {
+                "stepId": "ask-price",
+                "option": "targetFlowId",
+                "required": true
+              },
+              {
+                "stepId": "next",
+                "option": "path",
+                "required": true
+              }
+            ]
+          }
+        },
+        {
+          "origin": "inline.dil",
+          "integration": {},
+          "references": [],
+          "flow": {
+            "id": "price",
+            "name": "Price an order",
+            "source": "in",
+            "steps": [
+              {
+                "id": "in",
+                "kind": "source",
+                "step": "flowlink",
+                "links": [
+                  {
+                    "target": "total"
+                  }
+                ]
+              },
+              {
+                "id": "total",
+                "kind": "sink",
+                "step": "setbody",
+                "links": []
+              }
+            ],
+            "configuration": [
+              {
+                "stepId": "in",
+                "option": "flowId",
+                "required": true
+              }
+            ]
+          }
+        }
+      ],
+      "links": [
+        {
+          "from": "intake",
+          "step": "to-review",
+          "to": "review",
+          "kind": "queue"
+        },
+        {
+          "from": "intake",
+          "step": "to-fulfil",
+          "to": "fulfil",
+          "kind": "queue"
+        },
+        {
+          "from": "review",
+          "step": "to-fulfil",
+          "to": "fulfil",
+          "kind": "queue"
+        },
+        {
+          "from": "fulfil",
+          "step": "ask-price",
+          "to": "price",
+          "kind": "flowlink"
+        }
+      ]
+    }
+  }
+}

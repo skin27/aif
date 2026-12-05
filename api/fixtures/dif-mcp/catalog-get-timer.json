@@ -1,0 +1,67 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "resultType": "complete",
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "dif",
+        "version": "0.1.0"
+      }
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"name\":\"timer\",\"steps\":[{\"name\":\"timer\",\"kind\":\"source\",\"title\":\"timer source\",\"description\":\"Produces a message on every tick. The body is the tick counter (1, 2, 3, ...).\",\"tier\":\"core\",\"options\":[{\"name\":\"path\",\"type\":\"string\",\"title\":\"Name\",\"description\":\"Name of the timer, from the URI (timer:<name>); informational only\"},{\"name\":\"period\",\"type\":\"integer\",\"title\":\"Period\",\"description\":\"Milliseconds between two ticks\",\"default\":1000,\"minimum\":1},{\"name\":\"repeatCount\",\"type\":\"integer\",\"title\":\"Repeat count\",\"description\":\"Number of messages to produce; 0 or less (as -1) means unlimited\",\"default\":0}],\"exchanges\":[\"one-way\"],\"capabilities\":[],\"effect\":{\"headers\":\"keep\"},\"examples\":[{\"title\":\"Report a heartbeat every ten seconds\",\"dil\":\"# Report a heartbeat every ten seconds\\n#\\n# The timer produces a message every period by itself, with the tick counter\\n# (1, 2, 3, ...) as body. Here each tick becomes a line in the flow's log, so\\n# that you can see the flow is alive. A test bypasses the timer and hands the\\n# flow one tick.\\n\\nflow heartbeat {\\n  timer:heartbeat(period: 10000) as tick\\n    -> setbody(language: \\\"simple\\\", expression: \\\"alive, beat ${body}\\\") as describe\\n    -> log(showBody: true) as show\\n}\\n\\ntest \\\"a tick becomes a heartbeat line\\\" {\\n  flow: \\\"heartbeat\\\"\\n  input: {body: \\\"3\\\"}\\n  expect: {body: \\\"alive, beat 3\\\"}\\n}\\n\"}]}]}"
+      }
+    ],
+    "structuredContent": {
+      "name": "timer",
+      "steps": [
+        {
+          "name": "timer",
+          "kind": "source",
+          "title": "timer source",
+          "description": "Produces a message on every tick. The body is the tick counter (1, 2, 3, ...).",
+          "tier": "core",
+          "options": [
+            {
+              "name": "path",
+              "type": "string",
+              "title": "Name",
+              "description": "Name of the timer, from the URI (timer:<name>); informational only"
+            },
+            {
+              "name": "period",
+              "type": "integer",
+              "title": "Period",
+              "description": "Milliseconds between two ticks",
+              "default": 1000,
+              "minimum": 1
+            },
+            {
+              "name": "repeatCount",
+              "type": "integer",
+              "title": "Repeat count",
+              "description": "Number of messages to produce; 0 or less (as -1) means unlimited",
+              "default": 0
+            }
+          ],
+          "exchanges": [
+            "one-way"
+          ],
+          "capabilities": [],
+          "effect": {
+            "headers": "keep"
+          },
+          "examples": [
+            {
+              "title": "Report a heartbeat every ten seconds",
+              "dil": "# Report a heartbeat every ten seconds\n#\n# The timer produces a message every period by itself, with the tick counter\n# (1, 2, 3, ...) as body. Here each tick becomes a line in the flow's log, so\n# that you can see the flow is alive. A test bypasses the timer and hands the\n# flow one tick.\n\nflow heartbeat {\n  timer:heartbeat(period: 10000) as tick\n    -> setbody(language: \"simple\", expression: \"alive, beat ${body}\") as describe\n    -> log(showBody: true) as show\n}\n\ntest \"a tick becomes a heartbeat line\" {\n  flow: \"heartbeat\"\n  input: {body: \"3\"}\n  expect: {body: \"alive, beat 3\"}\n}\n"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
