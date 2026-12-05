@@ -1,10 +1,13 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -64,7 +67,7 @@ func (s *server) getStats(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) createIntegration(w http.ResponseWriter, r *http.Request) {
 	var req createIntegration
-	if status, detail := decodeBody(w, r, &req); status != 0 {
+	if status, detail := decodeBody(w, r, &req, "id", "name", "source"); status != 0 {
 		s.problem(w, status, detail)
 		return
 	}
@@ -110,23 +113,47 @@ func (s *server) createIntegration(w http.ResponseWriter, r *http.Request) {
 	s.ok(w, http.StatusCreated, detailView(detail))
 }
 
-// decodeBody reads the one JSON object a request body must hold into v. It
-// returns 0, or the status and detail of the Problem to answer with: 413 for
-// a body that is too large, 400 for anything that is not exactly one JSON
-// object of known fields.
-func decodeBody(w http.ResponseWriter, r *http.Request, v any) (status int, detail string) {
+// decodeBody reads the one JSON object a request body must hold into v. Its
+// keys must be among fields, exactly: encoding/json matches keys without
+// regard to case, the contract does not. It returns 0, or the status and
+// detail of the Problem to answer with: 413 for a body that is too large,
+// 400 for anything that is not exactly one JSON object of known fields.
+func decodeBody(w http.ResponseWriter, r *http.Request, v any, fields ...string) (status int, detail string) {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
-	dec.DisallowUnknownFields()
-	err := dec.Decode(v)
+	var raw json.RawMessage
+	err := dec.Decode(&raw)
 	if err == nil {
 		// One value and nothing after it.
 		if _, err = dec.Token(); err == nil {
 			return http.StatusBadRequest, "the body holds more than one JSON value"
 		}
 		if errors.Is(err, io.EOF) {
-			return 0, ""
+			err = nil
 		}
 	}
+	if err != nil {
+		return bodyError(err)
+	}
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &object); err != nil || object == nil {
+		return http.StatusBadRequest, "the body must be a JSON object"
+	}
+	for _, key := range slices.Sorted(maps.Keys(object)) {
+		if !slices.Contains(fields, key) {
+			return http.StatusBadRequest, "the body has an unknown field " + strconv.Quote(key)
+		}
+	}
+	strict := json.NewDecoder(bytes.NewReader(raw))
+	strict.DisallowUnknownFields()
+	if err := strict.Decode(v); err != nil {
+		return bodyError(err)
+	}
+	return 0, ""
+}
+
+// bodyError is the status and detail of the Problem for a body that cannot
+// be decoded.
+func bodyError(err error) (status int, detail string) {
 	var tooLarge *http.MaxBytesError
 	var syntax *json.SyntaxError
 	var mistyped *json.UnmarshalTypeError

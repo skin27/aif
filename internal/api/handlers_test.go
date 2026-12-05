@@ -448,6 +448,10 @@ func TestCreateRefusesABadBody(t *testing.T) {
 		{"two values", `{"name":"a","source":"b"} {}`, http.StatusBadRequest},
 		{"trailing garbage", `{"name":"a","source":"b"} x`, http.StatusBadRequest},
 		{"unknown field", `{"name":"a","source":"b","replicas":3}`, http.StatusBadRequest},
+		{"keys in another case", `{"NAME":"x","Source":"y"}`, http.StatusBadRequest},
+		{"one key in another case", `{"name":"x","source":"y","Id":"z"}`, http.StatusBadRequest},
+		{"null", `null`, http.StatusBadRequest},
+		{"escaped source over 4 MiB", `{"name":"a","source":"` + strings.Repeat(`\n`, maxSourceBytes+1) + `"}`, http.StatusRequestEntityTooLarge},
 		{"wrong type", `{"name":5,"source":"b"}`, http.StatusBadRequest},
 		{"null name", `{"name":null,"source":"b"}`, http.StatusBadRequest},
 		{"missing name", `{"source":"b"}`, http.StatusBadRequest},
@@ -479,6 +483,25 @@ func TestCreateTakesASourceOfExactly4MiB(t *testing.T) {
 	h := newTestHandler(t, ff, nil)
 	body := `{"name":"big","source":"` + strings.Repeat("x", maxSourceBytes) + `"}`
 	wantJSON(t, do(t, h, http.MethodPost, "/api/integrations", body), http.StatusCreated)
+}
+
+// TestCreateTakesASourceFullOfNewlines sends a source just under 4 MiB of
+// newlines: as a JSON string it is twice as large, and still taken.
+func TestCreateTakesASourceFullOfNewlines(t *testing.T) {
+	ff := newFakeFleet()
+	h := newTestHandler(t, ff, nil)
+	source := "integration x {}" + strings.Repeat("\n", maxSourceBytes-100)
+	raw, err := json.Marshal(map[string]string{"name": "big", "source": source})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) <= maxSourceBytes+64<<10 {
+		t.Fatalf("the body is %d bytes; the test needs one above the old cap", len(raw))
+	}
+	wantJSON(t, do(t, h, http.MethodPost, "/api/integrations", string(raw)), http.StatusCreated)
+	if len(ff.created) != 1 || ff.created[0].Source != source {
+		t.Error("the fleet did not get the source as it was sent")
+	}
 }
 
 func TestNameOfExactly100CharactersIsTaken(t *testing.T) {

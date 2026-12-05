@@ -54,12 +54,13 @@ type server struct {
 	log *slog.Logger
 }
 
-// maxSourceBytes is the largest DIL document, and maxBodyBytes the largest
-// request body: the document as a JSON string, with room for the other
+// maxSourceBytes is the largest DIL document, counted after decoding, and
+// maxBodyBytes the largest request body: the document as a JSON string, in
+// which escaping can make one byte six (\u0000), with room for the other
 // fields.
 const (
 	maxSourceBytes = 4 << 20
-	maxBodyBytes   = maxSourceBytes + 64<<10
+	maxBodyBytes   = 6*maxSourceBytes + 64<<10
 	maxNameRunes   = 100
 )
 
