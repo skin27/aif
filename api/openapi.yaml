@@ -360,7 +360,7 @@ components:
 
     Instance:
       type: object
-      description: One runtime process (later: one pod) of the integration.
+      description: "One runtime process (later: one pod) of the integration."
       required: [id, state, restarts]
       properties:
         id:
