@@ -39,5 +39,9 @@
     "openapi-typescript": {
       "typescript": "$typescript"
     }
+  },
+  "dependencies": {
+    "@xyflow/svelte": "^2.0.3",
+    "elkjs": "^0.12.2"
   }
 }

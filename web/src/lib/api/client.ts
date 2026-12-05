@@ -1,11 +1,11 @@
-// A small typed client over fetch. Paths, parameters and answers are read
-// from the generated contract types, so a change of the contract that this
-// client does not follow fails `npm run check`.
+// A small typed client over fetch. Paths, parameters, bodies and answers are
+// read from the generated contract types, so a change of the contract that
+// this client does not follow fails `npm run check`.
 
 import type { paths } from './schema.d.ts';
 import type { Problem } from './types.ts';
 
-type Method = 'get' | 'post';
+type Method = 'get' | 'post' | 'put' | 'delete';
 
 /** The JSON body that `method` on `Path` answers with `Status`. */
 type Answer<Path extends keyof paths, M extends Method, Status extends number> =
@@ -16,14 +16,23 @@ type Answer<Path extends keyof paths, M extends Method, Status extends number> =
 		? Body
 		: never;
 
+/** The JSON body that `method` on `Path` takes. */
+type BodyOf<Path extends keyof paths, M extends Method> = paths[Path] extends Record<
+	M,
+	{ requestBody: { content: { 'application/json': infer Body } } }
+>
+	? Body
+	: never;
+
 /** The paths on which `method` answers JSON with `Status`. */
 type PathsAnswering<M extends Method, Status extends number> = {
 	[Path in keyof paths]: Answer<Path, M, Status> extends never ? never : Path;
 }[keyof paths];
 
-type QueryOf<Path extends keyof paths> = paths[Path] extends {
-	get: { parameters: { query?: infer Query } };
-}
+type QueryOf<Path extends keyof paths, M extends Method = 'get'> = paths[Path] extends Record<
+	M,
+	{ parameters: { query?: infer Query } }
+>
 	? NonNullable<Query>
 	: never;
 
@@ -39,24 +48,57 @@ export class ApiError extends Error {
 		this.name = 'ApiError';
 		this.problem = problem;
 	}
+
+	/** The HTTP status of the answer; 0 when there was none. */
+	get status(): number {
+		return this.problem.status;
+	}
 }
+
+type IntegrationPath = '/api/integrations/{id}';
+type P<Suffix extends string> = `${IntegrationPath}${Suffix}` & keyof paths;
+
+export type DraftAnswer = Answer<P<'/draft'>, 'get', 200>;
+export type VersionAnswer = Answer<P<'/versions/{version}'>, 'get', 200>;
 
 export interface Api {
 	health(): Promise<Answer<'/api/health', 'get', 200>>;
 	listIntegrations(): Promise<Answer<'/api/integrations', 'get', 200>>;
-	getIntegration(id: string): Promise<Answer<'/api/integrations/{id}', 'get', 200>>;
+	getIntegration(id: string): Promise<Answer<IntegrationPath, 'get', 200>>;
 	/**
 	 * Play and Stop answer the summary as it is then, or `undefined` when the
 	 * Factory accepted the command with a body that cannot be read: what
 	 * follows arrives on the stream either way.
 	 */
-	play(id: string): Promise<Answer<'/api/integrations/{id}/play', 'post', 202> | undefined>;
-	stop(id: string): Promise<Answer<'/api/integrations/{id}/stop', 'post', 202> | undefined>;
+	play(id: string): Promise<Answer<P<'/play'>, 'post', 202> | undefined>;
+	stop(id: string): Promise<Answer<P<'/stop'>, 'post', 202> | undefined>;
 	stats(
 		id: string,
-		query?: QueryOf<'/api/integrations/{id}/stats'>,
+		query?: QueryOf<P<'/stats'>>,
 		signal?: AbortSignal
-	): Promise<Answer<'/api/integrations/{id}/stats', 'get', 200>>;
+	): Promise<Answer<P<'/stats'>, 'get', 200>>;
+
+	listVersions(id: string): Promise<Answer<P<'/versions'>, 'get', 200>>;
+	getVersion(id: string, version: number): Promise<VersionAnswer>;
+	/** The draft, or `undefined` when there is none. */
+	getDraft(id: string): Promise<DraftAnswer | undefined>;
+	putDraft(id: string, body: BodyOf<P<'/draft'>, 'put'>): Promise<DraftAnswer>;
+	editDraft(id: string, body: BodyOf<P<'/draft/edits'>, 'post'>): Promise<DraftAnswer>;
+	saveDraft(
+		id: string,
+		body: BodyOf<P<'/draft/save'>, 'post'>
+	): Promise<Answer<P<'/draft/save'>, 'post', 201>>;
+	discardDraft(id: string): Promise<void>;
+	deploy(
+		id: string,
+		body: BodyOf<P<'/deploy'>, 'post'>
+	): Promise<Answer<P<'/deploy'>, 'post', 202> | undefined>;
+	diff(id: string, query: QueryOf<P<'/diff'>>): Promise<Answer<P<'/diff'>, 'get', 200>>;
+	listNotes(id: string): Promise<Answer<P<'/notes'>, 'get', 200>>;
+	putNote(id: string, body: BodyOf<P<'/notes'>, 'put'>): Promise<Answer<P<'/notes'>, 'put', 200>>;
+	deleteNote(id: string, query: QueryOf<P<'/notes'>, 'delete'>): Promise<void>;
+	listCatalog(): Promise<Answer<'/api/catalog', 'get', 200>>;
+	getCatalogEntry(name: string): Promise<Answer<'/api/catalog/{name}', 'get', 200>>;
 }
 
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
@@ -64,6 +106,11 @@ export type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 export interface ApiOptions {
 	/** How long Play or Stop may wait for an answer before it is a problem, in milliseconds. */
 	commandTimeout?: number;
+	/**
+	 * How long a change of a draft, a save or a deploy may wait, in
+	 * milliseconds. These go through the workbench, which validates.
+	 */
+	designTimeout?: number;
 }
 
 function isProblem(value: unknown): value is Problem {
@@ -99,30 +146,41 @@ function isNamed(error: unknown, name: string): boolean {
 	return typeof error === 'object' && error !== null && (error as { name?: unknown }).name === name;
 }
 
+interface CallOptions {
+	query?: object;
+	body?: unknown;
+	signal?: AbortSignal;
+	/** For the message of a timeout. */
+	timeout?: number;
+}
+
 export function createApi(
 	fetchFn: Fetch = (input, init) => fetch(input, init),
 	options: ApiOptions = {}
 ): Api {
 	const commandTimeout = options.commandTimeout ?? 15_000;
+	const designTimeout = options.designTimeout ?? 60_000;
 
 	async function call(
-		method: 'GET' | 'POST',
+		method: 'GET' | 'POST' | 'PUT' | 'DELETE',
 		path: string,
 		params: Record<string, string>,
-		query: object = {},
-		signal?: AbortSignal
+		{ query = {}, body, signal, timeout = commandTimeout }: CallOptions = {}
 	): Promise<Response> {
 		const search = new URLSearchParams();
 		for (const [key, value] of Object.entries(query)) {
 			if (value !== undefined && value !== null) search.set(key, String(value));
 		}
 		const url = fill(path, params) + (search.size > 0 ? `?${search}` : '');
+		const headers: Record<string, string> = { Accept: 'application/json, application/problem+json' };
+		if (body !== undefined) headers['Content-Type'] = 'application/json';
 
 		let response: Response;
 		try {
 			response = await fetchFn(url, {
 				method,
-				headers: { Accept: 'application/json, application/problem+json' },
+				headers,
+				body: body === undefined ? undefined : JSON.stringify(body),
 				signal
 			});
 		} catch (error) {
@@ -130,7 +188,7 @@ export function createApi(
 				throw new ApiError({
 					title: 'The Factory did not answer in time',
 					status: 0,
-					detail: `No answer within ${Math.round(commandTimeout / 1000)} seconds. The command may still take effect.`
+					detail: `No answer within ${Math.round(timeout / 1000)} seconds. The command may still take effect.`
 				});
 			}
 			if (isNamed(error, 'AbortError')) throw error;
@@ -151,7 +209,7 @@ export function createApi(
 		query?: QueryOf<Path>,
 		signal?: AbortSignal
 	) {
-		const response = await call('GET', path, params, query, signal);
+		const response = await call('GET', path, params, { query, signal });
 		return (await response.json()) as Answer<Path, 'get', 200>;
 	}
 
@@ -160,12 +218,38 @@ export function createApi(
 	 * that cannot be read does not undo that.
 	 */
 	async function post<Path extends Command>(path: Path, params: Record<string, string>) {
-		const response = await call('POST', path, params, {}, AbortSignal.timeout(commandTimeout));
+		const response = await call('POST', path, params, {
+			signal: AbortSignal.timeout(commandTimeout),
+			timeout: commandTimeout
+		});
 		try {
 			return JSON.parse(await response.text()) as Answer<Path, 'post', 202>;
 		} catch {
 			return undefined;
 		}
+	}
+
+	/** A change through the workbench: its answer is the new state, so it must be JSON. */
+	async function change<T>(
+		method: 'POST' | 'PUT',
+		path: keyof paths,
+		params: Record<string, string>,
+		body: unknown
+	): Promise<T> {
+		const response = await call(method, path, params, {
+			body,
+			signal: AbortSignal.timeout(designTimeout),
+			timeout: designTimeout
+		});
+		return (await response.json()) as T;
+	}
+
+	async function remove(path: keyof paths, params: Record<string, string>, query?: object) {
+		await call('DELETE', path, params, {
+			query,
+			signal: AbortSignal.timeout(designTimeout),
+			timeout: designTimeout
+		});
 	}
 
 	return {
@@ -174,6 +258,40 @@ export function createApi(
 		getIntegration: (id) => get('/api/integrations/{id}', { id }),
 		play: (id) => post('/api/integrations/{id}/play', { id }),
 		stop: (id) => post('/api/integrations/{id}/stop', { id }),
-		stats: (id, query, signal) => get('/api/integrations/{id}/stats', { id }, query, signal)
+		stats: (id, query, signal) => get('/api/integrations/{id}/stats', { id }, query, signal),
+
+		listVersions: (id) => get('/api/integrations/{id}/versions', { id }),
+		getVersion: (id, version) =>
+			get('/api/integrations/{id}/versions/{version}', { id, version: String(version) }),
+		async getDraft(id) {
+			try {
+				return await get('/api/integrations/{id}/draft', { id });
+			} catch (error) {
+				if (error instanceof ApiError && error.status === 404) return undefined;
+				throw error;
+			}
+		},
+		putDraft: (id, body) => change('PUT', '/api/integrations/{id}/draft', { id }, body),
+		editDraft: (id, body) => change('POST', '/api/integrations/{id}/draft/edits', { id }, body),
+		saveDraft: (id, body) => change('POST', '/api/integrations/{id}/draft/save', { id }, body),
+		discardDraft: (id) => remove('/api/integrations/{id}/draft', { id }),
+		async deploy(id, body) {
+			const response = await call('POST', '/api/integrations/{id}/deploy', { id }, {
+				body,
+				signal: AbortSignal.timeout(designTimeout),
+				timeout: designTimeout
+			});
+			try {
+				return JSON.parse(await response.text()) as Answer<P<'/deploy'>, 'post', 202>;
+			} catch {
+				return undefined;
+			}
+		},
+		diff: (id, query) => get('/api/integrations/{id}/diff', { id }, query),
+		listNotes: (id) => get('/api/integrations/{id}/notes', { id }),
+		putNote: (id, body) => change('PUT', '/api/integrations/{id}/notes', { id }, body),
+		deleteNote: (id, query) => remove('/api/integrations/{id}/notes', { id }, query),
+		listCatalog: () => get('/api/catalog'),
+		getCatalogEntry: (name) => get('/api/catalog/{name}', { name })
 	};
 }

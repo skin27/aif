@@ -4,6 +4,11 @@
 // Nothing is replayed after a reconnect, so the snapshot of a new connection
 // replaces what the store had.
 //
+// The Factory sends an event `ping` every 15 seconds. A stream that delivers
+// nothing at all for 40 seconds is dead, even when the connection still looks
+// open (a proxy can hold it): the store closes it and opens a new one, as
+// when it drops.
+//
 // It also owns what hangs on a tile between a click and the stream's answer:
 // the pending Play or Stop, and the problem of a call that failed.
 
@@ -55,6 +60,8 @@ export interface FleetStoreOptions {
 	retry?: { first: number; longest: number };
 	/** How long an accepted Play or Stop may stay unconfirmed by a live stream, in milliseconds. */
 	confirmWithin?: number;
+	/** How long a stream may deliver no event at all before it counts as dead, in milliseconds. */
+	deadAfter?: number;
 }
 
 const DESIRED: Record<FleetCommand, DesiredState> = { play: 'running', stop: 'stopped' };
@@ -104,6 +111,7 @@ export class FleetStore {
 	readonly #now: () => Date;
 	readonly #retry: { first: number; longest: number };
 	readonly #confirmWithin: number;
+	readonly #deadAfter: number;
 
 	#source?: FleetEventSource;
 	/** Whether the current connection delivered its snapshot. */
@@ -111,6 +119,7 @@ export class FleetStore {
 	#started = false;
 	#retryDelay: number;
 	#retryTimer?: ReturnType<typeof setTimeout>;
+	#watchdog?: ReturnType<typeof setTimeout>;
 	#confirmTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 	constructor(options: FleetStoreOptions = {}) {
@@ -120,6 +129,7 @@ export class FleetStore {
 		this.#now = options.now ?? (() => new Date());
 		this.#retry = options.retry ?? { first: 1000, longest: 10_000 };
 		this.#confirmWithin = options.confirmWithin ?? 10_000;
+		this.#deadAfter = options.deadAfter ?? 40_000;
 		this.#retryDelay = this.#retry.first;
 	}
 
@@ -150,6 +160,8 @@ export class FleetStore {
 		this.#started = false;
 		clearTimeout(this.#retryTimer);
 		this.#retryTimer = undefined;
+		clearTimeout(this.#watchdog);
+		this.#watchdog = undefined;
 		for (const timer of this.#confirmTimers.values()) clearTimeout(timer);
 		this.#confirmTimers.clear();
 		this.#source?.close();
@@ -180,11 +192,13 @@ export class FleetStore {
 
 		// A listener of a stream that was replaced must not touch the store.
 		const current = () => this.#source === source;
+		this.#watch(source);
 
 		source.addEventListener('fleet.snapshot', (event) => {
 			if (!current()) return;
 			const snapshot = parse<FleetSnapshot>(event);
 			if (!snapshot || !Array.isArray(snapshot.integrations)) return;
+			this.#watch(source);
 			this.#byId = new Map(snapshot.integrations.map((summary) => [summary.id, summary]));
 			this.#synced = true;
 			this.loaded = true;
@@ -200,6 +214,7 @@ export class FleetStore {
 			if (!current() || !this.#synced) return;
 			const delta = parse<FleetDelta>(event);
 			if (!delta) return;
+			this.#watch(source);
 			const next = new Map(this.#byId);
 			for (const summary of delta.changed ?? []) next.set(summary.id, summary);
 			for (const id of delta.removed ?? []) next.delete(id);
@@ -208,23 +223,60 @@ export class FleetStore {
 			this.#settle();
 		});
 
+		// A ping says only that the stream is alive.
+		source.addEventListener('ping', () => {
+			if (!current()) return;
+			this.#watch(source);
+			if (this.#synced) this.lastHeardAt = this.#now();
+		});
+
 		source.addEventListener('error', () => {
 			if (!current()) return;
-			if (this.#synced) this.lostAt = this.#now();
-			this.#synced = false;
-			this.connection = 'reconnecting';
+			this.#lose();
 			// While the browser retries by itself (CONNECTING) there is nothing to
 			// do. It gives up on an answer that is not a stream, such as the 502 of
 			// a proxy in front of a Factory that is down: then the store retries.
-			if (source.readyState !== CLOSED) return;
-			source.close();
-			this.#source = undefined;
-			this.#retryTimer = setTimeout(() => {
-				this.#retryTimer = undefined;
-				if (this.#started) this.#openStream();
-			}, this.#retryDelay);
-			this.#retryDelay = Math.min(this.#retryDelay * 2, this.#retry.longest);
+			// The browser's retries are not silence of a live stream: the watch
+			// starts again with the next event.
+			if (source.readyState !== CLOSED) {
+				clearTimeout(this.#watchdog);
+				this.#watchdog = undefined;
+				return;
+			}
+			this.#reopenLater(source);
 		});
+	}
+
+	/** The live stream is lost: what the store holds is the last known state. */
+	#lose(): void {
+		if (this.#synced) this.lostAt = this.#now();
+		this.#synced = false;
+		this.connection = 'reconnecting';
+	}
+
+	/** Closes `source` and opens a new stream after the retry delay. */
+	#reopenLater(source: FleetEventSource): void {
+		clearTimeout(this.#watchdog);
+		this.#watchdog = undefined;
+		source.close();
+		if (this.#source === source) this.#source = undefined;
+		clearTimeout(this.#retryTimer);
+		this.#retryTimer = setTimeout(() => {
+			this.#retryTimer = undefined;
+			if (this.#started) this.#openStream();
+		}, this.#retryDelay);
+		this.#retryDelay = Math.min(this.#retryDelay * 2, this.#retry.longest);
+	}
+
+	/** (Re)starts the count of silence of `source`; at its end the stream is dead. */
+	#watch(source: FleetEventSource): void {
+		clearTimeout(this.#watchdog);
+		this.#watchdog = setTimeout(() => {
+			this.#watchdog = undefined;
+			if (this.#source !== source || !this.#started) return;
+			this.#lose();
+			this.#reopenLater(source);
+		}, this.#deadAfter);
 	}
 
 	async #command(id: string, command: FleetCommand): Promise<void> {

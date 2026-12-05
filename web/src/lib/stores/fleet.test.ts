@@ -345,6 +345,113 @@ describe('a stream that fails', () => {
 	});
 });
 
+describe('a stream that goes silent', () => {
+	it('is alive while pings arrive, whatever else does not', () => {
+		const { store, streams } = setup();
+		store.connect();
+		streams.latest.emit('fleet.snapshot', snapshot(summaryOf('a')));
+
+		for (let n = 0; n < 6; n++) {
+			vi.advanceTimersByTime(15_000);
+			streams.latest.emit('ping', { at: AT });
+		}
+
+		expect(streams.sources).toHaveLength(1);
+		expect(streams.latest.readyState).not.toBe(2);
+		expect(store.connection).toBe('live');
+	});
+
+	it('takes a ping as a sign of life: lastHeardAt moves', () => {
+		const { store, streams, setClock } = setup();
+		store.connect();
+		streams.latest.emit('fleet.snapshot', snapshot(summaryOf('a')));
+
+		setClock('2026-12-05T12:00:15Z');
+		streams.latest.emit('ping', { at: AT });
+
+		expect(store.lastHeardAt).toEqual(new Date('2026-12-05T12:00:15Z'));
+	});
+
+	it('is dead after 40 seconds without any event: closed, and opened again as after a drop', () => {
+		const { store, streams, setClock } = setup();
+		store.connect();
+		streams.latest.emit('fleet.snapshot', snapshot(summaryOf('a')));
+		const first = streams.latest;
+
+		setClock('2026-12-05T12:00:39Z');
+		vi.advanceTimersByTime(39_999);
+		expect(first.readyState).not.toBe(2);
+		expect(store.connection).toBe('live');
+
+		setClock('2026-12-05T12:00:40Z');
+		vi.advanceTimersByTime(1);
+		expect(first.readyState).toBe(2);
+		expect(store.connection).toBe('reconnecting');
+		expect(store.lostAt).toEqual(new Date('2026-12-05T12:00:40Z'));
+		// The tiles stay as they were: the last known state.
+		expect(ids(store)).toEqual(['a']);
+
+		// After the first retry delay, a new stream.
+		vi.advanceTimersByTime(1000);
+		expect(streams.sources).toHaveLength(2);
+		streams.latest.emit('fleet.snapshot', snapshot(summaryOf('b')));
+		expect(store.connection).toBe('live');
+		expect(ids(store)).toEqual(['b']);
+	});
+
+	it('counts any event: a delta keeps it alive as a ping does', () => {
+		const { store, streams } = setup();
+		store.connect();
+		streams.latest.emit('fleet.snapshot', snapshot(summaryOf('a')));
+
+		vi.advanceTimersByTime(30_000);
+		streams.latest.emit('fleet.delta', delta([summaryOf('a', { version: 2 })]));
+		vi.advanceTimersByTime(30_000);
+
+		expect(streams.sources).toHaveLength(1);
+		expect(store.connection).toBe('live');
+	});
+
+	it('is dead when a new connection brings no snapshot within 40 seconds', () => {
+		const { store, streams } = setup();
+		store.connect();
+
+		vi.advanceTimersByTime(40_000);
+		expect(streams.latest.readyState).toBe(2);
+		vi.advanceTimersByTime(1000);
+
+		expect(streams.sources).toHaveLength(2);
+		expect(store.connection).toBe('reconnecting');
+	});
+
+	it('ignores a ping of a stream it replaced', () => {
+		const { store, streams } = setup();
+		store.connect();
+		streams.latest.emit('fleet.snapshot', snapshot(summaryOf('a')));
+		const old = streams.latest;
+		vi.advanceTimersByTime(41_000);
+		expect(streams.sources).toHaveLength(2);
+
+		old.emit('ping', { at: AT });
+		vi.advanceTimersByTime(39_000);
+
+		// The new stream sent nothing for 39 s: still waiting, not reopened.
+		expect(streams.sources).toHaveLength(2);
+		expect(store.connection).toBe('reconnecting');
+	});
+
+	it('stops watching on disconnect', () => {
+		const { store, streams } = setup();
+		store.connect();
+		streams.latest.emit('fleet.snapshot', snapshot(summaryOf('a')));
+
+		store.disconnect();
+		vi.advanceTimersByTime(120_000);
+
+		expect(streams.sources).toHaveLength(1);
+	});
+});
+
 describe('Play and Stop', () => {
 	function withApi() {
 		const play = deferred<IntegrationSummary>();

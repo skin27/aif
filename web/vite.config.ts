@@ -15,6 +15,8 @@ export default defineConfig({
 			adapter: adapter({ pages: 'build', assets: 'build', fallback: 'index.html' })
 		})
 	],
+	// The layout worker is a module: ELK is loaded into it, never into the page.
+	worker: { format: 'es' },
 	server: {
 		proxy: {
 			'/api': {

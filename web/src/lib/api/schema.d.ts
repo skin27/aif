@@ -31,7 +31,7 @@ export interface paths {
         /** Every integration, sorted by name. */
         get: operations["listIntegrations"];
         put?: never;
-        /** Creates an integration with version 1 from a DIL document. It is created stopped. The document is stored as it is and is not validated here: a runtime refuses a document it cannot run when it starts, and the integration then reads `failed` with the reason. */
+        /** Creates an integration with version 1 from a DIL document. It is created stopped. The document is validated first: one that does not pass is refused with 422 and its diagnostics. A runtime can still refuse a valid document when it starts (a port in use, a system it cannot reach); the integration then reads `failed` with the reason. */
         post: operations["createIntegration"];
         delete?: never;
         options?: never;
@@ -99,6 +99,8 @@ export interface paths {
     "/api/integrations/{id}/stats": {
         parameters: {
             query?: {
+                /** @description One flow of the integration: its buckets instead of the integration's. A flow that no runtime ever reported answers zero buckets of the range, not 404. */
+                flow?: string;
                 /** @description How many minutes back from now. Default 60, at most 1440. */
                 minutes?: number;
             };
@@ -118,6 +120,205 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/integrations/{id}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IntegrationId"];
+            };
+            cookie?: never;
+        };
+        /** Every version of the integration, newest first. */
+        get: operations["listVersions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integrations/{id}/versions/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IntegrationId"];
+                version: components["parameters"]["VersionNumber"];
+            };
+            cookie?: never;
+        };
+        /** One version with its source and its graph. */
+        get: operations["getVersion"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integrations/{id}/draft": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IntegrationId"];
+            };
+            cookie?: never;
+        };
+        /** The draft of the integration. There is at most one; it is kept until it is saved as a version or discarded, also across restarts of the Factory. */
+        get: operations["getDraft"];
+        /** Replaces the source of the draft (creating the draft when there is none) and validates it. A source that does not pass is still kept as the draft: the answer is 200 with `validation.valid` false. Use this to edit the whole document as text. */
+        put: operations["putDraft"];
+        post?: never;
+        /** Discards the draft. Discarding when there is none changes nothing. */
+        delete: operations["discardDraft"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integrations/{id}/draft/edits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IntegrationId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Applies edits to the draft, in order, and validates the result. When there is no draft, one is first made from `baseVersion` (default: the latest version). The edits change the canonical form of the document, and the draft's source becomes that form printed as DIL text: an edited draft keeps no comments and no hand formatting of the source it came from. All edits apply or none: an edit that names a flow or step the draft does not have answers 422 and changes nothing. A value the step does not accept is applied, and the validation of the answer says what is wrong with it. */
+        post: operations["editDraft"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integrations/{id}/draft/save": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IntegrationId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Saves the draft as the next version and discards the draft. The draft is validated again first. Saving does not deploy. */
+        post: operations["saveDraft"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integrations/{id}/deploy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IntegrationId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Makes a version the deployed one. It is validated again first. When the integration runs, its runtime is replaced: the old one drains and stops, the new one starts, and the state reads `starting` until it is ready (`failed` with the reason when it does not start; deploy another version to go back). When it is stopped, only the deployed version changes. Deploying the version that is deployed changes nothing. Counts are kept across versions. */
+        post: operations["deployVersion"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integrations/{id}/diff": {
+        parameters: {
+            query: {
+                /** @description A version number, or `draft`. */
+                from: components["schemas"]["Revision"];
+                /** @description A version number, or `draft`. */
+                to: components["schemas"]["Revision"];
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["IntegrationId"];
+            };
+            cookie?: never;
+        };
+        /** The difference between two revisions: a line diff of their canonical DIL text (so that formatting and comments do not show as changes), and what changed in their structure. */
+        get: operations["getDiff"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integrations/{id}/notes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IntegrationId"];
+            };
+            cookie?: never;
+        };
+        /** Every note of the integration, of the integration itself, its flows and its steps. */
+        get: operations["listNotes"];
+        /** Sets the note of a target: the integration (no flow, no step), a flow (a flow, no step) or a step (both). A target has at most one note. Notes belong to the integration, not to a version: a note on a flow or step that a later version does not have stays, and is listed. */
+        put: operations["putNote"];
+        post?: never;
+        /** Deletes the note of a target. Deleting a note that does not exist changes nothing. */
+        delete: operations["deleteNote"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Every step the runtimes of this Factory offer, one entry per name and kind, sorted by name then kind. */
+        get: operations["listCatalog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/catalog/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The name of a step, such as `setbody` or `queue`. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        /** A step with every kind it has, each with its options. */
+        get: operations["getCatalogEntry"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/events": {
         parameters: {
             query?: never;
@@ -127,10 +328,11 @@ export interface paths {
         };
         /**
          * The live state of the fleet, as server-sent events.
-         * @description A `text/event-stream`. The first event of every connection is `fleet.snapshot`, with every integration. After that `fleet.delta` events carry only what changed, at most one a second. A comment line (`: ping`) is sent every 15 seconds when nothing else is. Nothing is replayed after a reconnect: the snapshot of the new connection is the whole truth, so a client replaces what it has. `Last-Event-ID` is ignored.
+         * @description A `text/event-stream`. The first event of every connection is `fleet.snapshot`, with every integration. After that `fleet.delta` events carry only what changed, at most one a second. An event `ping` is sent every 15 seconds, whatever else is sent, so that a client that hears nothing for 40 seconds knows the stream is dead even when the connection still looks open (a proxy can hold it). Nothing is replayed after a reconnect: the snapshot of the new connection is the whole truth, so a client replaces what it has. `Last-Event-ID` is ignored.
          *
          *     Event `fleet.snapshot`: data is a FleetSnapshot.
          *     Event `fleet.delta`: data is a FleetDelta.
+         *     Event `ping`: data is a Ping.
          */
         get: operations["streamEvents"];
         put?: never;
@@ -159,6 +361,8 @@ export interface components {
             title: string;
             status: number;
             detail?: string;
+            /** @description Only on a 422 that refuses a document; at most 200. */
+            diagnostics?: components["schemas"]["Diagnostic"][];
         };
         /** @enum {string} */
         DesiredState: "running" | "stopped";
@@ -176,7 +380,7 @@ export interface components {
         Counters: {
             /**
              * Format: int64
-             * @description Messages processed to the end, also those an error route handled. Cumulative; never goes down.
+             * @description Messages processed to the end, also those an error route handled. Cumulative; never goes down. For an integration: the sum over its entry flows only (see FlowSummary.entry), so that a message that crosses several flows counts once; when the deployed version has no entry flow, the sum over all its flows.
              */
             processed: number;
             /**
@@ -205,6 +409,10 @@ export interface components {
             reason?: string;
             /** @description The number of the version that is deployed. */
             version: number;
+            /** @description The number of the newest version; equal to `version` when the newest is deployed. */
+            latestVersion: number;
+            /** @description Whether the integration has a draft. */
+            hasDraft: boolean;
             replicas: components["schemas"]["Replicas"];
             counters: components["schemas"]["Counters"];
             /**
@@ -230,6 +438,8 @@ export interface components {
         FlowState: "started" | "paused" | "stopped" | "unknown";
         FlowSummary: {
             id: string;
+            /** @description Whether the flow is an entry flow of the deployed version: its source takes messages from outside the integration, not from another of its flows. A flow the deployed version does not have (an older version had it) is not an entry flow. */
+            entry: boolean;
             state: components["schemas"]["FlowState"];
             /** @description The state of the flow's source as the runtime reports it: starting, ready, running, completed, failed or cancelled. Absent when no runtime answers. */
             source?: string;
@@ -310,6 +520,286 @@ export interface components {
             changed: components["schemas"]["IntegrationSummary"][];
             removed: components["schemas"]["IntegrationId"][];
         };
+        /** @description Data of the event `ping`. */
+        Ping: {
+            /** Format: date-time */
+            at: string;
+        };
+        /**
+         * @description A version number (`1`, `2`, ...) or `draft`.
+         * @example 3
+         */
+        Revision: string;
+        /** @description The value of a step option. Options are scalars. */
+        Scalar: string | number | boolean;
+        /** @description One problem the validation found. `flow`, `step` and `option` say where in the structure, when the problem is there; `line`, `col` and `length` say where in the source the diagnostic was made from (for an edited draft: in its printed source), when known. */
+        Diagnostic: {
+            /** @enum {string} */
+            severity: "error" | "warning";
+            /** @description A diagnostic code of DIF, such as `unknown-option`. */
+            code: string;
+            /** @description Plain text. It may quote the document; render it as text, never as markup. */
+            message: string;
+            flow?: string;
+            step?: string;
+            option?: string;
+            line?: number;
+            col?: number;
+            length?: number;
+        };
+        Validation: {
+            /** @description True when the document parses and no diagnostic has severity `error`. */
+            valid: boolean;
+            /** @description One line on why the document is not valid, when no diagnostic says it (a syntax error, a document with no flow). Plain text. */
+            error?: string;
+            /** @description At most 200. */
+            diagnostics: components["schemas"]["Diagnostic"][];
+            /** Format: date-time */
+            checkedAt: string;
+        };
+        /** @enum {string} */
+        StepKind: "source" | "action" | "router" | "sink" | "error";
+        /** @description A link from this step to another step of the same flow. `kind` is `next` for a plain link, `branch` for an outbound link of a router (with its rule and condition), `error` for the link from an error handler to the first step of its route, `compensate` for the link from a step to the first step of its compensation route. */
+        StepLink: {
+            /** @description The id of the step the link leads to. */
+            target: string;
+            /** @enum {string} */
+            kind: "next" | "branch" | "error" | "compensate";
+            /** @description The rule of a branch, such as `when`, `otherwise`, `split`. */
+            rule?: string;
+            language?: string;
+            expression?: string;
+            /** @description The declared format of the body that crosses the link, when declared. */
+            format?: string;
+        };
+        StepNode: {
+            id: string;
+            kind: components["schemas"]["StepKind"];
+            /** @description The step of the catalog this step uses: the scheme of its URI, such as `setbody`, `queue` or `https`. `failedexchange` for an error handler. */
+            function: string;
+            /** @description The kind under which `function` is in the catalog, whose options describe this step's options. Usually `kind`; for a sink whose step has no sink of its own (a `queue` sink), `action`. Absent when the catalog has no such step (an error handler). */
+            catalogKind?: string;
+            /** @description The URI as written, such as `queue:review` or `setbody`. */
+            uri: string;
+            /** @description The options as written in the document; values are scalars. */
+            options: {
+                [key: string]: components["schemas"]["Scalar"];
+            };
+            /** @description Outbound links, in the order of the document. */
+            links: components["schemas"]["StepLink"][];
+            /** @description For an error handler that catches the failures of one step (`catch`), the id of that step. */
+            errorStep?: string;
+        };
+        FlowNode: {
+            id: string;
+            name?: string;
+            /** @description The id of the flow's source step. */
+            source?: string;
+            /** @description Whether the flow takes messages from outside the integration. A flow is not an entry flow when the step of its source is one of `queue`, `topic`, `flowlink`, `subscribe`, `service`, `reply` or `event`. */
+            entry: boolean;
+            /** @description The flow's options as written (`concurrency`, `history`, ...). */
+            options?: {
+                [key: string]: components["schemas"]["Scalar"];
+            };
+            /** @description Every step of the flow, error handlers and their routes included, in the order of the document. */
+            steps: components["schemas"]["StepNode"][];
+        };
+        /** @description A message path between two flows of the integration: a step of `from` sends to the flow `to`, through a queue, a topic, a flow link or another channel (`kind`, as DIF names it). */
+        FlowLink: {
+            from: string;
+            /** @description The id of the step in `from` that sends. */
+            step: string;
+            to: string;
+            /** @example queue */
+            kind: string;
+        };
+        /** @description The structure of a document. Derived from it by the Factory; the same document always gives the same graph. */
+        Graph: {
+            /** @description In the order of the document. */
+            flows: components["schemas"]["FlowNode"][];
+            links: components["schemas"]["FlowLink"][];
+        };
+        VersionSummary: {
+            number: number;
+            /** Format: date-time */
+            createdAt: string;
+            /** @description Who made it. `human` in this slice; later a user or an agent session. */
+            author: string;
+            /** @description What the author said about it, when anything. */
+            message?: string;
+            flowCount: number;
+            /** @description Of the source, hexadecimal. */
+            sha256: string;
+            /** @description Whether this is the deployed version. */
+            deployed: boolean;
+        };
+        VersionDetail: components["schemas"]["VersionSummary"] & {
+            /** @description The document as it was given or produced, in its own format. */
+            source: string;
+            /** @description The document printed as DIL text by DIF. Diffs compare this. */
+            canonical: string;
+            graph: components["schemas"]["Graph"];
+        };
+        VersionList: {
+            versions: components["schemas"]["VersionSummary"][];
+        };
+        /** @description What something is about: the integration (no flow, no step), a flow of it (`flow`), or a step of a flow (`flow` and `step`). */
+        Target: {
+            flow?: string;
+            step?: string;
+        };
+        /** @description How a step differs from the step with the same id in the same flow of the other graph. */
+        StepChange: {
+            flow: string;
+            step: string;
+            /** @enum {string} */
+            change: "added" | "removed" | "changed";
+            /** @description For `changed`, the names of the options that were set, changed or removed, sorted. */
+            options?: string[];
+            /** @description For `changed`, true when something other than options changed (its URI, kind or links). */
+            other?: boolean;
+        };
+        /** @description What differs between two graphs, by identity: a flow is the same flow when it has the same id, a step when it has the same id in the same flow. The steps of an added or removed flow are not listed one by one. */
+        Changes: {
+            flowsAdded: string[];
+            flowsRemoved: string[];
+            /** @description Flows present in both whose name, options or steps differ. */
+            flowsChanged: string[];
+            steps: components["schemas"]["StepChange"][];
+        };
+        Draft: {
+            /** @description The version the draft was made from. */
+            baseVersion: number;
+            /** @description The draft's document. After an edit, its canonical DIL text. */
+            source: string;
+            validation: components["schemas"]["Validation"];
+            /** @description Absent when the source does not parse. */
+            graph?: components["schemas"]["Graph"];
+            /** @description Against the base version; absent when there is no graph. */
+            changes?: components["schemas"]["Changes"];
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        PutDraft: {
+            /** @description Only when there is no draft yet: the version it is based on. Default, the latest version. Ignored when a draft exists. */
+            baseVersion?: number;
+            /** @description One DIL document, DIL text, JSON, YAML or XML. At most 4 MiB. */
+            source: string;
+        };
+        SetOption: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            op: "setOption";
+            flow: string;
+            step: string;
+            option: string;
+            value: components["schemas"]["Scalar"];
+        };
+        /** @description Removes an option, so that its default applies. Removing an option the step does not set changes nothing. */
+        RemoveOption: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            op: "removeOption";
+            flow: string;
+            step: string;
+            option: string;
+        };
+        Edit: components["schemas"]["SetOption"] | components["schemas"]["RemoveOption"];
+        EditRequest: {
+            /** @description Only when there is no draft yet; default, the latest version. */
+            baseVersion?: number;
+            edits: components["schemas"]["Edit"][];
+        };
+        SaveDraft: {
+            message?: string;
+        };
+        DeployRequest: {
+            version: number;
+        };
+        DiffLine: {
+            /** @enum {string} */
+            op: "equal" | "add" | "remove";
+            /** @description The line without its line break. */
+            text: string;
+            /** @description Its number in `from`; absent for `add`. */
+            oldLine?: number;
+            /** @description Its number in `to`; absent for `remove`. */
+            newLine?: number;
+        };
+        Diff: {
+            from: components["schemas"]["Revision"];
+            to: components["schemas"]["Revision"];
+            /** @description Every line of both canonical texts, in order; a client folds long runs of `equal` itself. Every line is `equal` when both are equal. */
+            lines: components["schemas"]["DiffLine"][];
+            added: number;
+            removed: number;
+            /** @description Absent when one of the two does not parse. */
+            changes?: components["schemas"]["Changes"];
+        };
+        Note: {
+            target: components["schemas"]["Target"];
+            /** @description Markdown as written. A client shows it as text in this slice; it never renders it as HTML without sanitising. */
+            markdown: string;
+            /** @enum {string} */
+            author: "human" | "ai";
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        NoteList: {
+            notes: components["schemas"]["Note"][];
+        };
+        PutNote: {
+            target: components["schemas"]["Target"];
+            markdown: string;
+        };
+        CatalogItem: {
+            name: string;
+            /** @enum {string} */
+            kind: "source" | "action" | "router" | "sink";
+            /** @enum {string} */
+            tier: "core" | "extended";
+            /** @description The enterprise integration pattern it implements, when one. */
+            pattern?: string;
+            description: string;
+        };
+        CatalogList: {
+            steps: components["schemas"]["CatalogItem"][];
+        };
+        OptionSpec: {
+            name: string;
+            /** @enum {string} */
+            type: "string" | "integer" | "number" | "boolean";
+            title?: string;
+            description: string;
+            default?: components["schemas"]["Scalar"];
+            enum?: components["schemas"]["Scalar"][];
+            minimum?: number;
+            required?: boolean;
+        };
+        CatalogExample: {
+            title: string;
+            dil: string;
+        };
+        CatalogStep: {
+            name: string;
+            /** @enum {string} */
+            kind: "source" | "action" | "router" | "sink";
+            title?: string;
+            /** @enum {string} */
+            tier: "core" | "extended";
+            description: string;
+            options: components["schemas"]["OptionSpec"][];
+            examples?: components["schemas"]["CatalogExample"][];
+        };
+        CatalogEntry: {
+            name: string;
+            /** @description One per kind the step has. */
+            steps: components["schemas"]["CatalogStep"][];
+        };
     };
     responses: {
         /** @description The request cannot be served; the body says why. */
@@ -321,9 +811,19 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
+        /** @description The document does not pass validation. The Problem carries the diagnostics. */
+        Invalid: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
     };
     parameters: {
         IntegrationId: components["schemas"]["IntegrationId"];
+        VersionNumber: number;
     };
     requestBodies: never;
     headers: never;
@@ -404,6 +904,8 @@ export interface operations {
                 };
             };
             413: components["responses"]["Problem"];
+            422: components["responses"]["Invalid"];
+            503: components["responses"]["Problem"];
         };
     };
     getIntegration: {
@@ -478,6 +980,8 @@ export interface operations {
     getIntegrationStats: {
         parameters: {
             query?: {
+                /** @description One flow of the integration: its buckets instead of the integration's. A flow that no runtime ever reported answers zero buckets of the range, not 404. */
+                flow?: string;
                 /** @description How many minutes back from now. Default 60, at most 1440. */
                 minutes?: number;
             };
@@ -500,6 +1004,418 @@ export interface operations {
             };
             400: components["responses"]["Problem"];
             404: components["responses"]["Problem"];
+        };
+    };
+    listVersions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IntegrationId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The versions. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionList"];
+                };
+            };
+            404: components["responses"]["Problem"];
+        };
+    };
+    getVersion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IntegrationId"];
+                version: components["parameters"]["VersionNumber"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The version. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionDetail"];
+                };
+            };
+            404: components["responses"]["Problem"];
+        };
+    };
+    getDraft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IntegrationId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The draft. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Draft"];
+                };
+            };
+            /** @description The integration does not exist, or has no draft. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    putDraft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IntegrationId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PutDraft"];
+            };
+        };
+        responses: {
+            /** @description The draft as it is now. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Draft"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            413: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    discardDraft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IntegrationId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Discarded. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: components["responses"]["Problem"];
+        };
+    };
+    editDraft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IntegrationId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EditRequest"];
+            };
+        };
+        responses: {
+            /** @description The draft as it is now. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Draft"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            /** @description The draft does not parse, so there is no structure to edit. Fix its source with PUT first, or discard it. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            422: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    saveDraft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IntegrationId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveDraft"];
+            };
+        };
+        responses: {
+            /** @description The new version. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionDetail"];
+                };
+            };
+            /** @description The integration does not exist, or has no draft. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The draft is not based on the latest version (another version was saved since it was made), or it does not differ from the version it is based on. `title` says which. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            422: components["responses"]["Invalid"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    deployVersion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IntegrationId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeployRequest"];
+            };
+        };
+        responses: {
+            /** @description Accepted. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntegrationSummary"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            /** @description The integration or the version does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            422: components["responses"]["Invalid"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    getDiff: {
+        parameters: {
+            query: {
+                /** @description A version number, or `draft`. */
+                from: components["schemas"]["Revision"];
+                /** @description A version number, or `draft`. */
+                to: components["schemas"]["Revision"];
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["IntegrationId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The difference. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Diff"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            /** @description The integration, a version, or the draft does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listNotes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IntegrationId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The notes. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NoteList"];
+                };
+            };
+            404: components["responses"]["Problem"];
+        };
+    };
+    putNote: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IntegrationId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PutNote"];
+            };
+        };
+        responses: {
+            /** @description The note as stored. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Note"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+        };
+    };
+    deleteNote: {
+        parameters: {
+            query?: {
+                flow?: string;
+                /** @description Needs `flow`. */
+                step?: string;
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["IntegrationId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+        };
+    };
+    listCatalog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The catalog. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CatalogList"];
+                };
+            };
+            503: components["responses"]["Problem"];
+        };
+    };
+    getCatalogEntry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The name of a step, such as `setbody` or `queue`. */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The step. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CatalogEntry"];
+                };
+            };
+            404: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
         };
     };
     streamEvents: {
