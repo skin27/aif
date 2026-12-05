@@ -29,11 +29,15 @@ func (c CatalogSet) Add(name, kind string) {
 	c[name][kind] = true
 }
 
-// notEntry are the steps whose source takes messages from another flow of
-// the integration, so that a flow with such a source is not an entry flow.
-var notEntry = map[string]bool{
-	"queue": true, "topic": true, "flowlink": true, "subscribe": true,
-	"service": true, "reply": true, "event": true,
+// fromInside reports whether a source step takes messages from another
+// flow of the integration, so that a flow with such a source is not an entry
+// flow.
+func fromInside(function string) bool {
+	switch function {
+	case "queue", "topic", "flowlink", "subscribe", "service", "reply", "event":
+		return true
+	}
+	return false
 }
 
 // Derive reads the graph of a document from its canonical DIL JSON. links
@@ -221,7 +225,7 @@ func deriveFlow(fn *Node, catalog Catalog) (Flow, error) {
 		step.Links = append(step.Links, links...)
 		if s.kind == KindSource && f.Source == "" {
 			f.Source = s.id
-			f.Entry = !notEntry[step.Function]
+			f.Entry = !fromInside(step.Function)
 		}
 		f.Steps = append(f.Steps, step)
 	}
