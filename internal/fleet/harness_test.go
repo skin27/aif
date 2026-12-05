@@ -1,8 +1,10 @@
 package fleet
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -54,7 +56,10 @@ func newFakeOrchestrator() *fakeOrchestrator {
 	return &fakeOrchestrator{events: make(chan orchestrator.Event, 16)}
 }
 
-func (o *fakeOrchestrator) Apply(_ context.Context, spec orchestrator.Spec) error {
+func (o *fakeOrchestrator) Apply(ctx context.Context, spec orchestrator.Spec) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.err != nil {
@@ -103,15 +108,28 @@ func (s *sink) count() int {
 // countingStore counts the writes of a store.
 type countingStore struct {
 	store.Store
-	mu      sync.Mutex
-	applies int
+	mu       sync.Mutex
+	applies  int
+	failNext bool
 }
 
 func (s *countingStore) Apply(ctx context.Context, b store.Batch) error {
 	s.mu.Lock()
 	s.applies++
+	fail := s.failNext
+	s.failNext = false
 	s.mu.Unlock()
+	if fail {
+		return errors.New("disk full")
+	}
 	return s.Store.Apply(ctx, b)
+}
+
+// failWrite makes the next write fail.
+func (s *countingStore) failWrite() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failNext = true
 }
 
 func (s *countingStore) writes() int {
@@ -188,6 +206,27 @@ type rig struct {
 	sink  *sink
 	clock *clock
 	f     *Fleet
+	// status replaces the HTTP client when set.
+	status StatusClient
+	logs   logBuffer
+}
+
+// logBuffer collects what the fleet logs.
+type logBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *logBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *logBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 func newRig(t *testing.T) *rig {
@@ -205,8 +244,12 @@ func (r *rig) open() {
 		r.t.Fatal(err)
 	}
 	r.t.Cleanup(func() { _ = db.Close() }) // closing twice is harmless
-	client := runtime.NewClient(time.Second)
-	r.t.Cleanup(client.Close)
+	var client StatusClient = r.status
+	if client == nil {
+		c := runtime.NewClient(time.Second)
+		r.t.Cleanup(c.Close)
+		client = c
+	}
 	r.db = &countingStore{Store: db}
 	r.orch = newFakeOrchestrator()
 	r.sink = &sink{}
@@ -215,7 +258,7 @@ func (r *rig) open() {
 		Orchestrator: r.orch,
 		Client:       client,
 		Sink:         r.sink,
-		Logger:       slog.New(slog.DiscardHandler),
+		Logger:       slog.New(slog.NewTextHandler(&r.logs, nil)),
 		Now:          r.clock.Now,
 		PollInterval: time.Second,
 		PollTimeout:  300 * time.Millisecond,

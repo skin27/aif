@@ -16,14 +16,20 @@ type target struct {
 	instance    string
 	run         time.Time
 	url         string
+	turn        chan struct{} // the instance's; see instance.turn
+	stopping    bool          // the instance drains
 }
 
 // pollLoop polls every instance every poll interval until ctx is done. A
 // round that takes longer than the interval makes the next one late, never
-// two at once.
+// two at once. In between, instances that drain are asked more often: what
+// a runtime completes while it drains is counted only if it is read before
+// the runtime exits.
 func (f *Fleet) pollLoop(ctx context.Context) {
 	ticker := time.NewTicker(f.cfg.PollInterval)
 	defer ticker.Stop()
+	drain := time.NewTicker(max(min(f.cfg.PollInterval/4, 250*time.Millisecond), 50*time.Millisecond))
+	defer drain.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -31,14 +37,29 @@ func (f *Fleet) pollLoop(ctx context.Context) {
 		case <-ticker.C:
 			f.retryUnapplied(ctx)
 			f.pollOnce(ctx)
+		case <-drain.C:
+			f.poll(ctx, f.drainingTargets(), false)
 		}
 	}
+}
+
+// drainingTargets lists the instances that were told to stop and still
+// answer.
+func (f *Fleet) drainingTargets() []target {
+	all := f.targets("")
+	out := all[:0]
+	for _, t := range all {
+		if t.stopping {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 // pollOnce asks every instance that has a monitor port for its status, and
 // returns when every answer (or the lack of one) is taken in.
 func (f *Fleet) pollOnce(ctx context.Context) {
-	f.poll(ctx, f.targets(""))
+	f.poll(ctx, f.targets(""), true)
 }
 
 // targets lists the instances to poll: those of one integration, or of all
@@ -60,6 +81,8 @@ func (f *Fleet) targets(id string) []target {
 				instance:    in.orch.ID,
 				run:         stamp(in.orch.StartedAt),
 				url:         in.orch.MonitorURL,
+				turn:        in.turn,
+				stopping:    in.orch.Phase == orchestrator.PhaseStopping,
 			})
 		}
 	}
@@ -73,7 +96,14 @@ func pollable(in orchestrator.Instance) bool {
 
 // poll reads the status of the targets, at most PollConcurrency at once and
 // each within PollTimeout.
-func (f *Fleet) poll(ctx context.Context, targets []target) {
+//
+// An instance is asked by one poll at a time, and its answer is taken in
+// before the next poll asks: answers of one instance are taken in in the
+// order its runtime gave them. Out of order, an older count after a newer
+// one would read as a runtime that counts from zero again, and be added a
+// second time. A poll that finds the instance being asked waits for its
+// turn within PollTimeout, or with wait false skips it.
+func (f *Fleet) poll(ctx context.Context, targets []target, wait bool) {
 	slots := make(chan struct{}, f.cfg.PollConcurrency)
 	var round sync.WaitGroup
 	for _, t := range targets {
@@ -87,6 +117,10 @@ func (f *Fleet) poll(ctx context.Context, targets []target) {
 			defer func() { <-slots }()
 			callCtx, cancel := context.WithTimeout(ctx, f.cfg.PollTimeout)
 			defer cancel()
+			if !takeTurn(callCtx, t.turn, wait) {
+				return
+			}
+			defer func() { <-t.turn }()
 			status, err := f.cfg.Client.Status(callCtx, t.url)
 			if err != nil && ctx.Err() != nil {
 				return // the Factory is stopping; that says nothing about the runtime
@@ -95,6 +129,25 @@ func (f *Fleet) poll(ctx context.Context, targets []target) {
 		})
 	}
 	round.Wait()
+}
+
+// takeTurn takes the turn of an instance to be asked: waiting for it until
+// ctx is done, or only when it is free at once.
+func takeTurn(ctx context.Context, turn chan struct{}, wait bool) bool {
+	if !wait {
+		select {
+		case turn <- struct{}{}:
+			return true
+		default:
+			return false
+		}
+	}
+	select {
+	case turn <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // observe takes in the answer of one instance, or that there was none.

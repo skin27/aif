@@ -17,13 +17,14 @@ type flowKey struct {
 // entry is everything the fleet holds of one integration. It is guarded by
 // the fleet's lock.
 type entry struct {
-	in        store.Integration
-	totals    map[flowKey]*store.FlowTotal // every flow ever reported, of every version
-	instances map[string]*instance         // by instance id
-	ran       bool                         // see observation.Ran
-	failure   string                       // see observation.Failure
-	unapplied bool                         // the orchestrator did not take the desired state
-	summary   Summary                      // as last published
+	in         store.Integration
+	totals     map[flowKey]*store.FlowTotal // every flow ever reported, of every version
+	instances  map[string]*instance         // by instance id
+	ran        bool                         // see observation.Ran
+	failure    string                       // see observation.Failure
+	unapplied  bool                         // the orchestrator did not take the desired state; tried again
+	applyError string                       // why the last apply failed, as logged; "" after a success
+	summary    Summary                      // as last published
 }
 
 // instance is one run of a runtime instance: what the orchestrator says of
@@ -33,6 +34,8 @@ type instance struct {
 	probe probe
 	flows map[string]runtime.Flow // its last answer by flow id; nil while it does not answer
 	last  map[string]*counts      // the last counts seen per flow, in this run
+	// turn is held by the one poll that asks the instance now; see poll.
+	turn chan struct{}
 }
 
 func newEntry(in store.Integration) *entry {
@@ -280,7 +283,7 @@ func (f *Fleet) applyEvent(ev orchestrator.Event) {
 // run counts from zero, unless the store has checkpoints of this very run:
 // then the runtime outlived the Factory, and counting goes on from them.
 func (f *Fleet) adopt(oi orchestrator.Instance) *instance {
-	in := &instance{last: make(map[string]*counts)}
+	in := &instance{last: make(map[string]*counts), turn: make(chan struct{}, 1)}
 	key := store.InstanceKey{IntegrationID: oi.IntegrationID, InstanceID: oi.ID}
 	saved := f.saved[key]
 	delete(f.saved, key)

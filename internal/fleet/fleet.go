@@ -21,6 +21,9 @@ import (
 	"github.com/skin27/aif/internal/store"
 )
 
+// commandTimeout bounds what a command does after the store took it.
+const commandTimeout = 30 * time.Second
+
 // ErrNotFound and ErrExists are the store's, so a caller of the fleet needs
 // to know one pair of errors.
 var (
@@ -120,6 +123,8 @@ type Fleet struct {
 	mu      sync.Mutex
 	entries map[string]*entry
 	pending *pending
+	// draining is set by Drain: nothing is started any more.
+	draining bool
 	// saved holds the checkpoints read at Load until their instance shows
 	// up: a runtime that outlived the Factory goes on from them.
 	saved map[store.InstanceKey][]store.Checkpoint
@@ -285,6 +290,9 @@ func (f *Fleet) Create(ctx context.Context, n NewIntegration) (Detail, error) {
 	if err := f.cfg.Store.CreateIntegration(ctx, in, n.Source); err != nil {
 		return Detail{}, err
 	}
+	// Stored: the rest happens whether or not the caller still waits.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), commandTimeout)
+	defer cancel()
 	f.mu.Lock()
 	e := newEntry(in)
 	f.entries[in.ID] = e
@@ -333,6 +341,10 @@ func (f *Fleet) setDesired(ctx context.Context, id string, desired store.Desired
 	if err := f.cfg.Store.SetDesired(ctx, id, desired, now); err != nil {
 		return Summary{}, err
 	}
+	// Stored: the rest happens whether or not the caller still waits, or the
+	// orchestrator would not learn what the store says.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), commandTimeout)
+	defer cancel()
 	f.mu.Lock()
 	e.in.Desired = desired
 	e.ran, e.failure = false, ""
@@ -345,7 +357,7 @@ func (f *Fleet) setDesired(ctx context.Context, id string, desired store.Desired
 		// One more look before the runtime goes, so that what it completed
 		// since the last poll is counted.
 		pollCtx, cancel := context.WithTimeout(ctx, f.cfg.PollTimeout)
-		f.poll(pollCtx, f.targets(id))
+		f.poll(pollCtx, f.targets(id), true)
 		cancel()
 	}
 	f.apply(ctx, id)
@@ -426,11 +438,12 @@ func (f *Fleet) apply(ctx context.Context, id string) {
 		return
 	}
 	in := e.in
+	run := in.Desired == store.DesiredRunning && !f.draining
 	f.mu.Unlock()
 
 	spec := orchestrator.Spec{IntegrationID: id, Version: in.Version}
 	var err error
-	if in.Desired == store.DesiredRunning {
+	if run {
 		spec.Replicas = in.Replicas
 		spec.Source, err = f.cfg.Store.Source(ctx, id, in.Version)
 	}
@@ -441,12 +454,71 @@ func (f *Fleet) apply(ctx context.Context, id string) {
 	now := f.now()
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	e.unapplied = err != nil
-	if err != nil {
-		f.log.Error("desired state not applied", "integration", id, "error", err)
-		if in.Desired == store.DesiredRunning {
+	// A refusal is final: trying again changes nothing.
+	e.unapplied = err != nil && !errors.Is(err, orchestrator.ErrRefused)
+	if err == nil {
+		if e.applyError != "" {
+			f.log.Info("desired state applied", "integration", id)
+		}
+		e.applyError = ""
+	} else {
+		// Logged once per cause, not on every try.
+		if text := err.Error(); text != e.applyError {
+			f.log.Error("desired state not applied", "integration", id, "error", err, "retry", e.unapplied)
+			e.applyError = text
+		}
+		if run {
 			e.failure = orchestrator.OneLine("the runtime could not be started: " + err.Error())
 		}
 	}
 	f.refresh(e, now)
+}
+
+// Drain stops every runtime and waits, until ctx is done, for the
+// orchestrator to report that none is left, while the fleet goes on polling
+// the runtimes that drain. Desired states are not changed: the next start of
+// the Factory starts what should run. After Drain nothing is started again;
+// it is for the end of the Factory, before Run's context is cancelled.
+func (f *Fleet) Drain(ctx context.Context) error {
+	// One more look first: what the runtimes completed since the last poll
+	// is counted before they are told to stop.
+	f.pollOnce(ctx)
+	f.commands.Lock()
+	f.mu.Lock()
+	f.draining = true
+	ids := make([]string, 0, len(f.entries))
+	for id := range f.entries {
+		ids = append(ids, id)
+	}
+	f.mu.Unlock()
+	sort.Strings(ids)
+	for _, id := range ids {
+		f.apply(ctx, id)
+	}
+	f.commands.Unlock()
+
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if f.instanceCount() == 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("runtimes still draining: %w", ctx.Err())
+		case <-tick.C:
+		}
+	}
+}
+
+// instanceCount is how many instances the orchestrator reported, over all
+// integrations.
+func (f *Fleet) instanceCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, e := range f.entries {
+		n += len(e.instances)
+	}
+	return n
 }

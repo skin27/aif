@@ -159,7 +159,14 @@ func serve(ctx context.Context, opts options, stderr io.Writer) (err error) {
 	}
 	cancel()
 	serverDone.Wait()
-	// 3. Stop observing: one last look at the runtimes, one last write.
+	// 3. Stop the runtimes while the fleet still watches them drain, so
+	// that what they complete until they exit is counted.
+	drainCtx, cancelDrain := context.WithTimeout(context.WithoutCancel(ctx), runtimeShutdownTimeout)
+	if drainErr := fl.Drain(drainCtx); drainErr != nil {
+		log.Warn("runtimes did not drain in time, they will be killed", "error", drainErr)
+	}
+	cancelDrain()
+	// 4. Stop observing: one last look, one last write.
 	stopFleet()
 	fleetDone.Wait()
 	select {
@@ -167,7 +174,8 @@ func serve(ctx context.Context, opts options, stderr io.Writer) (err error) {
 		err = errors.Join(err, runErr)
 	default:
 	}
-	// 4. The deferred calls stop the runtimes and close the store.
+	// 5. The deferred calls close the orchestrator, which kills what did
+	// not drain, and the store.
 	if err == nil {
 		log.Info("factory stopped")
 	}

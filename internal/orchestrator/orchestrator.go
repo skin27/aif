@@ -13,6 +13,10 @@ import (
 // ErrClosed is returned by Apply after Close.
 var ErrClosed = errors.New("orchestrator is closed")
 
+// ErrRefused is wrapped by an Apply error for a spec this orchestrator can
+// never run as it is: trying it again changes nothing.
+var ErrRefused = errors.New("refused")
+
 // Spec is the desired deployment of one integration: one immutable version
 // of its DIL document, on a number of identical runtime instances.
 type Spec struct {
@@ -85,7 +89,8 @@ type Orchestrator interface {
 	// Apply records spec as what should run for its integration and returns;
 	// convergence happens in the background and shows on Events. It is
 	// idempotent. A start that fails is not an error of Apply: it shows as an
-	// instance in PhaseExited with a reason.
+	// instance in PhaseExited with a reason. An error that wraps ErrRefused
+	// is final for that spec.
 	Apply(ctx context.Context, spec Spec) error
 	// Events delivers a change of every integration's instances. Changes of
 	// one integration that the receiver has not taken yet are merged into
