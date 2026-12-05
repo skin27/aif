@@ -1,0 +1,79 @@
+{
+  "dil": {
+    "integrations": {
+      "integration": {
+        "flows": {
+          "flow": {
+            "id": "ticker",
+            "name": "ticker",
+            "type": "esb",
+            "steps": {
+              "step": [
+                {
+                  "id": "ticker-source",
+                  "type": "source",
+                  "uri": "timer:ticker",
+                  "options": {
+                    "period": 300
+                  },
+                  "links": {
+                    "link": {
+                      "id": "ticker-setbody",
+                      "bound": "out",
+                      "transport": "sync"
+                    }
+                  }
+                },
+                {
+                  "id": "ticker-setbody",
+                  "type": "action",
+                  "uri": "setbody",
+                  "options": {
+                    "language": "simple",
+                    "expression": "tick ${body}"
+                  },
+                  "links": {
+                    "link": [
+                      {
+                        "id": "ticker-setbody",
+                        "bound": "in",
+                        "transport": "sync"
+                      },
+                      {
+                        "id": "ticker-log",
+                        "bound": "out",
+                        "transport": "sync"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "id": "ticker-log",
+                  "type": "sink",
+                  "uri": "log",
+                  "options": {
+                    "showHeaders": false,
+                    "showBody": true,
+                    "showException": false
+                  },
+                  "links": {
+                    "link": {
+                      "id": "ticker-log",
+                      "bound": "in",
+                      "transport": "sync"
+                    }
+                  }
+                },
+                {
+                  "id": "ticker-error",
+                  "type": "error",
+                  "uri": "failedexchange"
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}
