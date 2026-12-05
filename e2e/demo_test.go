@@ -47,6 +47,11 @@ func TestDemo(t *testing.T) {
 	if pids := f.runtimes(); len(pids) != 0 {
 		t.Errorf("runtime processes after stop: %v", pids)
 	}
+	// After a graceful stop nearly everything the runtime did is counted,
+	// and never more.
+	if processed, logged := notOverCounted(t, f, data, "ticker"); processed < logged-1 {
+		t.Errorf("under-counted after a graceful stop: processed %d, the runtime logged %d", processed, logged)
+	}
 	time.Sleep(1500 * time.Millisecond)
 	if got := f.get("ticker"); got.Counters.Processed != stopped.Counters.Processed || got.UpdatedAt != stopped.UpdatedAt {
 		t.Errorf("a stopped integration changed: %+v, then %+v", stopped, got)
@@ -88,6 +93,7 @@ func TestDemo(t *testing.T) {
 	beforeRestart := ev.await("ticker", "processed to rise after the kill", 10*time.Second, func(s summary) bool {
 		return s.Counters.Processed > back.Counters.Processed
 	})
+	notOverCounted(t, f, data, "ticker")
 	ev.check()
 
 	// Stop the Factory and start it again on the same data: the totals stay.
@@ -95,6 +101,7 @@ func TestDemo(t *testing.T) {
 	if !ev.ended(5 * time.Second) {
 		t.Error("the event stream did not end when the Factory stopped")
 	}
+	loggedBeforeRestart := ticks(t, data, "ticker")
 	f = startFactory(t, data, "--seed", "ticker="+seed)
 	after := f.get("ticker")
 	if after.Counters.Processed < beforeRestart.Counters.Processed {
@@ -105,6 +112,8 @@ func TestDemo(t *testing.T) {
 	ev.await("ticker", "processed to rise after a restart", 10*time.Second, func(s summary) bool {
 		return s.Counters.Processed > after.Counters.Processed
 	})
+	processed, logged := notOverCounted(t, f, data, "ticker")
+	t.Logf("counted %d of the %d messages the runtimes logged; %d were logged when the Factory stopped", processed, logged, loggedBeforeRestart)
 	var list struct {
 		Integrations []summary `json:"integrations"`
 	}

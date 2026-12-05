@@ -381,3 +381,39 @@ func (s *stream) ended(timeout time.Duration) bool {
 		return false
 	}
 }
+
+// ticks counts the messages the ticker flow of an integration logged, over
+// every run of its runtime: its log step writes one record per message
+// before the message completes. processed may be below it (what a killed
+// runtime completed after the last poll is lost) and never above it.
+func ticks(t *testing.T, data, id string) int64 {
+	t.Helper()
+	var n int64
+	for _, name := range []string{"runtime.log.1", "runtime.log"} {
+		raw, err := os.ReadFile(filepath.Join(data, "runtimes", "i-"+id, name))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range strings.Split(string(raw), "\n") {
+			if strings.Contains(line, `"msg":"message"`) && strings.Contains(line, `"flow":"ticker"`) {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// notOverCounted checks that what the Factory counted is not more than what
+// the runtime processed, and returns both.
+func notOverCounted(t *testing.T, f *factory, data, id string) (processed, logged int64) {
+	t.Helper()
+	processed = f.get(id).Counters.Processed // first: the log only grows
+	logged = ticks(t, data, id)
+	if processed > logged {
+		t.Errorf("over-counted: processed %d, but the runtime logged %d messages", processed, logged)
+	}
+	return processed, logged
+}
