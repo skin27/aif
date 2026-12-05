@@ -1,0 +1,452 @@
+// Package fleet knows what every integration should do and what it does.
+// It hands the desired state to an orchestrator, learns of runtime instances
+// from the orchestrator's events, polls their monitor ports, adds what they
+// counted to totals that survive them, and derives the state a tile shows.
+//
+// The fleet does not know how an instance is run: it sees what
+// orchestrator.Instance holds, and a URL to poll.
+package fleet
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/skin27/aif/internal/orchestrator"
+	"github.com/skin27/aif/internal/runtime"
+	"github.com/skin27/aif/internal/store"
+)
+
+// ErrNotFound and ErrExists are the store's, so a caller of the fleet needs
+// to know one pair of errors.
+var (
+	ErrNotFound = store.ErrNotFound
+	ErrExists   = store.ErrExists
+)
+
+// StatusClient reads /status of a runtime's monitor port.
+type StatusClient interface {
+	Status(ctx context.Context, baseURL string) (runtime.Status, error)
+}
+
+// Config holds what a Fleet is made of. Store, Orchestrator, Client and Sink
+// are required; a zero number selects its default.
+type Config struct {
+	Store        store.Store
+	Orchestrator orchestrator.Orchestrator
+	Client       StatusClient
+	Sink         Sink
+	Logger       *slog.Logger     // default slog.Default()
+	Now          func() time.Time // default time.Now
+
+	// PollInterval is how often every instance is asked for its status.
+	// Default 2s.
+	PollInterval time.Duration
+	// PollTimeout bounds one status request. It must be below PollInterval;
+	// default three quarters of it.
+	PollTimeout time.Duration
+	// PollConcurrency is how many instances are polled at once. Default 8.
+	PollConcurrency int
+	// FlushInterval is how often what was counted is written to the store.
+	// Default 1s.
+	FlushInterval time.Duration
+	// UnreachableAfter is how many polls in a row an instance may leave
+	// unanswered before it counts as unreachable. Default 2.
+	UnreachableAfter int
+	// StartupGrace is how long a new instance may take to answer its first
+	// poll before it counts as unreachable. Default 60s.
+	StartupGrace time.Duration
+	// StatsRetention is how long per-minute rollups are kept. Default 48h.
+	StatsRetention time.Duration
+}
+
+func (c Config) withDefaults() (Config, error) {
+	if c.Store == nil || c.Orchestrator == nil || c.Client == nil || c.Sink == nil {
+		return c, errors.New("fleet: store, orchestrator, client and sink are required")
+	}
+	if c.Logger == nil {
+		c.Logger = slog.Default()
+	}
+	if c.Now == nil {
+		c.Now = time.Now
+	}
+	if c.PollInterval <= 0 {
+		c.PollInterval = 2 * time.Second
+	}
+	if c.PollTimeout <= 0 {
+		c.PollTimeout = c.PollInterval * 3 / 4
+	}
+	if c.PollTimeout >= c.PollInterval {
+		return c, fmt.Errorf("fleet: poll timeout %v must be below the poll interval %v", c.PollTimeout, c.PollInterval)
+	}
+	if c.PollConcurrency <= 0 {
+		c.PollConcurrency = 8
+	}
+	if c.FlushInterval <= 0 {
+		c.FlushInterval = time.Second
+	}
+	if c.UnreachableAfter <= 0 {
+		c.UnreachableAfter = 2
+	}
+	if c.StartupGrace <= 0 {
+		c.StartupGrace = 60 * time.Second
+	}
+	if c.StatsRetention <= 0 {
+		c.StatsRetention = 48 * time.Hour
+	}
+	return c, nil
+}
+
+// Fleet is the state of every integration. Its methods are safe for
+// concurrent use. Load must be called once before anything else; Run does
+// the work until its context is done.
+type Fleet struct {
+	cfg Config
+	log *slog.Logger
+
+	// commands serialises everything that changes a desired state, so that
+	// the store and the orchestrator see changes of one integration in the
+	// same order. It is taken before mu, never after.
+	commands sync.Mutex
+
+	// flushing serialises writes of what is pending. It is taken before
+	// mu, never after.
+	flushing sync.Mutex
+
+	mu      sync.Mutex
+	entries map[string]*entry
+	pending *pending
+	// saved holds the checkpoints read at Load until their instance shows
+	// up: a runtime that outlived the Factory goes on from them.
+	saved map[store.InstanceKey][]store.Checkpoint
+}
+
+// New returns a Fleet that knows nothing yet; see Load.
+func New(cfg Config) (*Fleet, error) {
+	cfg, err := cfg.withDefaults()
+	if err != nil {
+		return nil, err
+	}
+	return &Fleet{
+		cfg:     cfg,
+		log:     cfg.Logger,
+		entries: make(map[string]*entry),
+		pending: newPending(),
+		saved:   make(map[store.InstanceKey][]store.Checkpoint),
+	}, nil
+}
+
+// now is the Factory's clock as the fleet keeps time: UTC, to the
+// millisecond.
+func (f *Fleet) now() time.Time { return f.cfg.Now().UTC().Truncate(time.Millisecond) }
+
+// Load reads the integrations and their counts from the store and publishes
+// a summary of each. Nothing runs yet.
+func (f *Fleet) Load(ctx context.Context) error {
+	integrations, err := f.cfg.Store.Integrations(ctx)
+	if err != nil {
+		return fmt.Errorf("load fleet: %w", err)
+	}
+	totals, err := f.cfg.Store.FlowTotals(ctx)
+	if err != nil {
+		return fmt.Errorf("load fleet: %w", err)
+	}
+	checkpoints, err := f.cfg.Store.Checkpoints(ctx)
+	if err != nil {
+		return fmt.Errorf("load fleet: %w", err)
+	}
+	now := f.now()
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, in := range integrations {
+		f.entries[in.ID] = newEntry(in)
+	}
+	for _, t := range totals {
+		if e := f.entries[t.IntegrationID]; e != nil {
+			total := t
+			e.totals[flowKey{t.Version, t.FlowID}] = &total
+		}
+	}
+	for _, c := range checkpoints {
+		k := store.InstanceKey{IntegrationID: c.IntegrationID, InstanceID: c.InstanceID}
+		f.saved[k] = append(f.saved[k], c)
+	}
+	for _, e := range f.entries {
+		// A stopped integration looks as it did before the Factory
+		// restarted; one that should run is starting again, which is news.
+		e.summary = f.summarize(e, now)
+		e.summary.UpdatedAt = e.in.UpdatedAt
+		if e.in.Desired == store.DesiredRunning || e.summary.UpdatedAt.IsZero() {
+			e.summary.UpdatedAt = now
+			f.pending.touch(e.in.ID, now)
+		}
+		f.cfg.Sink.Publish(e.summary)
+	}
+	return nil
+}
+
+// Run hands every desired state to the orchestrator and then observes the
+// fleet until ctx is done. Before it returns it looks at every runtime once
+// more and writes what is pending to the store.
+func (f *Fleet) Run(ctx context.Context) error {
+	f.applyAll(ctx)
+
+	var loops sync.WaitGroup
+	loops.Go(func() { f.consume(ctx) })
+	loops.Go(func() { f.pollLoop(ctx) })
+	loops.Go(func() { f.flushLoop(ctx) })
+	loops.Wait()
+
+	// ctx is done; the last look and the last write get time of their own.
+	last, cancel := context.WithTimeout(context.WithoutCancel(ctx), f.cfg.PollTimeout+5*time.Second)
+	defer cancel()
+	f.pollOnce(last)
+	if err := f.flush(last); err != nil {
+		return fmt.Errorf("last write of the fleet: %w", err)
+	}
+	return nil
+}
+
+// consume takes the orchestrator's events.
+func (f *Fleet) consume(ctx context.Context) {
+	events := f.cfg.Orchestrator.Events()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case ev, ok := <-events:
+			if !ok {
+				return
+			}
+			f.applyEvent(ev)
+		}
+	}
+}
+
+// List returns the summary of every integration, sorted by name and, for
+// equal names, by id.
+func (f *Fleet) List() []Summary {
+	f.mu.Lock()
+	out := make([]Summary, 0, len(f.entries))
+	for _, e := range f.entries {
+		out = append(out, e.summary)
+	}
+	f.mu.Unlock()
+	SortSummaries(out)
+	return out
+}
+
+// SortSummaries sorts by name and, for equal names, by id.
+func SortSummaries(s []Summary) {
+	sort.Slice(s, func(i, j int) bool {
+		if s[i].Name != s[j].Name {
+			return s[i].Name < s[j].Name
+		}
+		return s[i].ID < s[j].ID
+	})
+}
+
+// Get returns an integration with its flows and instances, or ErrNotFound.
+func (f *Fleet) Get(id string) (Detail, error) {
+	now := f.now()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	e := f.entries[id]
+	if e == nil {
+		return Detail{}, fmt.Errorf("integration %q: %w", id, ErrNotFound)
+	}
+	return f.detail(e, now), nil
+}
+
+// NewIntegration is what Create needs.
+type NewIntegration struct {
+	ID      string
+	Name    string
+	Source  string // one DIL document, stored as it is
+	Desired store.DesiredState
+}
+
+// Create stores a new integration with version 1 of its document and, when
+// it should run, starts it. It returns ErrExists when the id is taken.
+func (f *Fleet) Create(ctx context.Context, n NewIntegration) (Detail, error) {
+	f.commands.Lock()
+	defer f.commands.Unlock()
+
+	now := f.now()
+	in := store.Integration{
+		ID: n.ID, Name: n.Name, Desired: n.Desired, Replicas: 1, Version: 1,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	if err := f.cfg.Store.CreateIntegration(ctx, in, n.Source); err != nil {
+		return Detail{}, err
+	}
+	f.mu.Lock()
+	e := newEntry(in)
+	f.entries[in.ID] = e
+	e.summary = f.summarize(e, now)
+	e.summary.UpdatedAt = now
+	f.cfg.Sink.Publish(e.summary)
+	f.mu.Unlock()
+	f.log.Info("integration created", "integration", in.ID, "desired", string(in.Desired))
+
+	if in.Desired == store.DesiredRunning {
+		f.apply(ctx, in.ID)
+	}
+	return f.Get(in.ID)
+}
+
+// Play sets the desired state to running and returns the summary as it is
+// then. On an integration that should already run it changes nothing.
+func (f *Fleet) Play(ctx context.Context, id string) (Summary, error) {
+	return f.setDesired(ctx, id, store.DesiredRunning)
+}
+
+// Stop sets the desired state to stopped and returns the summary as it is
+// then. On a stopped integration it changes nothing.
+func (f *Fleet) Stop(ctx context.Context, id string) (Summary, error) {
+	return f.setDesired(ctx, id, store.DesiredStopped)
+}
+
+func (f *Fleet) setDesired(ctx context.Context, id string, desired store.DesiredState) (Summary, error) {
+	f.commands.Lock()
+	defer f.commands.Unlock()
+
+	f.mu.Lock()
+	e := f.entries[id]
+	if e == nil {
+		f.mu.Unlock()
+		return Summary{}, fmt.Errorf("integration %q: %w", id, ErrNotFound)
+	}
+	if e.in.Desired == desired {
+		summary := e.summary
+		f.mu.Unlock()
+		return summary, nil
+	}
+	f.mu.Unlock()
+
+	now := f.now()
+	if err := f.cfg.Store.SetDesired(ctx, id, desired, now); err != nil {
+		return Summary{}, err
+	}
+	f.mu.Lock()
+	e.in.Desired = desired
+	e.ran, e.failure = false, ""
+	f.refresh(e, now)
+	summary := e.summary
+	f.mu.Unlock()
+	f.log.Info("desired state changed", "integration", id, "desired", string(desired))
+
+	if desired == store.DesiredStopped {
+		// One more look before the runtime goes, so that what it completed
+		// since the last poll is counted.
+		pollCtx, cancel := context.WithTimeout(ctx, f.cfg.PollTimeout)
+		f.poll(pollCtx, f.targets(id))
+		cancel()
+	}
+	f.apply(ctx, id)
+
+	f.mu.Lock()
+	summary = e.summary
+	f.mu.Unlock()
+	return summary, nil
+}
+
+// Stats returns one bucket for each of the last minutes of an integration,
+// oldest first, the last being the minute that runs now.
+func (f *Fleet) Stats(ctx context.Context, id string, minutes int) ([]store.Bucket, error) {
+	f.mu.Lock()
+	_, ok := f.entries[id]
+	f.mu.Unlock()
+	if !ok {
+		return nil, fmt.Errorf("integration %q: %w", id, ErrNotFound)
+	}
+	// What was counted and not written yet belongs in the answer.
+	if err := f.flush(ctx); err != nil {
+		return nil, err
+	}
+	to := minuteStart(f.now()).Add(time.Minute)
+	from := to.Add(-time.Duration(minutes) * time.Minute)
+	rows, err := f.cfg.Store.Stats(ctx, id, from, to)
+	if err != nil {
+		return nil, err
+	}
+	return fillBuckets(rows, from, to), nil
+}
+
+// applyAll hands every integration's desired state to the orchestrator.
+func (f *Fleet) applyAll(ctx context.Context) {
+	f.commands.Lock()
+	defer f.commands.Unlock()
+	f.mu.Lock()
+	ids := make([]string, 0, len(f.entries))
+	for id := range f.entries {
+		ids = append(ids, id)
+	}
+	f.mu.Unlock()
+	sort.Strings(ids)
+	for _, id := range ids {
+		f.apply(ctx, id)
+	}
+}
+
+// retryUnapplied tries again what the orchestrator did not take.
+func (f *Fleet) retryUnapplied(ctx context.Context) {
+	f.mu.Lock()
+	var ids []string
+	for id, e := range f.entries {
+		if e.unapplied {
+			ids = append(ids, id)
+		}
+	}
+	f.mu.Unlock()
+	if len(ids) == 0 {
+		return
+	}
+	f.commands.Lock()
+	defer f.commands.Unlock()
+	sort.Strings(ids)
+	for _, id := range ids {
+		f.apply(ctx, id)
+	}
+}
+
+// apply hands the desired state of one integration to the orchestrator. The
+// caller holds f.commands. A failure is not returned: it shows as the state
+// of the integration and is tried again on the next poll.
+func (f *Fleet) apply(ctx context.Context, id string) {
+	f.mu.Lock()
+	e := f.entries[id]
+	if e == nil {
+		f.mu.Unlock()
+		return
+	}
+	in := e.in
+	f.mu.Unlock()
+
+	spec := orchestrator.Spec{IntegrationID: id, Version: in.Version}
+	var err error
+	if in.Desired == store.DesiredRunning {
+		spec.Replicas = in.Replicas
+		spec.Source, err = f.cfg.Store.Source(ctx, id, in.Version)
+	}
+	if err == nil {
+		err = f.cfg.Orchestrator.Apply(ctx, spec)
+	}
+
+	now := f.now()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	e.unapplied = err != nil
+	if err != nil {
+		f.log.Error("desired state not applied", "integration", id, "error", err)
+		if in.Desired == store.DesiredRunning {
+			e.failure = orchestrator.OneLine("the runtime could not be started: " + err.Error())
+		}
+	}
+	f.refresh(e, now)
+}
