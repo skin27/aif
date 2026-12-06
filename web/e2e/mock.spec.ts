@@ -603,6 +603,8 @@ test.describe('the keyboard', () => {
 			'Running 3',
 			'Stopped 1',
 			'Waiting for approval: 0 change requests',
+			'Sentinel: off',
+			'Your account: local, admin',
 			// Before the tiles: with hundreds of them, the dock is still one Tab away.
 			'Assistant',
 			'New conversation',
