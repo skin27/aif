@@ -1,13 +1,17 @@
 <script lang="ts">
+	import { tick } from 'svelte';
 	import type { Problem } from '#lib/api/types.ts';
 	import { changeCount } from '#lib/design/shown.ts';
+	import { describeProblem } from '#lib/problem.ts';
 	import { getDesign, getFleet, getUi } from '#lib/stores/context.ts';
 	import Confirm from './Confirm.svelte';
-	import { goToDiagnostic, placeOf } from './focus.ts';
+	import DiagnosticList from './DiagnosticList.svelte';
+	import { goToDiagnostic } from './focus.ts';
 
 	// Above the canvas: what is shown and what can be done with it. Without a
 	// draft, the version and its deployment; with one, its base, its changes,
-	// whether it is valid, Save and Discard.
+	// whether it is valid, Save and Discard. Until it is known whether there
+	// is a draft, it says so, and nothing is offered as if there were none.
 	const design = getDesign();
 	const fleet = getFleet();
 	const ui = getUi();
@@ -36,37 +40,83 @@
 	let confirmDiscard = $state(false);
 	let confirmDeploy = $state(false);
 	let deployProblem = $state.raw<Problem>();
+	let deployedNow = $state<number>();
 	let savedAs = $state<number>();
+	let retrying = $state(false);
+	let heading: HTMLElement | undefined = $state();
+	let savedStatus: HTMLElement | undefined = $state();
+
+	/** Puts the focus on `target` once the bar shows it, while the user is still here. */
+	async function focusLater(stillHere: () => boolean, target: () => HTMLElement | undefined) {
+		await tick();
+		if (stillHere()) target()?.focus();
+	}
 
 	async function save() {
-		if (!valid || draftStore.busy) return;
+		// Queued behind an edit on its way; the Factory validates again.
+		if (!valid || draftStore.saving) return;
+		const stillHere = design.here();
 		const version = await draftStore.save(message.trim() || undefined);
 		if (!version) return;
 		message = '';
 		savedAs = version.number;
 		integration.remember(version);
 		await integration.loadVersions();
+		if (!stillHere()) return;
 		// The new version is the latest: it is what is shown now.
 		design.go({ rev: undefined }, { replace: true });
+		await focusLater(() => design.alive, () => savedStatus);
 	}
 
 	async function discard() {
-		if (await draftStore.discard()) design.go({ rev: undefined }, { replace: true });
+		const stillHere = design.here();
+		if (!(await draftStore.discard()) || !stillHere()) return;
+		design.go({ rev: undefined }, { replace: true });
+		await focusLater(() => design.alive, () => heading);
 	}
 
 	async function deploy() {
 		if (typeof shown.revision !== 'number') return;
-		deployProblem = await integration.deploy(shown.revision);
+		const version = shown.revision;
+		const stillHere = design.here();
+		deployProblem = await integration.deploy(version);
+		deployedNow = deployProblem ? undefined : version;
+		// The Deploy button is disabled now: the focus goes to the bar.
+		await focusLater(stillHere, () => heading);
+	}
+
+	async function retry() {
+		retrying = true;
+		await draftStore.retry();
+		retrying = false;
 	}
 
 	const problem = $derived(draftStore.problem);
 </script>
 
-<section class="bar" aria-label="Draft" data-testid="draft-bar" data-draft={showingDraft ? '' : undefined}>
-	{#if showingDraft && draft}
+<section class="bar" aria-labelledby="draft-bar-heading" data-testid="draft-bar" data-draft={showingDraft ? '' : undefined}>
+	{#if !draftStore.loaded}
 		<div class="row">
 			<p class="what">
-				<strong>Draft</strong>
+				<strong id="draft-bar-heading" tabindex="-1" bind:this={heading}>Draft</strong>
+				{#if problem?.action === 'load'}
+					<span data-testid="draft-unknown">Whether there is a draft cannot be read: {describeProblem(problem)}. It is tried again by itself.</span>
+				{:else}
+					<span>Checking for a draft…</span>
+				{/if}
+			</p>
+			{#if problem?.action === 'load'}
+				<div class="save">
+					<button type="button" class="btn" onclick={retry} disabled={retrying} data-testid="draft-retry">
+						{retrying ? 'Trying…' : 'Try again now'}
+					</button>
+				</div>
+			{/if}
+		</div>
+	{:else if showingDraft && draft}
+		<div class="row">
+			<p class="what">
+				<strong id="draft-bar-heading" tabindex="-1" bind:this={heading}>Draft</strong>
 				<span>on v{draft.baseVersion}</span>
 				<span class="count" data-testid="change-count">{changed} {changed === 1 ? 'change' : 'changes'}</span>
 				{#if valid}
@@ -80,7 +130,7 @@
 						{errors.length > 0 ? `${errors.length} ${errors.length === 1 ? 'error' : 'errors'}` : 'Not valid'}
 					</span>
 				{/if}
-				{#if draftStore.busy}<span class="busy" aria-live="polite">Saving changes…</span>{/if}
+				{#if draftStore.busy}<span class="busy" aria-live="polite">{draftStore.saving ? 'Saving…' : 'Applying changes…'}</span>{/if}
 			</p>
 
 			<form
@@ -103,13 +153,13 @@
 				<button
 					type="submit"
 					class="btn primary"
-					disabled={!valid || draftStore.busy}
+					disabled={!valid || draftStore.saving}
 					title={valid ? undefined : 'A draft with errors cannot be saved'}
 					data-testid="save"
 				>
 					Save as v{next}
 				</button>
-				<button type="button" class="btn quiet" onclick={() => (confirmDiscard = true)} disabled={draftStore.busy} data-testid="discard">
+				<button type="button" class="btn quiet" onclick={() => (confirmDiscard = true)} disabled={draftStore.saving} data-testid="discard">
 					Discard
 				</button>
 			</form>
@@ -119,17 +169,12 @@
 			<p class="line bad-line">{draft.validation.error}</p>
 		{/if}
 		{#if errors.length > 0 || warnings.length > 0}
-			<ul class="diagnostics" aria-label="Problems of the draft" data-testid="draft-diagnostics">
-				{#each [...errors, ...warnings] as diagnostic, index (index)}
-					<li>
-						<button type="button" class="diagnostic" data-severity={diagnostic.severity} onclick={() => goToDiagnostic(design, ui, diagnostic)}>
-							<span class="severity">{diagnostic.severity}</span>
-							<span class="message">{diagnostic.message}</span>
-							<span class="place">{placeOf(diagnostic)}</span>
-						</button>
-					</li>
-				{/each}
-			</ul>
+			<DiagnosticList
+				diagnostics={[...errors, ...warnings]}
+				label="Problems of the draft"
+				testid="draft-diagnostics"
+				onpick={(diagnostic) => goToDiagnostic(design, ui, diagnostic)}
+			/>
 		{/if}
 		{#if changes && (changes.flowsRemoved.length > 0 || removedSteps.length > 0)}
 			<p class="line" data-testid="removed">
@@ -141,7 +186,7 @@
 	{:else if typeof shown.revision === 'number'}
 		<div class="row">
 			<p class="what">
-				<strong>Version {shown.revision}</strong>
+				<strong id="draft-bar-heading" tabindex="-1" bind:this={heading}>Version {shown.revision}</strong>
 				{#if shown.revision === deployed}
 					<span class="tag" data-testid="deployed-tag">deployed</span>
 				{:else}
@@ -170,18 +215,23 @@
 			</div>
 		</div>
 		{#if savedAs === shown.revision}
-			<p class="line" role="status">Saved as version {savedAs}. It is not deployed yet.</p>
+			<p class="line" role="status" tabindex="-1" bind:this={savedStatus} data-testid="saved-status">
+				Saved as version {savedAs}. It is not deployed yet.
+			</p>
+		{/if}
+		{#if deployedNow === shown.revision && shown.revision === deployed}
+			<p class="line" role="status" data-testid="deployed-status">Version {deployedNow} is deployed.</p>
 		{/if}
 	{:else}
-		<div class="row"><p class="what">Loading…</p></div>
+		<div class="row"><p class="what"><strong id="draft-bar-heading" tabindex="-1" bind:this={heading}>Loading…</strong></p></div>
 	{/if}
 
-	{#if problem}
+	{#if problem && problem.action !== 'load'}
 		<div class="problem" role="alert" data-testid="draft-problem" data-kind={problem.kind}>
 			<p>
 				{#if problem.action === 'save' && problem.kind === 'stale'}
 					<strong>Not saved: another version was saved since this draft was made from v{draft?.baseVersion}.</strong>
-					<span>{problem.title}{problem.detail ? `: ${problem.detail}` : ''}</span>
+					<span>{describeProblem(problem)}</span>
 					<span>Discard the draft and make the change again on the latest version.</span>
 				{:else if problem.action === 'save' && problem.kind === 'unchanged'}
 					<strong>Nothing to save: the draft does not differ from v{draft?.baseVersion}.</strong>
@@ -192,17 +242,11 @@
 				{/if}
 			</p>
 			{#if problem.diagnostics?.length}
-				<ul class="diagnostics">
-					{#each problem.diagnostics as diagnostic, index (index)}
-						<li>
-							<button type="button" class="diagnostic" data-severity={diagnostic.severity} onclick={() => goToDiagnostic(design, ui, diagnostic)}>
-								<span class="severity">{diagnostic.severity}</span>
-								<span class="message">{diagnostic.message}</span>
-								<span class="place">{placeOf(diagnostic)}</span>
-							</button>
-						</li>
-					{/each}
-				</ul>
+				<DiagnosticList
+					diagnostics={problem.diagnostics}
+					label="Why it was refused"
+					onpick={(diagnostic) => goToDiagnostic(design, ui, diagnostic)}
+				/>
 			{/if}
 			<div class="problem-actions">
 				{#if problem.action === 'save' && (problem.kind === 'stale' || problem.kind === 'unchanged')}
@@ -211,11 +255,22 @@
 				<button type="button" class="btn quiet small" onclick={() => draftStore.dismissProblem()}>Dismiss</button>
 			</div>
 		</div>
+	{:else if problem?.action === 'load' && draftStore.loaded}
+		<div class="problem" role="alert" data-testid="draft-problem" data-kind="load">
+			<p><strong>The draft could not be read again: {describeProblem(problem)}</strong></p>
+			<div class="problem-actions">
+				<button type="button" class="btn" onclick={retry} disabled={retrying}>Try again now</button>
+				<button type="button" class="btn quiet small" onclick={() => draftStore.dismissProblem()}>Dismiss</button>
+			</div>
+		</div>
 	{/if}
 
 	{#if deployProblem}
 		<div class="problem" role="alert" data-testid="deploy-problem">
 			<p><strong>The deploy did not work: {deployProblem.title}</strong>{#if deployProblem.detail}<span>{deployProblem.detail}</span>{/if}</p>
+			{#if deployProblem.diagnostics?.length}
+				<DiagnosticList diagnostics={deployProblem.diagnostics} label="Why the version was refused" testid="deploy-diagnostics" />
+			{/if}
 			<div class="problem-actions">
 				<button type="button" class="btn quiet small" onclick={() => (deployProblem = undefined)}>Dismiss</button>
 			</div>
@@ -341,61 +396,6 @@
 		margin-left: 8px;
 	}
 
-	.diagnostics {
-		display: flex;
-		flex-direction: column;
-		gap: 2px;
-		max-height: 7.5rem;
-		overflow-y: auto;
-	}
-
-	.diagnostic {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: baseline;
-		gap: 2px 10px;
-		width: 100%;
-		padding: 3px 6px;
-		font-size: 0.84rem;
-		text-align: left;
-		background: transparent;
-		border: 1px solid transparent;
-		border-radius: 4px;
-		cursor: pointer;
-	}
-
-	.diagnostic:hover {
-		border-color: var(--line-strong);
-		background: var(--raised);
-	}
-
-	.severity {
-		font-size: 0.7rem;
-		font-weight: 700;
-		letter-spacing: 0.05em;
-		text-transform: uppercase;
-	}
-
-	.diagnostic[data-severity='error'] .severity::before {
-		content: '■ ';
-		color: var(--bad);
-	}
-
-	.diagnostic[data-severity='warning'] .severity::before {
-		content: '▲ ';
-		color: var(--warn);
-	}
-
-	.message {
-		overflow-wrap: anywhere;
-	}
-
-	.place {
-		font-family: var(--mono);
-		font-size: 0.76rem;
-		color: var(--ink-2);
-	}
-
 	.problem {
 		display: flex;
 		flex-wrap: wrap;
@@ -416,7 +416,7 @@
 		overflow-wrap: anywhere;
 	}
 
-	.problem .diagnostics {
+	.problem :global(.diagnostics) {
 		flex-basis: 100%;
 	}
 

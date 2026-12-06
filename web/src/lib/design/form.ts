@@ -18,6 +18,13 @@ export interface Field {
 	value?: Scalar;
 	/** A value the step sets that is a list, an object or null, as JSON text. Such a field is read-only. */
 	json?: string;
+	/**
+	 * The value the step sets is not one its input can show: an enum value
+	 * that is not a choice, or a word where the catalog says number. A number
+	 * or a switch then falls back to a text field; a select gets the value as
+	 * an extra choice. The diagnostic of the validation says what is wrong.
+	 */
+	foreign?: boolean;
 	input: InputKind;
 	required: boolean;
 	/** The default, as a hint. */
@@ -74,11 +81,31 @@ export function display(value: unknown): string {
 	return JSON.stringify(value, null, 2);
 }
 
+/** Whether a scalar is a value of the kind the catalog says the option takes. */
+function fits(spec: OptionSpec, value: Scalar): boolean {
+	if (spec.enum && spec.enum.length > 0) return spec.enum.some((choice) => choice === value);
+	switch (spec.type) {
+		case 'integer':
+			return Number.isInteger(value);
+		case 'number':
+			return typeof value === 'number';
+		case 'boolean':
+			return typeof value === 'boolean';
+		default:
+			return true;
+	}
+}
+
 /** Sets the value of a field: a scalar as it is, anything else as read-only JSON text. */
 function setValue(field: Field, value: unknown): void {
 	if (value === undefined) return;
 	if (isScalar(value)) {
 		field.value = value;
+		if (field.spec && !fits(field.spec, value)) {
+			field.foreign = true;
+			// A select can show it as an extra choice; a number field or a switch cannot.
+			if (field.input === 'number' || field.input === 'switch') field.input = 'text';
+		}
 	} else {
 		field.json = display(value);
 		field.input = 'json';
@@ -137,35 +164,63 @@ export const READ_ONLY = 'A list or an object is changed in the source of the in
 export type FieldChange = { edit: Edit } | { error: string } | { unchanged: true };
 
 /**
+ * The value an option has as far as a field knows: what it last sent, while
+ * that is on its way, or else what the graph says. `{}` is "not set".
+ */
+export interface Current {
+	value?: Scalar;
+}
+
+/** What an edit makes the option: its value, or not set. */
+export function currentAfter(edit: Edit): Current {
+	return edit.op === 'setOption' ? { value: edit.value } : {};
+}
+
+/**
  * What committing `raw` in a field sends for the step `step` of flow `flow`.
  * An empty field removes the option, so that its default applies; a value
- * equal to the one the step sets sends nothing; a value the field cannot
- * mean (a word in a number field) is an error and sends nothing.
+ * equal to the current one sends nothing; a value the field cannot mean (a
+ * word in a number field) is an error and sends nothing. The current value
+ * is the one the field last sent while that is on its way (`current`), so
+ * that a quick retype back to the earlier value is sent too.
  */
-export function fieldChange(flow: string, step: string, field: Field, raw: string | boolean): FieldChange {
+export function fieldChange(
+	flow: string,
+	step: string,
+	field: Field,
+	raw: string | boolean,
+	current: Current = field.value === undefined ? {} : { value: field.value }
+): FieldChange {
 	const target = { flow, step, option: field.name };
 	if (field.json !== undefined) return { error: READ_ONLY };
 
 	if (typeof raw === 'boolean') {
-		if (field.value === raw) return { unchanged: true };
+		if (current.value === raw) return { unchanged: true };
 		return { edit: { op: 'setOption', ...target, value: raw } };
 	}
 
 	if (raw.trim() === '') {
-		if (field.value === undefined) return { unchanged: true };
+		if (current.value === undefined) return { unchanged: true };
 		return { edit: { op: 'removeOption', ...target } };
 	}
 
+	// The value as it stands, also one the field cannot mean (a foreign value), is no change.
+	if (current.value !== undefined && raw === display(current.value)) return { unchanged: true };
 	const parsed = parse(field, raw);
 	if ('error' in parsed) return parsed;
-	if (parsed.value === field.value) return { unchanged: true };
+	if (parsed.value === current.value) return { unchanged: true };
 	return { edit: { op: 'setOption', ...target, value: parsed.value } };
 }
 
 /** "Reset to default": the option goes, and its default applies. */
-export function resetChange(flow: string, step: string, field: Field): FieldChange {
+export function resetChange(
+	flow: string,
+	step: string,
+	field: Field,
+	current: Current = field.value === undefined ? {} : { value: field.value }
+): FieldChange {
 	if (field.json !== undefined) return { error: READ_ONLY };
-	if (field.value === undefined) return { unchanged: true };
+	if (current.value === undefined) return { unchanged: true };
 	return { edit: { op: 'removeOption', flow, step, option: field.name } };
 }
 

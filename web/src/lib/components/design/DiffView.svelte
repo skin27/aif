@@ -1,8 +1,10 @@
 <script lang="ts">
+	import { tick } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
 	import { ApiError } from '#lib/api/client.ts';
-	import type { Diff, Problem, Revision } from '#lib/api/types.ts';
+	import type { Diff, DiffLine, Problem, Revision } from '#lib/api/types.ts';
 	import { foldDiff } from '#lib/design/diff.ts';
+	import { describeProblem } from '#lib/problem.ts';
 	import { getApi, getDesign } from '#lib/stores/context.ts';
 
 	// A unified diff of the canonical texts of two revisions, with line
@@ -20,10 +22,15 @@
 
 	let diff = $state.raw<Diff>();
 	let problem = $state.raw<Problem>();
+	/** Raised to ask again, after a failure. */
+	let attempt = $state(0);
 	const open = new SvelteSet<string>();
+	let table: HTMLTableElement | undefined = $state();
 
 	$effect(() => {
+		void attempt;
 		let current = true;
+		problem = undefined;
 		api.diff(design.integration.id, { from, to }).then(
 			(answer) => {
 				if (current) diff = answer;
@@ -37,6 +44,15 @@
 		};
 	});
 
+	const lineKey = (line: DiffLine) => `${line.oldLine ?? ''}:${line.newLine ?? ''}`;
+
+	/** Shows the lines of a fold, and puts the focus on the first of them: the button is gone. */
+	async function unfold(key: string, first: DiffLine | undefined) {
+		open.add(key);
+		await tick();
+		if (first) table?.querySelector<HTMLElement>(`tr[data-key="${lineKey(first)}"]`)?.focus();
+	}
+
 	const rows = $derived(diff ? foldDiff(diff.lines, {}, open) : []);
 	const changes = $derived(diff?.changes);
 	const changedSteps = $derived(
@@ -47,7 +63,10 @@
 
 <div class="view" data-testid="diff">
 	{#if problem}
-		<p class="error" role="alert">{problem.title}{problem.detail ? `: ${problem.detail}` : ''}</p>
+		<div class="error" role="alert" data-testid="diff-problem">
+			<p>The difference cannot be shown: {describeProblem(problem)}</p>
+			<button type="button" class="btn small" onclick={() => (attempt += 1)} data-testid="diff-retry">Try again</button>
+		</div>
 	{:else if !diff}
 		<p class="note">Comparing…</p>
 	{:else}
@@ -77,7 +96,7 @@
 			<p class="note">The two revisions have the same canonical text.</p>
 		{/if}
 
-		<table class="lines" data-testid="diff-lines">
+		<table class="lines" data-testid="diff-lines" bind:this={table}>
 			<caption class="sr-only">Lines of v{from === 'draft' ? 'the draft' : from} against {to === 'draft' ? 'the draft' : `v${to}`}</caption>
 			<thead class="sr-only">
 				<tr><th scope="col">Old line</th><th scope="col">New line</th><th scope="col">Change</th><th scope="col">Text</th></tr>
@@ -87,13 +106,13 @@
 					{#if row.type === 'fold'}
 						<tr class="fold">
 							<td colspan="4">
-								<button type="button" class="btn quiet small" onclick={() => open.add(row.key)} data-testid="diff-fold">
+								<button type="button" class="btn quiet small" onclick={() => unfold(row.key, row.lines[0])} data-testid="diff-fold">
 									Show {row.lines.length} unchanged lines
 								</button>
 							</td>
 						</tr>
 					{:else}
-						<tr class="line" data-op={row.line.op} data-testid="diff-line">
+						<tr class="line" data-op={row.line.op} data-key={lineKey(row.line)} tabindex="-1" data-testid="diff-line">
 							<td class="n">{row.line.oldLine ?? ''}</td>
 							<td class="n">{row.line.newLine ?? ''}</td>
 							<td class="sign">{row.line.op === 'add' ? '+' : row.line.op === 'remove' ? '−' : ' '}<span class="sr-only">{row.line.op === 'add' ? 'added' : row.line.op === 'remove' ? 'removed' : ''}</span></td>

@@ -1,43 +1,60 @@
 <script lang="ts">
 	import type { Diagnostic } from '#lib/api/types.ts';
+	import { describeProblem } from '#lib/problem.ts';
 	import { getDesign, getUi } from '#lib/stores/context.ts';
 	import { placeOf } from './focus.ts';
 
 	// The source of the draft, or of the version shown, as text. Applying it
 	// replaces the draft's source; the validation's diagnostics are listed
-	// with their line and column, and a click puts the cursor there.
+	// with their line and column, and a click puts the cursor there. Text that
+	// is not applied is kept by the design state of the integration, so that
+	// it survives a change of selection or tab; it belongs to the revision it
+	// was taken from, and is never shown under the name of another.
 	const design = getDesign();
 	const ui = getUi();
 
 	const source = $derived(design.source);
-	const showingDraft = $derived(design.shown.revision === 'draft');
-	// The draft can always be fixed as text, also when it does not parse.
-	const editable = $derived(showingDraft || design.shown.editable);
+	const revision = $derived(design.shown.revision);
+	const showingDraft = $derived(revision === 'draft');
 	const diagnostics = $derived(showingDraft ? (design.draft.draft?.validation.diagnostics ?? []) : []);
 	const validationError = $derived(showingDraft ? design.draft.draft?.validation.error : undefined);
 
-	let text = $state('');
-	/** The source the text was taken from: the text is dirty when it differs from it. */
-	let base = $state<string>();
+	const buffer = $derived(design.sourceEdit);
+	/** The kept text belongs to the revision shown. */
+	const own = $derived(buffer !== undefined && revision !== undefined && buffer.revision === revision);
+	/** Unapplied text of another revision: kept, and this one is read-only until it is dealt with. */
+	const elsewhere = $derived(buffer !== undefined && !own && buffer.text !== buffer.base);
+	// The draft can always be fixed as text, also when it does not parse.
+	const editable = $derived((showingDraft || design.shown.editable) && !elsewhere);
+	const text = $derived(own && buffer ? buffer.text : (source ?? ''));
+	const dirty = $derived(own && buffer !== undefined && buffer.text !== buffer.base);
+	/** The source changed under an edit in progress (a form edit, a save elsewhere). */
+	const moved = $derived(dirty && buffer !== undefined && source !== undefined && source !== buffer.base);
+	const lines = $derived(Math.max(1, text.split('\n').length));
+
 	let applying = $state(false);
 	let problem = $state<string>();
 	let area: HTMLTextAreaElement | undefined = $state();
 	let gutter: HTMLElement | undefined = $state();
 
-	const dirty = $derived(base !== undefined && text !== base);
-	/** The source changed under an edit in progress (a form edit, or a save elsewhere). */
-	const moved = $derived(dirty && source !== undefined && source !== base);
-	const lines = $derived(Math.max(1, text.split('\n').length));
+	function label(of: 'draft' | number): string {
+		return of === 'draft' ? 'the draft' : `version ${of}`;
+	}
 
-	// A text that is not being edited follows the source.
-	$effect(() => {
-		const next = source;
-		if (next === undefined) return;
-		if (base === undefined || text === base) {
-			text = next;
-			base = next;
-		}
-	});
+	function typed(event: Event & { currentTarget: HTMLTextAreaElement }) {
+		if (revision === undefined || source === undefined) return;
+		const base = own && buffer ? buffer.base : source;
+		const value = event.currentTarget.value;
+		if (value === base) design.discardSourceEdit();
+		else design.editSource(revision, base, value);
+	}
+
+	/** Shows the revision the kept text belongs to. */
+	function showKept() {
+		if (!buffer) return;
+		if (buffer.revision === 'draft') design.go({ rev: undefined });
+		else design.go({ rev: String(buffer.revision) });
+	}
 
 	function offsetOf(value: string, line: number, col: number): number {
 		const rows = value.split('\n');
@@ -75,21 +92,23 @@
 	}
 
 	async function apply() {
-		if (!dirty || applying) return;
+		if (!dirty || applying || !buffer) return;
 		applying = true;
 		problem = undefined;
-		const sent = text;
+		const sent = buffer.text;
 		const applied = await design.putSource(sent);
 		applying = false;
-		if (applied) base = design.source ?? sent;
-		else problem = design.draft.problem?.title ?? 'The source was not applied';
-		if (applied && design.source !== undefined) text = design.source;
+		if (applied) {
+			// Applied: the editor follows the draft's source again, unless it was typed in meanwhile.
+			if (design.sourceEdit?.text === sent) design.discardSourceEdit();
+		} else {
+			const refusal = design.draft.problem;
+			problem = refusal ? describeProblem(refusal) : 'The source was not applied.';
+		}
 	}
 
 	function revert() {
-		if (source === undefined) return;
-		text = source;
-		base = source;
+		design.discardSourceEdit();
 		problem = undefined;
 	}
 
@@ -102,8 +121,18 @@
 </script>
 
 <div class="source" data-testid="source-editor">
-	<p class="note">
-		The document of {showingDraft ? 'the draft' : `version ${design.shown.revision ?? ''}`}, as DIL text.
+	{#if elsewhere && buffer}
+		<p class="warn" role="status" data-testid="source-kept">
+			Changes to the source of {label(buffer.revision)} that are not applied are kept.
+			{#if buffer.revision !== 'draft' || design.draft.draft}
+				<button type="button" class="btn small" onclick={showKept}>Show {label(buffer.revision)}</button>
+			{/if}
+			<button type="button" class="btn small quiet" onclick={revert} data-testid="source-kept-discard">Discard them</button>
+		</p>
+	{/if}
+
+	<p class="note" data-testid="source-label">
+		The document of {revision === undefined ? '…' : label(revision)}, as DIL text.
 		{editable ? 'Apply replaces the source of the draft and validates it (Ctrl+Enter).' : 'Read-only: only the draft, or the latest version without a draft, can be changed.'}
 		Edits made through the form rewrite this document in DIF's own layout, without its comments.
 	</p>
@@ -117,7 +146,8 @@
 			<textarea
 				id="source-text"
 				bind:this={area}
-				bind:value={text}
+				value={text}
+				oninput={typed}
 				class="text"
 				spellcheck="false"
 				autocomplete="off"
@@ -130,9 +160,9 @@
 		</div>
 
 		{#if moved}
-			<p class="warn" role="status">
-				The source changed while you were editing it.
-				<button type="button" class="btn small" onclick={revert}>Take the new source</button>
+			<p class="warn" role="status" data-testid="source-moved">
+				The source changed while you were editing it (an edit through the form, or a save). Your text is kept.
+				<button type="button" class="btn small" onclick={revert}>Take the new source and lose my text</button>
 			</p>
 		{/if}
 

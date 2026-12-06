@@ -230,10 +230,13 @@ test.describe('editing, saving and deploying', () => {
 		await expect(versions.nth(1).getByTestId('deployed-mark')).toBeVisible();
 		await expect(page.getByTestId('diff-from')).toHaveValue('1');
 		await expect(page.getByTestId('diff-to')).toHaveValue('2');
-		const changed = page.getByTestId('diff-line').filter({ hasNot: page.locator('[data-op="equal"]') });
-		await expect(page.locator('[data-testid="diff-line"][data-op="remove"]')).toHaveText(/timer:orders\(period: 1000\) as tick/);
-		await expect(page.locator('[data-testid="diff-line"][data-op="add"]')).toHaveText(/timer:orders\(period: 2500\) as tick/);
-		await expect(changed.first()).toBeVisible();
+		// Exactly the one line changed: removed, then added.
+		const changed = page.locator('[data-testid="diff-line"]:not([data-op="equal"])');
+		await expect(changed).toHaveCount(2);
+		await expect(changed.nth(0)).toHaveAttribute('data-op', 'remove');
+		await expect(changed.nth(0)).toHaveText(/timer:orders\(period: 1000\) as tick/);
+		await expect(changed.nth(1)).toHaveAttribute('data-op', 'add');
+		await expect(changed.nth(1)).toHaveText(/timer:orders\(period: 2500\) as tick/);
 		await expect(page.getByTestId('diff-changes')).toContainText('intake / tick');
 		await expect(page.getByTestId('diff-fold').first()).toBeVisible();
 
@@ -420,5 +423,289 @@ test.describe('the keyboard', () => {
 		await stepNode(page, 'amount').locator('xpath=..').focus();
 		await page.keyboard.press('Enter');
 		await expect(page).toHaveURL(/step=amount/);
+	});
+});
+
+
+// --- failures, timing and focus -----------------------------------------------
+
+/** Queues a one-time failure of a route of the mock. */
+async function failNext(request: APIRequestContext, route: string, data: object = {}) {
+	const response = await request.post('/__mock/fail-next', {
+		data: { route, status: 503, title: 'Service Unavailable', detail: 'The workbench cannot be reached.', code: 'workbench-unavailable', ...data }
+	});
+	expect(response.ok()).toBe(true);
+}
+
+/** Makes a draft of orders with period 2500, through the API. */
+async function makeDraft(request: APIRequestContext) {
+	const response = await request.post('/api/integrations/orders/draft/edits', {
+		data: { edits: [{ op: 'setOption', flow: 'intake', step: 'tick', option: 'period', value: 2500 }] }
+	});
+	expect(response.ok()).toBe(true);
+}
+
+/** Replaces the source of the draft of orders, through the API. */
+async function putSource(request: APIRequestContext, change: (source: string) => string) {
+	const version = (await (await request.get('/api/integrations/orders/versions/1')).json()) as { canonical: string };
+	const response = await request.put('/api/integrations/orders/draft', { data: { source: change(version.canonical) } });
+	expect(response.ok()).toBe(true);
+}
+
+test.describe('reads that fail are tried again', () => {
+	test('a draft hidden by a failed read shows up by itself, without a reload', async ({ page, request }) => {
+		await makeDraft(request);
+		await failNext(request, 'draft');
+		await page.goto('/i/orders/f/intake?step=tick');
+
+		// Nothing is shown as if there were no draft.
+		await expect(draftBar(page).getByTestId('draft-unknown')).toContainText('The workbench cannot be reached.');
+		await expect(page.getByTestId('canvas-state')).toContainText('Whether there is a draft cannot be read');
+
+		await expect(draftBar(page)).toHaveAttribute('data-draft', '');
+		await expect(draftBar(page).getByTestId('change-count')).toHaveText('1 change');
+		await canvasReady(page, 'flow');
+		await expect(option(page, 'period').getByRole('spinbutton')).toHaveValue('2500');
+	});
+
+	test('Try again now reads the draft at once', async ({ page, request }) => {
+		await failNext(request, 'draft');
+		await failNext(request, 'draft');
+		await page.goto('/i/orders');
+		await expect(draftBar(page).getByTestId('draft-unknown')).toBeVisible();
+
+		// The second failure may already be spent by the first try of its own.
+		await expect(async () => {
+			await page.getByTestId('draft-retry').click({ timeout: 1000 });
+			await expect(draftBar(page)).toContainText('Version 1', { timeout: 1000 });
+		}).toPass({ timeout: 10_000 });
+		await canvasReady(page, 'integration');
+	});
+
+	test('a version that failed to load is shown once it can be read', async ({ page, request }) => {
+		await failNext(request, 'version');
+		await page.goto('/i/orders');
+
+		await expect(page.getByTestId('canvas-state')).toContainText('The graph cannot be shown');
+		await canvasReady(page, 'integration');
+		await expect(page.getByTestId('flow-node')).toHaveCount(4);
+	});
+
+	test('a catalog entry that failed is asked for again, and the form appears', async ({ page, request }) => {
+		await failNext(request, 'catalog');
+		await page.goto('/i/orders/f/intake?step=tick');
+
+		await expect(page.getByTestId('catalog-problem')).toContainText('The workbench cannot be reached.');
+		await expect(option(page, 'period').getByRole('spinbutton')).toHaveValue('1000');
+		await expect(page.getByTestId('catalog-problem')).toHaveCount(0);
+	});
+
+	test('a diff that failed can be asked for again', async ({ page, request }) => {
+		await makeDraft(request);
+		await failNext(request, 'diff');
+		await open(page, '/i/orders?tab=version');
+
+		await expect(page.getByTestId('diff-problem')).toContainText('The workbench cannot be reached.');
+		await page.getByTestId('diff-retry').click();
+		await expect(page.locator('[data-testid="diff-line"][data-op="add"]')).toHaveText(/period: 2500/);
+	});
+});
+
+test.describe('an answer that arrives after the user left', () => {
+	test('a slow save does not pull the user back from the fleet', async ({ page }) => {
+		let release!: () => void;
+		const held = new Promise<void>((resolve) => (release = resolve));
+		await page.route('**/api/integrations/orders/draft/save', async (route) => {
+			await held;
+			await route.continue();
+		});
+		await open(page, '/i/orders/f/intake?step=tick');
+		const input = option(page, 'period').getByRole('spinbutton');
+		await input.fill('2500');
+		await input.press('Enter');
+		await expect(draftBar(page).getByTestId('change-count')).toHaveText('1 change');
+
+		await draftBar(page).getByTestId('save').click();
+		await page.getByRole('link', { name: 'Factory' }).click();
+		await expect(page).toHaveURL(/\/$/);
+		release();
+
+		await expect(tile(page, 'orders').getByTestId('saved-mark')).toHaveText('v2 saved');
+		// On purpose a plain wait: the assertion is that nothing happens in it.
+		await page.waitForTimeout(800);
+		await expect(page).toHaveURL(/\/$/);
+	});
+
+	test('a drill whose animation is cut short by the breadcrumb does not open the flow', async ({ page }) => {
+		await open(page, '/i/orders');
+
+		await flowNode(page, 'fulfil').dblclick();
+		await page.getByRole('link', { name: 'Factory' }).click();
+		await expect(page).toHaveURL(/\/$/);
+
+		await page.waitForTimeout(800);
+		await expect(page).toHaveURL(/\/$/);
+	});
+});
+
+test.describe('problems with what they say', () => {
+	test('a deploy refused with 422 lists its diagnostics', async ({ page, request }) => {
+		await request.post('/__mock/integrations/orders/version', {});
+		await failNext(request, 'deploy', {
+			status: 422,
+			title: 'Unprocessable Entity',
+			detail: 'The version does not pass validation.',
+			code: 'invalid-document',
+			diagnostics: [{ severity: 'error', code: 'unknown-option', message: 'timer: unknown option x', flow: 'intake', step: 'tick', option: 'x' }]
+		});
+		await open(page, '/i/orders');
+
+		await draftBar(page).getByTestId('deploy-shown').click();
+		await page.getByTestId('confirm-deploy').getByTestId('confirm').click();
+
+		const refused = draftBar(page).getByTestId('deploy-problem');
+		await expect(refused).toContainText('The version does not pass validation.');
+		await expect(refused.getByTestId('deploy-diagnostics')).toContainText('timer: unknown option x');
+	});
+
+	test('a field says the detail of a refused edit, not only its status text', async ({ page }) => {
+		await page.route('**/api/integrations/orders/draft/edits', (route) =>
+			route.fulfill({
+				status: 503,
+				contentType: 'application/problem+json',
+				body: JSON.stringify({ title: 'Service Unavailable', status: 503, detail: 'The workbench cannot be reached.', code: 'workbench-unavailable' })
+			})
+		);
+		await open(page, '/i/orders/f/intake?step=tick');
+		const input = option(page, 'period').getByRole('spinbutton');
+		await input.fill('2500');
+		await input.press('Enter');
+
+		await expect(option(page, 'period').getByRole('alert')).toHaveText('Service Unavailable: The workbench cannot be reached.');
+	});
+
+	test('a draft that does not parse says so where its steps would be edited', async ({ page, request }) => {
+		await putSource(request, (source) => `${source}\n{`);
+		await open(page, '/i/orders/f/intake?step=tick');
+
+		await expect(page.getByTestId('config-read-only')).toContainText('The draft does not parse');
+		await expect(page.getByTestId('config-read-only').getByRole('link', { name: 'source of the integration' })).toBeVisible();
+	});
+
+	test('a value its input cannot show is shown as written, with the diagnostic beside it', async ({ page, request }) => {
+		await putSource(request, (source) =>
+			source
+				.replace('timer:orders(period: 1000) as tick', 'timer:orders(period: "5s") as tick')
+				.replace('setbody(language: "simple", expression: \'{"id"', 'setbody(language: "groovy", expression: \'{"id"')
+		);
+		await open(page, '/i/orders/f/intake?step=tick');
+
+		const period = option(page, 'period');
+		await expect(period.getByRole('textbox')).toHaveValue('5s');
+		await expect(period.getByTestId('option-foreign')).toContainText('not a whole number');
+		await expect(period.getByTestId('option-diagnostics')).toContainText('must be a whole number');
+
+		await open(page, '/i/orders/f/intake?step=make-order');
+		const language = option(page, 'language').getByRole('combobox');
+		await expect(language).toHaveValue('groovy');
+		await expect(option(page, 'language').getByTestId('foreign-choice')).toHaveText('groovy (not one of the choices)');
+	});
+});
+
+test.describe('timing of edits', () => {
+	test('a quick retype back to the earlier value is sent too', async ({ page, request }) => {
+		const held: (() => void)[] = [];
+		await page.route('**/api/integrations/orders/draft/edits', async (route) => {
+			await new Promise<void>((resolve) => held.push(resolve));
+			await route.continue();
+		});
+		await open(page, '/i/orders/f/intake?step=tick');
+		const input = option(page, 'period').getByRole('spinbutton');
+
+		await input.fill('2000');
+		await input.press('Enter');
+		await input.fill('1000');
+		await input.press('Enter');
+		await expect.poll(() => held.length).toBe(1);
+		held.shift()!();
+		await expect.poll(() => held.length).toBe(1);
+		held.shift()!();
+
+		await expect(draftBar(page).getByTestId('change-count')).toHaveText('0 changes');
+		const draft = (await (await request.get('/api/integrations/orders/draft')).json()) as {
+			graph: { flows: { id: string; steps: { id: string; options: Record<string, unknown> }[] }[] };
+		};
+		expect(draft.graph.flows[0]?.steps[0]?.options.period).toBe(1000);
+	});
+
+	test('Save clicked while an edit is on its way is queued behind it', async ({ page, request }) => {
+		await makeDraft(request);
+		let release!: () => void;
+		const held = new Promise<void>((resolve) => (release = resolve));
+		await page.route('**/api/integrations/orders/draft/edits', async (route) => {
+			await held;
+			await route.continue();
+		});
+		await open(page, '/i/orders/f/intake?step=tick');
+		const input = option(page, 'period').getByRole('spinbutton');
+
+		await input.fill('3000');
+		// Leaving the field commits it; the click on Save comes right after.
+		await draftBar(page).getByTestId('save').click();
+		release();
+
+		await expect(draftBar(page)).toContainText('Version 2');
+		const version = (await (await request.get('/api/integrations/orders/versions/2')).json()) as { canonical: string };
+		expect(version.canonical).toContain('timer:orders(period: 3000) as tick');
+	});
+});
+
+test.describe('the source editor keeps what is not applied', () => {
+	test('across a change of selection, and never under the name of another revision', async ({ page, request }) => {
+		await request.post('/__mock/integrations/orders/version', {});
+		await open(page, '/i/orders');
+		const source = page.getByTestId('source-text');
+		await expect(page.getByTestId('source-label')).toContainText('version 2');
+		await source.fill(`${await source.inputValue()}\n# a note of mine`);
+
+		// Another selection keeps it, and says so.
+		await flowNode(page, 'intake').click();
+		await expect(sidebar(page).getByTestId('source-unapplied')).toBeVisible();
+		await page.locator('.svelte-flow__pane').click({ position: { x: 8, y: 8 } });
+		await expect(source).toHaveValue(/# a note of mine$/);
+
+		// Another revision: its own source under its own name, the kept text announced.
+		await page.getByTestId('revision-picker').selectOption('1');
+		await expect(page.getByTestId('source-label')).toContainText('version 1');
+		await expect(source).not.toHaveValue(/# a note of mine/);
+		await expect(page.getByTestId('source-kept')).toContainText('version 2');
+		await page.getByRole('button', { name: 'Show version 2' }).click();
+		await expect(page.getByTestId('source-label')).toContainText('version 2');
+		await expect(source).toHaveValue(/# a note of mine$/);
+
+		await page.getByRole('button', { name: 'Revert' }).click();
+		await expect(source).not.toHaveValue(/# a note of mine/);
+	});
+});
+
+test.describe('the focus after an action', () => {
+	test('goes to the status after Save, to the bar after Discard, and to the lines a fold opened', async ({ page, request }) => {
+		await makeDraft(request);
+		await open(page, '/i/orders');
+		await draftBar(page).getByTestId('save').click();
+		await expect(page.getByTestId('saved-status')).toBeFocused();
+
+		await makeDraft(request);
+		await expect(draftBar(page)).toHaveAttribute('data-draft', '');
+		await draftBar(page).getByTestId('discard').click();
+		await page.getByTestId('confirm-discard').getByTestId('confirm').click();
+		await expect(page.locator('#draft-bar-heading')).toBeFocused();
+		await expect(page.locator('#draft-bar-heading')).toHaveText('Version 2');
+
+		await page.getByTestId('tab-version').click();
+		const fold = page.getByTestId('diff-fold').first();
+		await fold.click();
+		const focused = await page.evaluate(() => document.activeElement?.getAttribute('data-testid'));
+		expect(focused).toBe('diff-line');
 	});
 });

@@ -1,23 +1,23 @@
 <script lang="ts">
-	import { display, type Field } from '#lib/design/form.ts';
+	import type { Edit } from '#lib/api/types.ts';
+	import { currentAfter, display, fieldChange, resetChange, type Current, type Field, type FieldChange } from '#lib/design/form.ts';
 	import { getUi } from '#lib/stores/context.ts';
 
 	// One option of a step. A value is committed with Enter or by leaving the
 	// field (a long text: by leaving it, or Ctrl+Enter); an empty field and
 	// "Reset to default" remove the option, so that its default applies. A
 	// list or an object is shown as JSON text, read-only: it is changed in the
-	// source.
+	// source. A value the input cannot show is shown as it is written.
 	interface Props {
 		field: Field;
 		flow: string;
 		step: string;
 		editable: boolean;
-		/** Answers why the value was not taken, or `undefined` when it was. */
-		oncommit: (field: Field, raw: string | boolean) => Promise<string | undefined>;
-		onreset: (field: Field) => Promise<string | undefined>;
+		/** Sends an edit; answers why it was not applied, or `undefined` when it was. */
+		onedit: (edit: Edit) => Promise<string | undefined>;
 	}
 
-	let { field, flow, step, editable, oncommit, onreset }: Props = $props();
+	let { field, flow, step, editable, onedit }: Props = $props();
 
 	const ui = getUi();
 
@@ -27,10 +27,14 @@
 	const structured = $derived(field.json !== undefined);
 	const label = $derived(field.spec?.title ?? field.name);
 	const invalid = $derived(field.diagnostics.some((d) => d.severity === 'error'));
-	/** The switch shows the value set, or else the default. */
-	const on = $derived(field.value === true || (field.value === undefined && field.spec?.default === true));
-
 	let error = $state<string>();
+	/** The value this field last sent, while that edit is on its way. */
+	let sent = $state.raw<Current>();
+	let sending = 0;
+	/** The value of the option as far as this field knows. */
+	const current = $derived<Current>(sent ?? (field.value === undefined ? {} : { value: field.value }));
+	/** The switch shows the value set, or else the default. */
+	const on = $derived(current.value === true || (current.value === undefined && field.spec?.default === true));
 	let element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLButtonElement | undefined = $state();
 
 	// A diagnostic that names this option asked for the focus.
@@ -42,8 +46,23 @@
 		element.focus();
 	});
 
-	async function commit(raw: string | boolean) {
-		error = await oncommit(field, raw);
+	async function send(change: FieldChange) {
+		if ('error' in change) {
+			error = change.error;
+			return;
+		}
+		if ('unchanged' in change) {
+			error = undefined;
+			return;
+		}
+		const mine = ++sending;
+		sent = currentAfter(change.edit);
+		error = await onedit(change.edit);
+		if (mine === sending) sent = undefined;
+	}
+
+	function commit(raw: string | boolean) {
+		return send(fieldChange(flow, step, field, raw, current));
 	}
 
 	function changed(event: Event & { currentTarget: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement }) {
@@ -62,12 +81,16 @@
 		}
 	}
 
-	async function reset() {
-		error = await onreset(field);
+	function reset() {
+		return send(resetChange(flow, step, field, current));
 	}
 
+	const expected = $derived(
+		field.spec?.enum?.length ? `one of ${field.spec.enum.map(display).join(', ')}` : field.spec?.type === 'integer' ? 'a whole number' : field.spec?.type === 'number' ? 'a number' : field.spec?.type === 'boolean' ? 'true or false' : 'text'
+	);
+
 	const describedBy = $derived(
-		[structured ? `${id}-structured` : '', field.spec?.description ? `${id}-help` : '', field.diagnostics.length ? `${id}-diagnostics` : '', error ? `${id}-error` : '']
+		[structured ? `${id}-structured` : '', field.foreign ? `${id}-foreign` : '', field.spec?.description ? `${id}-help` : '', field.diagnostics.length ? `${id}-diagnostics` : '', error ? `${id}-error` : '']
 			.filter(Boolean)
 			.join(' ') || undefined
 	);
@@ -127,6 +150,10 @@
 			{#each field.spec?.enum ?? [] as choice (display(choice))}
 				<option value={display(choice)}>{display(choice)}</option>
 			{/each}
+			{#if field.foreign}
+				<!-- As written, though it is not one of the choices: never a blank select. -->
+				<option value={shown} data-testid="foreign-choice">{shown} (not one of the choices)</option>
+			{/if}
 		</select>
 	{:else if field.input === 'number'}
 		<input
@@ -172,6 +199,11 @@
 		/>
 	{/if}
 
+	{#if field.foreign}
+		<p class="foreign" id="{id}-foreign" data-testid="option-foreign">
+			Written as “{shown}”, which is not {expected}.
+		</p>
+	{/if}
 	{#if field.spec?.description}
 		<p class="help" id="{id}-help">{field.spec.description}</p>
 	{/if}
@@ -250,6 +282,14 @@
 
 	.reset {
 		align-self: flex-start;
+	}
+
+	.foreign {
+		padding: 3px 7px;
+		font-size: 0.8rem;
+		background: var(--warn-wash);
+		border-left: 2px solid var(--warn);
+		overflow-wrap: anywhere;
 	}
 
 	.switch {

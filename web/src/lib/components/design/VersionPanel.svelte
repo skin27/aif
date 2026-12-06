@@ -2,7 +2,10 @@
 	import type { Problem, Revision } from '#lib/api/types.ts';
 	import { formatClock } from '#lib/format.ts';
 	import { getDesign, getFleet } from '#lib/stores/context.ts';
+	import { tick } from 'svelte';
+	import { describeProblem } from '#lib/problem.ts';
 	import Confirm from './Confirm.svelte';
+	import DiagnosticList from './DiagnosticList.svelte';
 	import DiffView from './DiffView.svelte';
 
 	// Version: every version, newest first, the deployed one marked, a Deploy
@@ -39,7 +42,11 @@
 
 	async function deploy() {
 		if (asked === undefined) return;
-		problem = await integration.deploy(asked);
+		const version = asked;
+		problem = await integration.deploy(version);
+		// Its Deploy button is disabled now: the focus goes to the version.
+		await tick();
+		if (design.alive) document.getElementById(`version-${version}`)?.focus();
 	}
 
 	function when(iso: string): string {
@@ -57,7 +64,7 @@
 			{#each versions as version (version.number)}
 				<li data-testid="version" data-number={version.number} data-deployed={version.deployed ? '' : undefined}>
 					<div class="line">
-						<strong>v{version.number}</strong>
+						<strong id="version-{version.number}" tabindex="-1">v{version.number}</strong>
 						{#if version.deployed}
 							<span class="tag" data-testid="deployed-mark">
 								<svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true"><circle cx="8" cy="8" r="5" fill="currentColor" /></svg>
@@ -87,7 +94,12 @@
 		</ol>
 	{/if}
 	{#if problem}
-		<p class="error" role="alert">The deploy did not work: {problem.title}{problem.detail ? `: ${problem.detail}` : ''}</p>
+		<div class="error" role="alert" data-testid="deploy-problem">
+			<p>The deploy did not work: {describeProblem(problem)}</p>
+			{#if problem.diagnostics?.length}
+				<DiagnosticList diagnostics={problem.diagnostics} label="Why the version was refused" testid="deploy-diagnostics" />
+			{/if}
+		</div>
 	{/if}
 </section>
 

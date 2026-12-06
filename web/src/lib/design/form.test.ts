@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { CatalogEntry, Diagnostic, StepNode } from '../api/types.ts';
-import { catalogStepOf, display, fieldChange, resetChange, stepForm, type Field } from './form.ts';
+import { catalogStepOf, currentAfter, display, fieldChange, resetChange, stepForm, type Field } from './form.ts';
 
 const CATALOG = JSON.parse(
 	readFileSync(new URL('../../../../api/fixtures/factory-catalog-orders.json', import.meta.url), 'utf8')
@@ -120,6 +120,28 @@ describe('the form of a step', () => {
 		expect(display(['a'])).toBe('[\n  "a"\n]');
 	});
 
+	it('shows a value its input cannot show as it is written: a word in a number field, an enum value that is no choice', () => {
+		const odd = { ...tick, options: { period: '5s', repeatCount: 2.5 } } as StepNode;
+		const form = stepForm(odd, catalogStepOf(CATALOG.timer, odd));
+		expect(field(form, 'period')).toMatchObject({ input: 'text', value: '5s', foreign: true });
+		expect(field(form, 'repeatCount')).toMatchObject({ input: 'text', value: 2.5, foreign: true });
+
+		const setbody: StepNode = { ...tick, id: 'b', function: 'setbody', catalogKind: 'action', options: { language: 'groovy' } };
+		const language = field(stepForm(setbody, catalogStepOf(CATALOG.setbody, setbody)), 'language');
+		// A select keeps it as an extra choice.
+		expect(language).toMatchObject({ input: 'select', value: 'groovy', foreign: true });
+
+		const log: StepNode = { ...done, options: { showBody: 'yes' } };
+		expect(field(stepForm(log, catalogStepOf(CATALOG.log, log)), 'showBody')).toMatchObject({ input: 'text', value: 'yes', foreign: true });
+
+		// A fitting value is not foreign.
+		expect(field(stepForm(tick, catalogStepOf(CATALOG.timer, tick)), 'period').foreign).toBeUndefined();
+
+		// Leaving it as written sends nothing; a number in its place is sent as a number.
+		expect(fieldChange('intake', 'tick', field(form, 'period'), '5s')).toEqual({ unchanged: true });
+		expect(fieldChange('intake', 'tick', field(form, 'period'), '5000')).toMatchObject({ edit: { value: 5000 } });
+	});
+
 	it('shows every option of a step without a catalog entry as a plain key and value', () => {
 		const form = stepForm(retry, undefined);
 
@@ -146,6 +168,22 @@ describe('what a committed field sends', () => {
 
 	it('the same value as nothing', () => {
 		expect(fieldChange('intake', 'tick', period, '1000')).toEqual({ unchanged: true });
+	});
+
+	it('compares with the value last sent while that is on its way: a quick retype back is sent', () => {
+		// 2000 was sent and its answer has not arrived: the graph still says 1000.
+		const sent = currentAfter({ op: 'setOption', flow: 'intake', step: 'tick', option: 'period', value: 2000 });
+		expect(fieldChange('intake', 'tick', period, '1000', sent)).toEqual({
+			edit: { op: 'setOption', flow: 'intake', step: 'tick', option: 'period', value: 1000 }
+		});
+		expect(fieldChange('intake', 'tick', period, '2000', sent)).toEqual({ unchanged: true });
+
+		// A removal was sent: the field is not set as far as it knows.
+		const removed = currentAfter({ op: 'removeOption', flow: 'intake', step: 'tick', option: 'period' });
+		expect(removed).toEqual({});
+		expect(fieldChange('intake', 'tick', period, '', removed)).toEqual({ unchanged: true });
+		expect(fieldChange('intake', 'tick', period, '1000', removed)).toMatchObject({ edit: { value: 1000 } });
+		expect(resetChange('intake', 'tick', period, removed)).toEqual({ unchanged: true });
 	});
 
 	it('an empty field as removeOption, so that the default applies; nothing when it was not set', () => {

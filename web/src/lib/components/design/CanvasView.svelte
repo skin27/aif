@@ -31,6 +31,15 @@
 	const flow = useSvelteFlow();
 	const layouts = getLayouts();
 
+	// A drill waits for its animation. When the user goes elsewhere meanwhile
+	// (this canvas is gone, or another path is open), it does not pull them
+	// back. A selection only changes the query, and is not elsewhere.
+	let alive = true;
+	$effect(() => () => {
+		alive = false;
+	});
+	const where = () => window.location.pathname;
+
 	/** The zoom a drill needs at least, and the zoom below which a flow canvas is left. */
 	const DRILL_ZOOM = 2;
 	const LEAVE_ZOOM = 0.5;
@@ -86,8 +95,10 @@
 	async function drill(id: string) {
 		if (!ondrill || leaving) return;
 		leaving = true;
+		const start = where();
 		await flow.fitView({ nodes: [{ id }], duration, maxZoom: 3, padding: '2%' });
-		ondrill(id);
+		if (alive && where() === start) ondrill(id);
+		else leaving = false;
 	}
 
 	/** The node under the pointer of an event, found where the pointer is now, not where it entered. */

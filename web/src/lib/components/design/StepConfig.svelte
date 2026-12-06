@@ -1,7 +1,8 @@
 <script lang="ts">
-	import type { StepNode } from '#lib/api/types.ts';
-	import { catalogStepOf, fieldChange, resetChange, stepForm, type Field, type FieldChange } from '#lib/design/form.ts';
+	import type { Edit, StepNode } from '#lib/api/types.ts';
+	import { catalogStepOf, stepForm } from '#lib/design/form.ts';
 	import { diagnosticsOf } from '#lib/design/graph.ts';
+	import { describeProblem } from '#lib/problem.ts';
 	import { getCatalog, getDesign, getUi } from '#lib/stores/context.ts';
 	import OptionField from './OptionField.svelte';
 
@@ -37,15 +38,15 @@
 		}
 	});
 
-	async function send(change: FieldChange): Promise<string | undefined> {
-		if ('error' in change) return change.error;
-		if ('unchanged' in change) return undefined;
-		const applied = await design.edit([change.edit]);
-		return applied ? undefined : (design.draft.problem?.title ?? 'The change was not applied');
+	async function send(edit: Edit): Promise<string | undefined> {
+		const applied = await design.edit([edit]);
+		if (applied) return undefined;
+		const problem = design.draft.problem;
+		return problem ? describeProblem(problem) : 'The change was not applied.';
 	}
 
-	const commit = (field: Field, raw: string | boolean) => send(fieldChange(flow, step.id, field, raw));
-	const reset = (field: Field) => send(resetChange(flow, step.id, field));
+	/** The draft is shown but does not parse: there is no structure to edit until its source is fixed. */
+	const unparsed = $derived(design.shown.revision === 'draft' && design.draft.draft !== undefined && !design.draft.draft.graph);
 </script>
 
 <div class="form" data-testid="step-config">
@@ -59,7 +60,14 @@
 
 	{#if !editable}
 		<p class="note" data-testid="config-read-only">
-			{design.draft.draft ? 'This is a saved version: read-only. Edit the draft instead.' : 'An older version: read-only. Only the latest version can be changed.'}
+			{#if unparsed}
+				The draft does not parse, so its steps cannot be edited here. Fix it in the
+				<a href={design.href({ flow: undefined, step: undefined, select: undefined, tab: 'config' })}>source of the integration</a>.
+			{:else if design.draft.draft}
+				This is a saved version: read-only. Edit the draft instead.
+			{:else}
+				An older version: read-only. Only the latest version can be changed.
+			{/if}
 		</p>
 	{/if}
 
@@ -68,7 +76,10 @@
 	{:else if lookup?.status === 'missing'}
 		<p class="note">The catalog has no step “{step.function}”: its options are shown as they are written.</p>
 	{:else if lookup?.status === 'failed'}
-		<p class="note" role="alert">The catalog cannot be read: {lookup.problem.title}. The options are shown as they are written.</p>
+		<p class="note" role="alert" data-testid="catalog-problem">
+			The catalog cannot be read: {describeProblem(lookup.problem)}. The options are shown as they are written; it is asked again by itself.
+			<button type="button" class="btn small" onclick={() => void catalog.retry(step.function)}>Retry</button>
+		</p>
 	{:else if catalogStep?.description}
 		<p class="description">{catalogStep.description}</p>
 	{:else if !step.catalogKind}
@@ -78,7 +89,7 @@
 	{#if form.primary.length > 0}
 		<div class="fields">
 			{#each form.primary as field (field.name)}
-				<OptionField {field} {flow} step={step.id} {editable} oncommit={commit} onreset={reset} />
+				<OptionField {field} {flow} step={step.id} {editable} onedit={send} />
 			{/each}
 		</div>
 	{:else if catalogStep}
@@ -89,7 +100,7 @@
 		<h3>Options the catalog does not list</h3>
 		<div class="fields">
 			{#each form.unlisted as field (field.name)}
-				<OptionField {field} {flow} step={step.id} {editable} oncommit={commit} onreset={reset} />
+				<OptionField {field} {flow} step={step.id} {editable} onedit={send} />
 			{/each}
 		</div>
 	{/if}
@@ -99,7 +110,7 @@
 			<summary>More options ({form.more.length})</summary>
 			<div class="fields">
 				{#each form.more as field (field.name)}
-					<OptionField {field} {flow} step={step.id} {editable} oncommit={commit} onreset={reset} />
+					<OptionField {field} {flow} step={step.id} {editable} onedit={send} />
 				{/each}
 			</div>
 		</details>

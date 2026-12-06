@@ -78,6 +78,13 @@
 		{/each}
 	</div>
 
+	{#if design.sourceDirty && (subject.kind !== 'integration' || tab !== 'config')}
+		<p class="kept" role="status" data-testid="source-unapplied">
+			The source has changes that are not applied.
+			<a href={design.href({ flow: undefined, step: undefined, select: undefined, tab: 'config' })}>Open the source</a>
+		</p>
+	{/if}
+
 	<div class="panel" role="tabpanel" id="panel-{tab}" aria-labelledby="tab-{tab}" data-testid="panel-{tab}">
 		{#if tab === 'config'}
 			<ConfigPanel />
@@ -157,6 +164,18 @@
 	.tab[aria-selected='true'] {
 		color: var(--ink);
 		border-bottom-color: var(--ink);
+	}
+
+	.kept {
+		margin: 8px 14px 0;
+		padding: 4px 8px;
+		font-size: 0.82rem;
+		background: var(--warn-wash);
+		border-left: 2px solid var(--warn);
+	}
+
+	.kept a {
+		color: var(--ink);
 	}
 
 	.panel {
