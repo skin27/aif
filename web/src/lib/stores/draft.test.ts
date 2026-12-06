@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, type Api } from '../api/client.ts';
 import type { Draft, Edit, VersionDetail } from '../api/types.ts';
 import { deferred } from '../testing.ts';
@@ -149,9 +149,9 @@ describe('saving', () => {
 		expect(saveDraft).toHaveBeenCalledWith('orders', {});
 	});
 
-	it('tells a stale base from a draft that does not differ on a 409, and keeps the draft', async () => {
-		const stale = problem(409, 'The draft is not based on the latest version', { detail: 'Version 3 was saved since.' });
-		const same = problem(409, 'The draft does not differ from its base version');
+	it('tells a stale base from a draft that does not differ on a 409 by its code, and keeps the draft', async () => {
+		const stale = problem(409, 'Conflict', { detail: 'Version 3 was saved since.', code: 'stale-base' });
+		const same = problem(409, 'Conflict', { code: 'no-change' });
 		const saveDraft = vi.fn<DraftApi['saveDraft']>().mockRejectedValueOnce(stale).mockRejectedValueOnce(same);
 		const store = new DraftStore('orders', api({ saveDraft, getDraft: vi.fn(async () => draftOf('d')) }));
 		await store.load();
@@ -173,20 +173,53 @@ describe('saving', () => {
 		expect(store.problem).toMatchObject({ action: 'save', kind: 'invalid', diagnostics });
 	});
 
-	it('has no draft after a 404 on save: it is gone', async () => {
-		const store = new DraftStore('orders', api({ saveDraft: vi.fn().mockRejectedValue(problem(404, 'No draft')), getDraft: vi.fn(async () => draftOf('d')) }));
+	it('has no draft after a 404 with code no-draft on save: it is gone', async () => {
+		const store = new DraftStore(
+			'orders',
+			api({ saveDraft: vi.fn().mockRejectedValue(problem(404, 'Not Found', { code: 'no-draft' })), getDraft: vi.fn(async () => draftOf('d')) })
+		);
 		await store.load();
 
 		await store.save();
 
 		expect(store.draft).toBeUndefined();
-		expect(store.problem).toMatchObject({ kind: 'refused', status: 404 });
+		expect(store.problem).toMatchObject({ kind: 'refused', status: 404, code: 'no-draft' });
 	});
 
-	it('reads the kind of a conflict from its words', () => {
-		expect(saveConflictKind({ status: 409, title: 'The draft is not based on the latest version' })).toBe('stale');
-		expect(saveConflictKind({ status: 409, title: 'Nothing to save', detail: 'The draft is the same as version 2.' })).toBe('unchanged');
-		expect(saveConflictKind({ status: 409, title: 'Conflict', detail: 'it does not differ' })).toBe('unchanged');
+	it('reads the kind of a conflict from its code, never from its words', () => {
+		expect(saveConflictKind({ status: 409, title: 'Conflict', code: 'stale-base' })).toBe('stale');
+		expect(saveConflictKind({ status: 409, title: 'Conflict', code: 'no-change' })).toBe('unchanged');
+		expect(saveConflictKind({ status: 409, title: 'The draft does not differ from its base version' })).toBe('refused');
+	});
+
+	it('queues a save behind an edit on its way, and is saving until it is done', async () => {
+		const held = deferred<Draft>();
+		const order: string[] = [];
+		const store = new DraftStore(
+			'orders',
+			api({
+				editDraft: vi.fn(async () => {
+					order.push('edit');
+					return held.promise;
+				}),
+				saveDraft: vi.fn(async () => {
+					order.push('save');
+					return { number: 2 } as VersionDetail;
+				})
+			})
+		);
+
+		const editing = store.edit([edit(5)], 1);
+		const saving = store.save();
+		expect(store.saving).toBe(true);
+		await Promise.resolve();
+		expect(order).toEqual(['edit']);
+		held.resolve(draftOf('five'));
+		expect((await saving)?.number).toBe(2);
+		await editing;
+
+		expect(order).toEqual(['edit', 'save']);
+		expect(store.saving).toBe(false);
 	});
 });
 
@@ -230,6 +263,63 @@ describe('discarding', () => {
 
 		expect(order).toEqual(['edit', 'discard']);
 		expect(store.draft).toBeUndefined();
+	});
+});
+
+describe('a read that failed', () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it('is tried again after a growing wait until the store knows, and a draft it hid is shown', async () => {
+		const down = problem(503, 'Service Unavailable', { detail: 'The workbench cannot be reached.', code: 'workbench-unavailable' });
+		const getDraft = vi.fn<DraftApi['getDraft']>().mockRejectedValueOnce(down).mockRejectedValueOnce(down).mockResolvedValue(draftOf('there'));
+		const store = new DraftStore('orders', api({ getDraft }), { retry: { first: 1000, longest: 8000 } });
+
+		await store.load();
+		expect(store.loaded).toBe(false);
+		expect(store.draft).toBeUndefined();
+		expect(store.problem).toMatchObject({ action: 'load', status: 503, code: 'workbench-unavailable' });
+
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(getDraft).toHaveBeenCalledTimes(2);
+		await vi.advanceTimersByTimeAsync(1999);
+		expect(getDraft).toHaveBeenCalledTimes(2);
+		await vi.advanceTimersByTimeAsync(1);
+
+		expect(getDraft).toHaveBeenCalledTimes(3);
+		expect(store.loaded).toBe(true);
+		expect(store.draft?.source).toBe('there');
+		expect(store.problem).toBeUndefined();
+	});
+
+	it('is tried again at once on retry, and on a sign of life only once its wait is over', async () => {
+		const getDraft = vi.fn<DraftApi['getDraft']>().mockRejectedValueOnce(problem(503, 'Down')).mockResolvedValue(undefined);
+		const store = new DraftStore('orders', api({ getDraft }), { retry: { first: 5000, longest: 5000 } });
+		await store.load();
+
+		store.loadIfDue();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(getDraft).toHaveBeenCalledTimes(1);
+
+		await store.retry();
+		expect(getDraft).toHaveBeenCalledTimes(2);
+		expect(store.loaded).toBe(true);
+		store.loadIfDue();
+		expect(getDraft).toHaveBeenCalledTimes(2);
+	});
+
+	it('is not tried again for a missing integration', async () => {
+		const getDraft = vi.fn<DraftApi['getDraft']>().mockRejectedValue(problem(404, 'Integration not found'));
+		const store = new DraftStore('nope', api({ getDraft }));
+		await store.load();
+
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(getDraft).toHaveBeenCalledTimes(1);
 	});
 });
 

@@ -69,6 +69,49 @@ describe('the integration', () => {
 		expect(store.problem).toMatchObject({ status: 404 });
 	});
 
+	it('tries the versions again after a failure, by itself and on retryFailed once the wait is over', async () => {
+		const down = new ApiError({ status: 503, title: 'Service Unavailable' });
+		const listVersions = vi.fn<IntegrationApi['listVersions']>().mockRejectedValueOnce(down).mockResolvedValue({ versions: [version(1, true)] });
+		const store = new IntegrationStore('orders', api({ listVersions }), { retry: { first: 2000, longest: 2000 } });
+
+		await store.loadVersions();
+		expect(store.loaded).toBe(false);
+		expect(store.versionsProblem).toMatchObject({ status: 503 });
+		// The detail is not taken for a missing integration.
+		expect(store.problem).toBeUndefined();
+
+		store.retryFailed();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(listVersions).toHaveBeenCalledTimes(1);
+
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(listVersions).toHaveBeenCalledTimes(2);
+		expect(store.loaded).toBe(true);
+		expect(store.versionsProblem).toBeUndefined();
+	});
+
+	it('tries a version again after a failure, and at once on retry', async () => {
+		const down = new ApiError({ status: 503, title: 'Service Unavailable' });
+		const ok = api().getVersion;
+		const getVersion = vi.fn<IntegrationApi['getVersion']>().mockRejectedValueOnce(down).mockRejectedValueOnce(down).mockImplementation(ok);
+		const store = new IntegrationStore('orders', api({ getVersion }), { retry: { first: 5000, longest: 5000 } });
+
+		store.version(1);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(store.versionProblem(1)).toMatchObject({ status: 503 });
+		// Before its wait is over, a read does not ask again.
+		store.version(1);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(getVersion).toHaveBeenCalledTimes(1);
+
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(getVersion).toHaveBeenCalledTimes(2);
+
+		await store.retry();
+		expect(store.version(1)?.number).toBe(1);
+		expect(store.versionProblem(1)).toBeUndefined();
+	});
+
 	it('fetches a version whole once, and keeps it', async () => {
 		const getVersion = vi.fn(api().getVersion);
 		const store = new IntegrationStore('orders', api({ getVersion }));
@@ -123,15 +166,25 @@ describe('the catalog', () => {
 		expect(catalog.lookup('nosuch')).toEqual({ status: 'missing' });
 	});
 
-	it('can ask again for an entry that failed', async () => {
-		const getCatalogEntry = vi
-			.fn()
-			.mockRejectedValueOnce(new ApiError({ status: 503, title: 'The workbench cannot be reached' }))
-			.mockResolvedValue({ name: 'log', steps: [] });
+	it('asks again for an entry that failed: by itself after a wait, on a lookup after it, and at once on retry', async () => {
+		const down = new ApiError({ status: 503, title: 'Service Unavailable', code: 'workbench-unavailable' });
+		const getCatalogEntry = vi.fn().mockRejectedValueOnce(down).mockRejectedValueOnce(down).mockResolvedValue({ name: 'log', steps: [] });
 		const catalog = new CatalogStore({ getCatalogEntry });
 
 		expect(await catalog.load('log')).toMatchObject({ status: 'failed', problem: { status: 503 } });
-		expect(await catalog.load('log')).toMatchObject({ status: 'found' });
+		// Not at once again.
+		expect(catalog.lookup('log')).toMatchObject({ status: 'failed' });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(getCatalogEntry).toHaveBeenCalledTimes(1);
+
+		// By itself after the wait.
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(getCatalogEntry).toHaveBeenCalledTimes(2);
+		expect(catalog.lookup('log')).toMatchObject({ status: 'failed' });
+
+		// At once on retry.
+		expect(await catalog.retry('log')).toMatchObject({ status: 'found' });
+		expect(catalog.lookup('log')).toMatchObject({ status: 'found' });
 	});
 });
 

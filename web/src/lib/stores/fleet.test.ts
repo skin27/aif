@@ -252,9 +252,31 @@ describe('a stream that fails', () => {
 		streams.latest.emit('fleet.snapshot', snapshot(summaryOf('a')));
 
 		streams.latest.fail();
-		vi.advanceTimersByTime(60_000);
+		vi.advanceTimersByTime(30_000);
+		// The browser got through: a new snapshot on the same source.
+		streams.latest.emit('fleet.snapshot', snapshot(summaryOf('a')));
+		vi.advanceTimersByTime(30_000);
 
 		expect(streams.sources).toHaveLength(1);
+		expect(store.connection).toBe('live');
+	});
+
+	it('starts over when a reconnect of the browser hangs for 40 seconds', () => {
+		const { store, streams } = setup();
+		store.connect();
+		streams.latest.emit('fleet.snapshot', snapshot(summaryOf('a')));
+		vi.advanceTimersByTime(10_000);
+
+		// The browser retries by itself (CONNECTING), and that never ends.
+		streams.latest.fail();
+		vi.advanceTimersByTime(29_999);
+		expect(streams.sources).toHaveLength(1);
+		vi.advanceTimersByTime(1);
+		expect(streams.sources[0]?.readyState).toBe(2);
+
+		vi.advanceTimersByTime(1000);
+		expect(streams.sources).toHaveLength(2);
+		expect(store.connection).toBe('reconnecting');
 	});
 
 	it('replaces what it had with the snapshot after the reconnect', () => {

@@ -236,13 +236,9 @@ export class FleetStore {
 			// While the browser retries by itself (CONNECTING) there is nothing to
 			// do. It gives up on an answer that is not a stream, such as the 502 of
 			// a proxy in front of a Factory that is down: then the store retries.
-			// The browser's retries are not silence of a live stream: the watch
-			// starts again with the next event.
-			if (source.readyState !== CLOSED) {
-				clearTimeout(this.#watchdog);
-				this.#watchdog = undefined;
-				return;
-			}
+			// The watch goes on meanwhile: a reconnect of the browser's that hangs
+			// is silence too, and after 40 seconds of it the store starts over.
+			if (source.readyState !== CLOSED) return;
 			this.#reopenLater(source);
 		});
 	}

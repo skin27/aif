@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { untrack, type Snippet } from 'svelte';
-	import { goto } from '$app/navigation';
+	import { beforeNavigate, goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { viewOf } from '#lib/design/view.ts';
 	import { getApi, getFleet, setDesign } from '#lib/stores/context.ts';
@@ -33,6 +33,7 @@
 			draft,
 			notes,
 			view: () => viewOf(page.params, page.url.searchParams),
+			where: () => window.location.pathname,
 			navigate: (href, options) => void goto(href, { replace: options?.replace ?? false, reset: false })
 		})
 	);
@@ -45,14 +46,25 @@
 			void notes.load();
 		});
 		return () => {
+			design.close();
 			integration.close();
 			draft.close();
 		};
 	});
 
+	// Unapplied text in the source editor is not lost without a word when the
+	// integration is left.
+	beforeNavigate((navigation) => {
+		if (!design.sourceDirty) return;
+		const staying = navigation.to?.url.pathname.startsWith(`/i/${encodeURIComponent(id)}`) ?? false;
+		if (staying) return;
+		if (navigation.willUnload) navigation.cancel();
+		else if (!window.confirm('The source has changes that are not applied. Leave and lose them?')) navigation.cancel();
+	});
+
 	// The event stream says when the integration changed: its live counts are
-	// fetched again (at most once a second), and a version or a draft made
-	// elsewhere is taken in.
+	// fetched again (at most once a second), a version or a draft made
+	// elsewhere is taken in, and reads that failed are tried again.
 	const summary = $derived(fleet.get(id));
 	$effect(() => {
 		const current = summary;
@@ -60,7 +72,9 @@
 		untrack(() => {
 			void integration.refreshDetail();
 			if (integration.loaded && current.latestVersion !== integration.latest) void integration.loadVersions();
-			if (draft.loaded && !draft.busy && current.hasDraft !== (draft.draft !== undefined)) void draft.load();
+			integration.retryFailed();
+			if (!draft.loaded) draft.loadIfDue();
+			else if (!draft.busy && current.hasDraft !== (draft.draft !== undefined)) void draft.load();
 		});
 	});
 

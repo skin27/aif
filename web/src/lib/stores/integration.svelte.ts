@@ -2,17 +2,31 @@
 // from its draft: its detail (with the live counts of its flows), its
 // versions, and the versions fetched whole (source and graph), which never
 // change once made. The detail is fetched again when the event stream says
-// the integration changed, at most once a second.
+// the integration changed, at most once a second. A read of the versions or
+// of a version that failed (a workbench that is down answers 503) is tried
+// again by itself after a growing wait, on `retryFailed` once that wait is
+// over (the page calls it on stream events), and at once on `retry`.
 
 import { SvelteMap } from 'svelte/reactivity';
 import { ApiError, type Api } from '../api/client.ts';
 import type { IntegrationDetail, Problem, VersionDetail, VersionSummary } from '../api/types.ts';
+import { backoff } from '../problem.ts';
 
 type IntegrationApi = Pick<Api, 'getIntegration' | 'listVersions' | 'getVersion' | 'deploy'>;
 
 export interface IntegrationStoreOptions {
 	/** The shortest time between two fetches of the detail, in milliseconds. */
 	refreshEvery?: number;
+	/** The first and the longest wait before a failed read is tried again, in milliseconds. */
+	retry?: { first: number; longest: number };
+}
+
+/** A read that failed: how often in a row, when it may be tried again, and its timer. */
+interface Failure {
+	problem: Problem;
+	attempts: number;
+	again: number;
+	timer?: ReturnType<typeof setTimeout>;
 }
 
 function problemOf(error: unknown, title: string): Problem {
@@ -27,14 +41,20 @@ export class IntegrationStore {
 	loaded = $state(false);
 	/** Why the integration could not be read; 404 when there is none of that id. */
 	problem = $state.raw<Problem>();
+	/** Why the versions could not be read; they are tried again by themselves. */
+	versionsProblem = $state.raw<Problem>();
 	/** The version a deploy is running for. */
 	deploying = $state<number>();
 
 	readonly #versions = new SvelteMap<number, VersionDetail>();
 	readonly #versionProblems = new SvelteMap<number, Problem>();
+	readonly #versionFailures = new Map<number, Failure>();
+	#versionsFailure?: Failure;
 	readonly #loadingVersions = new Set<number>();
+	#loadingList = false;
 	readonly #api: IntegrationApi;
 	readonly #refreshEvery: number;
+	readonly #retry: { first: number; longest: number };
 	#lastRefresh = 0;
 	#refreshTimer?: ReturnType<typeof setTimeout>;
 	#refreshing = false;
@@ -45,6 +65,24 @@ export class IntegrationStore {
 		this.id = id;
 		this.#api = api;
 		this.#refreshEvery = options.refreshEvery ?? 1000;
+		this.#retry = options.retry ?? { first: 1000, longest: 15_000 };
+	}
+
+	/** Records a failed read and plans its next try. */
+	#failed(previous: Failure | undefined, problem: Problem, again: () => void): Failure {
+		clearTimeout(previous?.timer);
+		const attempts = (previous?.attempts ?? 0) + 1;
+		const wait = backoff(attempts, this.#retry.first, this.#retry.longest);
+		const failure: Failure = { problem, attempts, again: Date.now() + wait };
+		// A missing integration or version does not come back by waiting.
+		if (problem.status !== 404) {
+			failure.timer = setTimeout(() => {
+				failure.timer = undefined;
+				failure.again = 0;
+				if (!this.#closed) again();
+			}, wait);
+		}
+		return failure;
 	}
 
 	/** The number of the newest version, from the versions or the detail. */
@@ -63,23 +101,52 @@ export class IntegrationStore {
 	}
 
 	async loadVersions(): Promise<void> {
+		if (this.#loadingList) return;
+		this.#loadingList = true;
 		try {
 			const { versions } = await this.#api.listVersions(this.id);
 			if (this.#closed) return;
 			this.versions = [...versions].sort((a, b) => b.number - a.number);
 			this.loaded = true;
+			clearTimeout(this.#versionsFailure?.timer);
+			this.#versionsFailure = undefined;
+			this.versionsProblem = undefined;
 		} catch (error) {
-			if (!this.#closed) this.problem = problemOf(error, 'The versions cannot be read');
+			if (this.#closed) return;
+			const problem = problemOf(error, 'The versions cannot be read');
+			this.#versionsFailure = this.#failed(this.#versionsFailure, problem, () => void this.loadVersions());
+			this.versionsProblem = problem;
+		} finally {
+			this.#loadingList = false;
 		}
 	}
 
-	/** A version with its source and graph; fetched the first time it is asked for. */
+	/** A version with its source and graph; fetched the first time it is asked for, and again after a failure. */
 	version(number: number): VersionDetail | undefined {
 		const known = this.#versions.get(number);
-		if (!known && !this.#loadingVersions.has(number) && !this.#versionProblems.has(number)) {
-			queueMicrotask(() => void this.loadVersion(number));
+		if (!known && !this.#loadingVersions.has(number)) {
+			const failure = this.#versionFailures.get(number);
+			if (!failure || Date.now() >= failure.again) queueMicrotask(() => void this.loadVersion(number));
 		}
 		return known;
+	}
+
+	/** Tries every failed read again whose wait is over: on a sign of life, such as a stream event. */
+	retryFailed(): void {
+		const now = Date.now();
+		if (this.#versionsFailure && now >= this.#versionsFailure.again) void this.loadVersions();
+		for (const [number, failure] of this.#versionFailures) {
+			if (now >= failure.again && failure.problem.status !== 404) void this.loadVersion(number);
+		}
+	}
+
+	/** Tries every failed read again at once. */
+	async retry(): Promise<void> {
+		const reads: Promise<unknown>[] = [];
+		if (this.problem && this.problem.status !== 404) reads.push(this.#fetchDetail());
+		if (this.#versionsFailure || !this.loaded) reads.push(this.loadVersions());
+		for (const number of this.#versionFailures.keys()) reads.push(this.loadVersion(number));
+		await Promise.all(reads);
 	}
 
 	versionProblem(number: number): Problem | undefined {
@@ -94,9 +161,17 @@ export class IntegrationStore {
 			const version = await this.#api.getVersion(this.id, number);
 			this.#versions.set(number, version);
 			this.#versionProblems.delete(number);
+			clearTimeout(this.#versionFailures.get(number)?.timer);
+			this.#versionFailures.delete(number);
 			return version;
 		} catch (error) {
-			this.#versionProblems.set(number, problemOf(error, 'The version cannot be read'));
+			if (this.#closed) return undefined;
+			const problem = problemOf(error, 'The version cannot be read');
+			this.#versionFailures.set(
+				number,
+				this.#failed(this.#versionFailures.get(number), problem, () => void this.loadVersion(number))
+			);
+			this.#versionProblems.set(number, problem);
 			return undefined;
 		} finally {
 			this.#loadingVersions.delete(number);
@@ -165,5 +240,7 @@ export class IntegrationStore {
 		this.#closed = true;
 		clearTimeout(this.#refreshTimer);
 		this.#refreshTimer = undefined;
+		clearTimeout(this.#versionsFailure?.timer);
+		for (const failure of this.#versionFailures.values()) clearTimeout(failure.timer);
 	}
 }

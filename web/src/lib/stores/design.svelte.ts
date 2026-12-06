@@ -1,8 +1,16 @@
 // DesignState ties together what the design view of one integration shows:
 // the view from the URL (canvas, selection, tab, revision), the stores of
 // the integration, and what follows from them (which revision is shown,
-// whether it is editable, its graph, diagnostics and change marks). It owns
-// no data of its own: the URL owns the view, the stores own the rest.
+// whether it is editable, its graph, diagnostics and change marks). The URL
+// owns the view and the stores own the data; what it holds itself is the
+// text of the source editor that is not applied yet, so that it survives a
+// change of selection or tab.
+//
+// A navigation that follows an answer (after Save, Discard or an edit)
+// happens only while the user is still where they started it: an
+// integration that was left, or another canvas, means they went elsewhere.
+// A change of selection or tab meanwhile is not elsewhere: such a navigation
+// only changes the revision of the view as it is then.
 
 import type { Edit, StepNode, FlowNode, VersionDetail } from '../api/types.ts';
 import { contentOf, shownOf, type Shown, type ShownContent } from '../design/shown.ts';
@@ -23,6 +31,17 @@ export interface DesignStateOptions {
 	view: () => View;
 	/** Goes to another URL of the app. */
 	navigate: Navigate;
+	/** Where the page is now: its path (the canvas). */
+	where: () => string;
+}
+
+/** Text of the source editor that is not applied yet, and what it was made from. */
+export interface SourceEdit {
+	/** The revision whose source it was taken from. */
+	revision: 'draft' | number;
+	/** The source it was taken from. */
+	base: string;
+	text: string;
 }
 
 export class DesignState {
@@ -31,6 +50,11 @@ export class DesignState {
 	readonly notes: NotesStore;
 	readonly #view: () => View;
 	readonly #navigate: Navigate;
+	readonly #where: () => string;
+	#closed = false;
+
+	/** The text of the source editor; `undefined` while it follows the source shown. */
+	sourceEdit = $state.raw<SourceEdit>();
 
 	readonly view: View = $derived.by(() => this.#view());
 	readonly subject: Subject = $derived.by(() => subjectOf(this.view));
@@ -38,9 +62,10 @@ export class DesignState {
 		shownOf({ asked: this.view.rev, draft: this.draft.draft, latest: this.integration.latest })
 	);
 	// Nothing is shown before the store knows whether there is a draft: the
-	// canvas would show the latest version and then jump to the draft.
+	// canvas would show the latest version and then jump to the draft, or,
+	// when the read failed, show a version as if there were no draft.
 	readonly content: ShownContent = $derived.by(() =>
-		this.draft.loaded || this.draft.problem
+		this.draft.loaded
 			? contentOf(this.shown, this.draft.draft, (number) => this.integration.version(number))
 			: { diagnostics: [] }
 	);
@@ -55,6 +80,41 @@ export class DesignState {
 		this.notes = options.notes;
 		this.#view = options.view;
 		this.#navigate = options.navigate;
+		this.#where = options.where;
+	}
+
+	/** Whether the source editor holds text that differs from what it was taken from. */
+	get sourceDirty(): boolean {
+		return this.sourceEdit !== undefined && this.sourceEdit.text !== this.sourceEdit.base;
+	}
+
+	/** Keeps the text of the source editor, taken from the source of `revision`. */
+	editSource(revision: 'draft' | number, base: string, text: string): void {
+		this.sourceEdit = { revision, base, text };
+	}
+
+	/** Lets the text of the source editor go: it follows the source shown again. */
+	discardSourceEdit(): void {
+		this.sourceEdit = undefined;
+	}
+
+	/**
+	 * A check for later: answers whether the user is still where they were
+	 * when it was made (the same integration, the same canvas).
+	 */
+	here(): () => boolean {
+		const start = this.#where();
+		return () => !this.#closed && this.#where() === start;
+	}
+
+	/** Whether the integration is still open. */
+	get alive(): boolean {
+		return !this.#closed;
+	}
+
+	/** The integration is left: no navigation of an answer that arrives later. */
+	close(): void {
+		this.#closed = true;
 	}
 
 	/** The source of what is shown: the draft's, or the version's. */
@@ -82,6 +142,7 @@ export class DesignState {
 
 	/** Goes to the view changed by `change`: a new history entry, or in place with `replace`. */
 	go(change: Partial<View>, options: { replace?: boolean } = {}): void {
+		if (this.#closed) return;
 		const next = this.href(change);
 		this.#navigate(next, options);
 	}
@@ -113,17 +174,19 @@ export class DesignState {
 	 */
 	async edit(edits: Edit[]): Promise<boolean> {
 		if (!this.shown.editable) return false;
+		const stillHere = this.here();
 		const applied = await this.draft.edit(edits, this.shown.baseVersion);
 		// A version was asked for by number; the draft made from it is what to show now.
-		if (applied && this.view.rev && this.view.rev !== 'draft') this.go({ rev: undefined }, { replace: true });
+		if (applied && stillHere() && this.view.rev && this.view.rev !== 'draft') this.go({ rev: undefined }, { replace: true });
 		return applied;
 	}
 
 	/** Replaces the source, making a draft from the version shown when there is none. */
 	async putSource(source: string): Promise<boolean> {
 		const base = this.shown.revision === 'draft' ? undefined : this.shown.revision;
+		const stillHere = this.here();
 		const applied = await this.draft.putSource(source, base);
-		if (applied && this.view.rev && this.view.rev !== 'draft') this.go({ rev: undefined }, { replace: true });
+		if (applied && stillHere() && this.view.rev && this.view.rev !== 'draft') this.go({ rev: undefined }, { replace: true });
 		return applied;
 	}
 }
