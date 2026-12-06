@@ -14,6 +14,8 @@ export function summaryOf(
 		desiredState: 'running',
 		state: 'running',
 		version: 1,
+		latestVersion: 1,
+		hasDraft: false,
 		replicas: { desired: 1, ready: 1 },
 		counters: { processed: 0, failed: 0, inFlight: 0 },
 		updatedAt: '2026-12-05T12:00:00Z',

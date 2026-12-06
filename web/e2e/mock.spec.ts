@@ -106,7 +106,7 @@ test.describe('the grid', () => {
 	test('shows the deployed version and ready over desired replicas', async ({ page }) => {
 		await openFleet(page);
 
-		await expect(tile(page, 'orders').locator('.foot')).toContainText('v7');
+		await expect(tile(page, 'ledger-sync').locator('.foot')).toContainText('v12');
 		await expect(tile(page, 'orders').getByTestId('replicas')).toHaveText('1/1 ready');
 		await expect(tile(page, 'edi-inbound').getByTestId('replicas')).toHaveText('0/1 ready');
 		await expect(tile(page, 'invoices').getByTestId('replicas')).toHaveText('0/0 ready');
@@ -584,11 +584,11 @@ test.describe('the keyboard', () => {
 		});
 	}
 
-	test('reaches the filter, the dock, then every Play and Stop, in that order', async ({ page }) => {
+	test('reaches the filter, the dock, then every tile\'s name and its Play or Stop, in that order', async ({ page }) => {
 		await openFleet(page);
 
 		const order: string[] = [];
-		for (let presses = 0; presses < 20; presses++) {
+		for (let presses = 0; presses < 30; presses++) {
 			const focused = await tab(page);
 			if (focused === 'body' || order.includes(focused)) break;
 			order.push(focused);
@@ -604,11 +604,18 @@ test.describe('the keyboard', () => {
 			'Stopped 1',
 			// Before the tiles: with hundreds of them, the dock is still one Tab away.
 			'Assistant',
+			// The name opens the integration.
+			'EDI inbound',
 			'Stop EDI inbound',
+			'Invoice export',
 			'Play Invoice export',
+			'Ledger sync',
 			'Stop Ledger sync',
+			'Orders intake',
 			'Stop Orders intake',
+			'Pricing feed',
 			'Stop Pricing feed',
+			'Ticker',
 			'Stop Ticker'
 		]);
 	});

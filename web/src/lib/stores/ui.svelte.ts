@@ -3,6 +3,11 @@
 // write to it, and so will the agent's UI directives in slice 3. The filter is
 // mirrored in the URL query (`?q=order&state=failed,degraded`), so that a link
 // reproduces the view.
+//
+// In the design view the selection is the URL itself (see design/view.ts).
+// What the URL does not hold is a request to move the focus: a diagnostic
+// that was clicked asks for the field of its option, or for its place in the
+// source. The field that can take it does, and clears the request.
 
 import type { IntegrationState, IntegrationSummary } from '../api/types.ts';
 
@@ -37,7 +42,18 @@ function canonical(states: Iterable<IntegrationState>): IntegrationState[] {
 	return STATES.filter((state) => wanted.has(state));
 }
 
+/** Where the focus should go: the field of an option of a step, or a place in the source. */
+export interface FocusRequest {
+	flow?: string;
+	step?: string;
+	option?: string;
+	line?: number;
+	col?: number;
+}
+
 export class UiStore {
+	/** A focus that is asked for and not taken yet. */
+	focus = $state.raw<FocusRequest>();
 	#query = $state('');
 	#states = $state.raw<readonly IntegrationState[]>([]);
 	readonly #mirror?: UrlMirror;

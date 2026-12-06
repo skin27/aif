@@ -124,3 +124,74 @@ describe('the client', () => {
 		await expect(api.stats('x')).rejects.toBe(abort);
 	});
 });
+
+describe('the client of slice 2', () => {
+	it('sends each call of the design view to its path, with its method and JSON body', async () => {
+		const fetch = answering(200, {});
+		const api = createApi(fetch);
+
+		await api.listVersions('orders');
+		await api.getVersion('orders', 2);
+		await api.putDraft('orders', { source: 'flow a {}' });
+		await api.editDraft('orders', { edits: [{ op: 'removeOption', flow: 'f', step: 's', option: 'o' }], baseVersion: 1 });
+		await api.saveDraft('orders', { message: 'Slower' });
+		await api.deploy('orders', { version: 2 });
+		await api.diff('orders', { from: '1', to: 'draft' });
+		await api.putNote('orders', { target: { flow: 'intake' }, markdown: 'Note' });
+		await api.listCatalog();
+		await api.getCatalogEntry('timer');
+
+		expect(fetch.mock.calls.map(([url, init]) => [init?.method, url, init?.body ?? null])).toEqual([
+			['GET', '/api/integrations/orders/versions', null],
+			['GET', '/api/integrations/orders/versions/2', null],
+			['PUT', '/api/integrations/orders/draft', '{"source":"flow a {}"}'],
+			['POST', '/api/integrations/orders/draft/edits', '{"edits":[{"op":"removeOption","flow":"f","step":"s","option":"o"}],"baseVersion":1}'],
+			['POST', '/api/integrations/orders/draft/save', '{"message":"Slower"}'],
+			['POST', '/api/integrations/orders/deploy', '{"version":2}'],
+			['GET', '/api/integrations/orders/diff?from=1&to=draft', null],
+			['PUT', '/api/integrations/orders/notes', '{"target":{"flow":"intake"},"markdown":"Note"}'],
+			['GET', '/api/catalog', null],
+			['GET', '/api/catalog/timer', null]
+		]);
+		expect(new Headers(fetch.mock.calls[2]?.[1]?.headers).get('Content-Type')).toBe('application/json');
+	});
+
+	it('deletes the draft and a note, the target of the note in the query', async () => {
+		const fetch = vi.fn(async (_input: string, _init?: RequestInit) => new Response(null, { status: 204 }));
+		const api = createApi(fetch);
+
+		await api.discardDraft('orders');
+		await api.deleteNote('orders', { flow: 'intake', step: 'tick' });
+
+		expect(fetch.mock.calls.map(([url, init]) => [init?.method, url])).toEqual([
+			['DELETE', '/api/integrations/orders/draft'],
+			['DELETE', '/api/integrations/orders/notes?flow=intake&step=tick']
+		]);
+	});
+
+	it('answers no draft for a 404 with code no-draft; another 404 is a missing integration', async () => {
+		const none = createApi(answering(404, { title: 'No draft', status: 404, code: 'no-draft' }, 'application/problem+json'));
+		expect(await none.getDraft('orders')).toBeUndefined();
+		const gone = createApi(answering(404, { title: 'Integration not found', status: 404 }, 'application/problem+json'));
+		expect(await problemOf(gone.getDraft('orders'))).toMatchObject({ status: 404, title: 'Integration not found' });
+		const down = createApi(answering(503, { title: 'Down', status: 503, code: 'workbench-unavailable' }, 'application/problem+json'));
+		expect(await problemOf(down.getDraft('orders'))).toMatchObject({ status: 503, code: 'workbench-unavailable' });
+	});
+
+	it('refuses a document over 1 MiB before it is sent', async () => {
+		const fetch = answering(200, {});
+		const problem = await problemOf(createApi(fetch).putDraft('orders', { source: 'x'.repeat(1024 * 1024 + 1) }));
+
+		expect(problem).toMatchObject({ status: 413, title: 'The document is too large' });
+		expect(fetch).not.toHaveBeenCalled();
+		await createApi(fetch).putDraft('orders', { source: 'é'.repeat(512 * 1024) });
+		expect(fetch).toHaveBeenCalledTimes(1);
+	});
+
+	it('keeps the diagnostics of a 422', async () => {
+		const body = { title: 'Invalid', status: 422, diagnostics: [{ severity: 'error', code: 'syntax-error', message: 'm' }] };
+		const problem = await problemOf(createApi(answering(422, body, 'application/problem+json')).saveDraft('orders', {}));
+
+		expect(problem.diagnostics).toHaveLength(1);
+	});
+});

@@ -4,6 +4,15 @@
 // that change state after a short delay, /stats, and /api/events with a
 // snapshot, deltas and pings. Node only, no dependencies.
 //
+// Slice 2: versions, a draft per integration, edits, save, discard, deploy,
+// diffs, notes and the catalog, built on the recorded fixtures of
+// api/fixtures. Integration `orders` is examples/orders.dil: its graph,
+// catalog and canonical text are the recorded answers. The other
+// integrations get a one-flow program each. An edit changes the options of
+// the graph in memory and prints the step's line again (see dil.mjs); an
+// option the catalog does not list is a diagnostic `unknown-option`; saving
+// makes a version; a diff is a line diff of the canonical texts.
+//
 //   node mock/server.mjs [--port 8080] [--host 127.0.0.1] [--static build]
 //
 // With --static it also serves the built app from that directory, as the
@@ -17,18 +26,59 @@
 //   DELETE /__mock/integrations/{id}           removes one
 //   POST   /__mock/stream                      {"up":false} drops the stream and refuses
 //                                              new ones; {"up":true} accepts them again
-//   POST   /__mock/fail-next                   {"status":503,"title":"...","detail":"..."}
-//                                              the next Play or Stop answers this Problem
+//   POST   /__mock/fail-next                   {"status":503,"title":"...","detail":"...",
+//                                               "code":"...","diagnostics":[...],"route":"..."}
+//                                              the next call of that route answers this
+//                                              Problem: `command` (Play or Stop, the
+//                                              default), `draft` (GET), `versions`,
+//                                              `version`, `catalog` (an entry), `diff`,
+//                                              `deploy` or `save`
+//   POST   /__mock/integrations/{id}/version   {"message":"..."} saves a version as if
+//                                              someone else did (a draft becomes stale)
 
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
+import { readFileSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import process from 'node:process';
+import {
+	canonicalOf,
+	changesOf,
+	invalidText,
+	lineDiff,
+	readGraph,
+	simpleProgram,
+	validate
+} from './dil.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const fixtures = path.resolve(here, '../../api/fixtures');
+const text = (file) => readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+const fixture = (name) => JSON.parse(readFileSync(path.join(fixtures, name), 'utf8'));
+
+/** The recorded answers for examples/orders.dil. */
+const ORDERS = {
+	graph: fixture('factory-graph-orders.json'),
+	canonical: text(path.join(fixtures, 'orders-canonical.dil')),
+	// The source as written, with its comments, when the example is there.
+	source: (() => {
+		try {
+			return text(path.resolve(here, '../../examples/orders.dil'));
+		} catch {
+			return text(path.join(fixtures, 'orders-canonical.dil'));
+		}
+	})()
+};
+const CATALOG = fixture('factory-catalog-orders.json');
+const CATALOG_LIST = fixture('factory-catalog-list.json');
+const REVISION = /^([1-9][0-9]*|draft)$/;
 
 const ID_PATTERN = /^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$/;
 const STATES = ['stopped', 'starting', 'running', 'degraded', 'failed', 'stopping'];
-const MAX_SOURCE_BYTES = 4 * 1024 * 1024;
+const MAX_SOURCE_BYTES = 1024 * 1024;
+const ROUTES = ['command', 'draft', 'versions', 'version', 'catalog', 'diff', 'deploy', 'save'];
 const MINUTE = 60_000;
 
 const CONTENT_TYPES = {
@@ -69,8 +119,8 @@ function hash(text) {
  */
 const SEED = [
 	{ id: 'ticker', name: 'Ticker', state: 'running', version: 1, rate: 1, steady: true, failShare: 0, busy: 0, processed: 1_284, failed: 0 },
-	{ id: 'orders', name: 'Orders intake', state: 'running', version: 7, rate: 38, failShare: 0.004, busy: 12, processed: 1_284_530, failed: 4_912 },
-	{ id: 'pricing', name: 'Pricing feed', state: 'running', version: 2, rate: 0.4, failShare: 0, busy: 1, processed: 8_412, failed: 3 },
+	{ id: 'orders', name: 'Orders intake', program: 'orders', state: 'running', version: 1, rate: 38, failShare: 0.004, busy: 12, processed: 1_284_530, failed: 4_912 },
+	{ id: 'pricing', name: 'Pricing feed', structured: true, state: 'running', version: 2, rate: 0.4, failShare: 0, busy: 1, processed: 8_412, failed: 3 },
 	{ id: 'invoices', name: 'Invoice export', state: 'stopped', version: 3, rate: 6, failShare: 0.01, busy: 4, processed: 48_210, failed: 127 },
 	{
 		id: 'ledger-sync',
@@ -108,7 +158,9 @@ export function createMock(options = {}) {
 	const tickMs = options.tickMs ?? 250;
 	const deltaMs = options.deltaMs ?? 1000;
 	const pingMs = options.pingMs ?? 15_000;
-	const transitionMs = options.transitionMs ?? 700;
+	// Longer than a delta period, so that a state in between (starting,
+	// stopping) always goes out in a delta before the state it ends in.
+	const transitionMs = options.transitionMs ?? Math.round(deltaMs * 1.3);
 	const staticDir = options.staticDir ? path.resolve(options.staticDir) : undefined;
 
 	/** @type {Map<string, any>} */
@@ -157,12 +209,55 @@ export function createMock(options = {}) {
 			restarts: spec.state === 'failed' ? 3 : 0,
 			startedAt: running ? iso(now - 2 * 3_600_000) : undefined,
 			history: new Map(),
-			timer: undefined
+			timer: undefined,
+			versions: versionsFor(spec, now),
+			draft: undefined,
+			notes: new Map()
 		};
 		settleReplicas(item);
 		seedHistory(item, now, spec.state);
 		fleet.set(item.id, item);
 		return item;
+	}
+
+	/**
+	 * The versions an integration starts with: `orders` has version 1 of
+	 * the example; another has versions 1 to its version, each a one-flow
+	 * program that ticks a little slower than the one before.
+	 */
+	function versionsFor(spec, now) {
+		const count = spec.version ?? 1;
+		const versions = [];
+		for (let number = 1; number <= count; number++) {
+			const createdAt = iso(now - (count - number + 1) * 24 * 3_600_000);
+			if (spec.program === 'orders') {
+				versions.push({ number, createdAt, author: 'human', source: ORDERS.source, canonical: ORDERS.canonical, graph: structuredClone(ORDERS.graph) });
+			} else {
+				const program = simpleProgram(spec.id, spec.name ?? spec.id, 1000 * number, spec.structured === true);
+				versions.push({
+					number,
+					createdAt,
+					author: 'human',
+					source: spec.source && number === count ? spec.source : program.canonical,
+					canonical: program.canonical,
+					graph: program.graph
+				});
+			}
+		}
+		if (count > 1) versions[count - 1].message = 'Tick a little slower';
+		return versions;
+	}
+
+	function latestOf(item) {
+		return item.versions[item.versions.length - 1];
+	}
+
+	function versionOf(item, number) {
+		return item.versions.find((version) => version.number === number);
+	}
+
+	function deployedOf(item) {
+		return versionOf(item, item.version) ?? latestOf(item);
 	}
 
 	function settleReplicas(item) {
@@ -231,6 +326,8 @@ export function createMock(options = {}) {
 			desiredState: item.desiredState,
 			state: item.state,
 			version: item.version,
+			latestVersion: latestOf(item).number,
+			hasDraft: item.draft !== undefined,
 			replicas: { ...item.replicas },
 			counters: { ...item.counters },
 			updatedAt: item.updatedAt
@@ -241,21 +338,41 @@ export function createMock(options = {}) {
 		return out;
 	}
 
+	/**
+	 * The share of the integration's messages a flow of it sees: an entry
+	 * flow all of them, `review` (the large orders) about half.
+	 */
+	function shareOf(flow) {
+		if (flow.entry) return 1;
+		return flow.id === 'review' ? 0.5 : 1;
+	}
+
 	function detail(item) {
 		const answering = item.state === 'running' || item.state === 'degraded';
-		const flow = {
-			id: 'main',
-			state: answering ? 'started' : 'unknown',
-			counters: { ...item.counters }
-		};
-		if (answering) flow.source = item.state === 'degraded' ? 'failed' : 'running';
-		if (item.lastProcessedAt !== undefined) flow.lastProcessedAt = item.lastProcessedAt;
-		if (item.lastFailedAt !== undefined) flow.lastFailedAt = item.lastFailedAt;
-		if (answering && item.counters.processed > 0) {
-			flow.meanDurationMs = 4.2;
-			flow.maxDurationMs = 61;
-			flow.lastDurationMs = 3.8;
-		}
+		const flows = deployedOf(item)
+			.graph.flows.map((node) => {
+				const share = shareOf(node);
+				const flow = {
+					id: node.id,
+					entry: node.entry,
+					state: answering ? 'started' : 'unknown',
+					counters: {
+						processed: Math.floor(item.counters.processed * share),
+						failed: node.entry ? item.counters.failed : 0,
+						inFlight: Math.round(item.counters.inFlight * share)
+					}
+				};
+				if (answering) flow.source = item.state === 'degraded' && node.entry ? 'failed' : 'running';
+				if (item.lastProcessedAt !== undefined) flow.lastProcessedAt = item.lastProcessedAt;
+				if (item.lastFailedAt !== undefined && node.entry) flow.lastFailedAt = item.lastFailedAt;
+				if (answering && item.counters.processed > 0) {
+					flow.meanDurationMs = 4.2;
+					flow.maxDurationMs = 61;
+					flow.lastDurationMs = 3.8;
+				}
+				return flow;
+			})
+			.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 		const instances = [];
 		if (item.desiredState === 'running' || item.state === 'stopping') {
 			const instance = {
@@ -272,7 +389,7 @@ export function createMock(options = {}) {
 			if (item.reason !== undefined) instance.reason = item.reason;
 			instances.push(instance);
 		}
-		return { ...summary(item), flows: [flow], instances, createdAt: item.createdAt };
+		return { ...summary(item), flows, instances, createdAt: item.createdAt };
 	}
 
 	function sorted() {
@@ -357,12 +474,13 @@ export function createMock(options = {}) {
 		for (const stream of streams) send(stream, 'fleet.delta', delta);
 	}
 
+	/** An event `ping` every `pingMs`, whatever else is sent. */
 	function ping() {
 		const now = Date.now();
 		for (const stream of streams) {
-			if (now - stream.lastWrite < pingMs) continue;
-			stream.write(': ping\n\n');
-			stream.lastWrite = now;
+			if (now - stream.lastPing < pingMs) continue;
+			stream.lastPing = now;
+			send(stream, 'ping', { at: iso(now) });
 		}
 	}
 
@@ -377,6 +495,7 @@ export function createMock(options = {}) {
 			'X-Accel-Buffering': 'no'
 		});
 		streams.add(response);
+		response.lastPing = Date.now();
 		request.on('close', () => streams.delete(response));
 		send(response, 'fleet.snapshot', { at: iso(), integrations: sorted().map(summary) });
 	}
@@ -398,13 +517,27 @@ export function createMock(options = {}) {
 		response.end(text);
 	}
 
-	function problem(response, status, title, detail) {
+	function problem(response, status, title, detail, extra = {}) {
 		const body = { title, status };
 		if (detail !== undefined) body.detail = detail;
+		Object.assign(body, extra);
 		json(response, status, body, 'application/problem+json');
 	}
 
-	async function readJson(request, limit = MAX_SOURCE_BYTES + 64 * 1024) {
+	/** Answers the failure a test queued for this route, if any; true when it did. */
+	function forced(response, route) {
+		const index = failNext.findIndex((failure) => failure.route === route);
+		if (index < 0) return false;
+		const [failure] = failNext.splice(index, 1);
+		const extra = {};
+		if (failure.code) extra.code = failure.code;
+		if (failure.diagnostics) extra.diagnostics = failure.diagnostics;
+		problem(response, failure.status, failure.title, failure.detail, extra);
+		return true;
+	}
+
+	// A JSON-escaped document of 1 MiB fits; the size rule is checked on the decoded source.
+	async function readJson(request, limit = 6 * MAX_SOURCE_BYTES + 64 * 1024) {
 		const chunks = [];
 		let size = 0;
 		for await (const chunk of request) {
@@ -430,17 +563,21 @@ export function createMock(options = {}) {
 		return id;
 	}
 
-	function stats(item, minutes) {
+	function stats(item, minutes, flowId) {
 		const thisMinute = Math.floor(Date.now() / MINUTE) * MINUTE;
+		// A flow sees its share of the messages; a flow no runtime reported, none.
+		const flow = flowId === null ? undefined : deployedOf(item).graph.flows.find((node) => node.id === flowId);
+		const share = flowId === null ? 1 : flow ? shareOf(flow) : 0;
+		const failShare = flowId === null || flow?.entry ? 1 : 0;
 		const buckets = [];
 		for (let back = minutes - 1; back >= 0; back--) {
 			const start = thisMinute - back * MINUTE;
 			const bucket = item.history.get(start);
 			buckets.push({
 				start: iso(start),
-				processed: bucket?.processed ?? 0,
-				failed: bucket?.failed ?? 0,
-				inFlightMax: bucket?.inFlightMax ?? 0
+				processed: Math.floor((bucket?.processed ?? 0) * share),
+				failed: Math.floor((bucket?.failed ?? 0) * failShare),
+				inFlightMax: Math.round((bucket?.inFlightMax ?? 0) * share)
 			});
 		}
 		return { bucketSeconds: 60, buckets };
@@ -457,6 +594,13 @@ export function createMock(options = {}) {
 		if (resource === 'events' && parts.length === 1 && method === 'GET') {
 			return openStream(request, response);
 		}
+		if (resource === 'catalog' && method === 'GET') {
+			if (parts.length === 1) return json(response, 200, CATALOG_LIST);
+			if (forced(response, 'catalog')) return;
+			const entry = parts.length === 2 ? CATALOG[parts[1]] : undefined;
+			if (!entry) return problem(response, 404, 'No such step', `The catalog has no step "${parts[1]}".`);
+			return json(response, 200, entry);
+		}
 		if (resource !== 'integrations') return problem(response, 404, 'Not found', `No route for ${url.pathname}.`);
 
 		if (parts.length === 1) {
@@ -471,8 +615,7 @@ export function createMock(options = {}) {
 		if (parts.length === 2 && method === 'GET') return json(response, 200, detail(item));
 
 		if (parts.length === 3 && (action === 'play' || action === 'stop') && method === 'POST') {
-			const forced = failNext.shift();
-			if (forced) return problem(response, forced.status, forced.title, forced.detail);
+			if (forced(response, 'command')) return;
 			if (action === 'play') play(item);
 			else stop(item);
 			return json(response, 202, summary(item));
@@ -484,7 +627,293 @@ export function createMock(options = {}) {
 			if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) {
 				return problem(response, 400, 'Invalid minutes', 'minutes must be a whole number from 1 to 1440.');
 			}
-			return json(response, 200, stats(item, minutes));
+			return json(response, 200, stats(item, minutes, url.searchParams.get('flow')));
+		}
+
+		return design(request, response, url, item, parts.slice(2), method);
+	}
+
+	// --- slice 2: versions, the draft, deploy, diff, notes -------------------
+
+	function invalid(response, status, title, detail, diagnostics) {
+		const body = { title, status, code: 'invalid-document' };
+		if (detail !== undefined) body.detail = detail;
+		if (diagnostics) body.diagnostics = diagnostics.slice(0, 200);
+		json(response, status, body, 'application/problem+json');
+	}
+
+	function sha256(text) {
+		return createHash('sha256').update(text).digest('hex');
+	}
+
+	function versionSummary(item, version) {
+		const out = {
+			number: version.number,
+			createdAt: version.createdAt,
+			author: version.author,
+			flowCount: version.graph.flows.length,
+			sha256: sha256(version.source),
+			deployed: version.number === item.version
+		};
+		if (version.message) out.message = version.message;
+		return out;
+	}
+
+	function versionDetail(item, version) {
+		return { ...versionSummary(item, version), source: version.source, canonical: version.canonical, graph: version.graph };
+	}
+
+	function draftOut(item) {
+		const draft = item.draft;
+		const out = { baseVersion: draft.baseVersion, source: draft.source, validation: draft.validation, updatedAt: draft.updatedAt };
+		if (draft.graph) {
+			out.graph = draft.graph;
+			const base = versionOf(item, draft.baseVersion);
+			if (base) out.changes = changesOf(base.graph, draft.graph);
+		}
+		return out;
+	}
+
+	/** Validates the draft again and marks it changed. */
+	function settleDraft(item) {
+		const draft = item.draft;
+		draft.updatedAt = iso();
+		draft.validation = draft.graph ? validate(draft.graph, draft.source, CATALOG, draft.updatedAt) : draft.validation;
+		touch(item);
+	}
+
+	/** A draft made from a version: the same text, graph and canonical form. */
+	function draftFrom(version) {
+		return {
+			baseVersion: version.number,
+			source: version.canonical,
+			canonical: version.canonical,
+			graph: structuredClone(version.graph),
+			validation: { valid: true, diagnostics: [], checkedAt: iso() },
+			updatedAt: iso()
+		};
+	}
+
+	function isScalar(value) {
+		return typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value));
+	}
+
+	/** The canonical text and graph of a revision, or undefined. */
+	function revision(item, name) {
+		if (name === 'draft') return item.draft ? { canonical: item.draft.canonical, graph: item.draft.graph } : undefined;
+		return versionOf(item, Number(name));
+	}
+
+	function deploy(item, number) {
+		if (item.version === number) return;
+		item.version = number;
+		if (item.desiredState === 'running') {
+			// The old runtime drains, the new one starts.
+			item.state = 'starting';
+			item.startedAt = undefined;
+			settleReplicas(item);
+			transition(item, 'running');
+		}
+		touch(item);
+	}
+
+	async function design(request, response, url, item, rest, method) {
+		const [what, sub] = rest;
+		let body = {};
+		if (method === 'POST' || method === 'PUT') {
+			try {
+				body = await readJson(request);
+			} catch (error) {
+				if (error.status === 413) return problem(response, 413, 'The document is too large', 'A source is at most 1 MiB.');
+				return problem(response, 400, 'Invalid request', error.message);
+			}
+			if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+				return problem(response, 400, 'Invalid request', 'The body is not an object.');
+			}
+		}
+
+		if (what === 'versions' && method === 'GET') {
+			if (forced(response, rest.length === 1 ? 'versions' : 'version')) return;
+			if (rest.length === 1) {
+				return json(response, 200, { versions: [...item.versions].reverse().map((version) => versionSummary(item, version)) });
+			}
+			const number = Number(sub);
+			const version = rest.length === 2 && Number.isInteger(number) ? versionOf(item, number) : undefined;
+			if (!version) return problem(response, 404, 'Version not found', `Integration "${item.id}" has no version ${sub}.`);
+			return json(response, 200, versionDetail(item, version));
+		}
+
+		if (what === 'draft' && rest.length === 1) {
+			if (method === 'GET') {
+				if (forced(response, 'draft')) return;
+				if (!item.draft) return problem(response, 404, 'No draft', `Integration "${item.id}" has no draft.`, { code: 'no-draft' });
+				return json(response, 200, draftOut(item));
+			}
+			if (method === 'DELETE') {
+				if (item.draft) {
+					item.draft = undefined;
+					touch(item);
+				}
+				response.writeHead(204, { 'Cache-Control': 'no-store' });
+				return response.end();
+			}
+			if (method === 'PUT') {
+				if (typeof body.source !== 'string') return problem(response, 400, 'Invalid source', 'source is required.');
+				if (Buffer.byteLength(body.source) > MAX_SOURCE_BYTES) {
+					return problem(response, 413, 'The document is too large', 'A source is at most 1 MiB.');
+				}
+				const baseNumber = item.draft?.baseVersion ?? body.baseVersion ?? latestOf(item).number;
+				const base = versionOf(item, baseNumber);
+				if (!base) return problem(response, 404, 'Version not found', `There is no version ${baseNumber}.`);
+				const read = readGraph(body.source, base.graph);
+				const at = iso();
+				const removed = read.graph ? changesOf(base.graph, read.graph) : undefined;
+				const somethingGone = removed && (removed.flowsRemoved.length > 0 || removed.steps.some((step) => step.change === 'removed'));
+				item.draft = {
+					baseVersion: base.number,
+					source: body.source,
+					// The mock prints no structure: a text with a step or flow less is its own canonical form.
+					canonical: read.graph && !somethingGone ? canonicalOf(read.graph, base.canonical) : body.source,
+					graph: read.graph,
+					validation: read.graph ? undefined : invalidText(read.problem, at),
+					updatedAt: at
+				};
+				settleDraft(item);
+				return json(response, 200, draftOut(item));
+			}
+		}
+
+		if (what === 'draft' && sub === 'edits' && rest.length === 2 && method === 'POST') {
+			const edits = body.edits;
+			if (!Array.isArray(edits) || edits.length < 1 || edits.length > 100) {
+				return problem(response, 400, 'Invalid edits', 'edits is a list of 1 to 100 edits.');
+			}
+			for (const edit of edits) {
+				const named = edit && typeof edit.flow === 'string' && typeof edit.step === 'string' && typeof edit.option === 'string';
+				const fine = named && (edit.op === 'removeOption' || (edit.op === 'setOption' && isScalar(edit.value)));
+				if (!fine) return problem(response, 400, 'Invalid edit', 'An edit is setOption (flow, step, option, value) or removeOption (flow, step, option).');
+			}
+			let draft = item.draft;
+			if (!draft) {
+				const base = versionOf(item, body.baseVersion ?? latestOf(item).number);
+				if (!base) return problem(response, 404, 'Version not found', `There is no version ${body.baseVersion}.`);
+				draft = draftFrom(base);
+			}
+			if (!draft.graph) {
+				return problem(response, 409, 'The draft does not parse', 'Fix its source first, or discard it.');
+			}
+			const graph = structuredClone(draft.graph);
+			for (const edit of edits) {
+				const step = graph.flows.find((flow) => flow.id === edit.flow)?.steps.find((candidate) => candidate.id === edit.step);
+				if (!step) {
+					return problem(response, 422, 'No such step', `The draft has no step "${edit.step}" in flow "${edit.flow}".`);
+				}
+				if (edit.op === 'setOption') step.options[edit.option] = edit.value;
+				else delete step.options[edit.option];
+			}
+			const canonical = canonicalOf(graph, draft.canonical);
+			item.draft = { ...draft, graph, canonical, source: canonical };
+			settleDraft(item);
+			return json(response, 200, draftOut(item));
+		}
+
+		if (what === 'draft' && sub === 'save' && rest.length === 2 && method === 'POST') {
+			if (forced(response, 'save')) return;
+			const draft = item.draft;
+			if (!draft) return problem(response, 404, 'No draft', `Integration "${item.id}" has no draft.`, { code: 'no-draft' });
+			if (body.message !== undefined && (typeof body.message !== 'string' || body.message.length > 500)) {
+				return problem(response, 400, 'Invalid message', 'message is text of at most 500 characters.');
+			}
+			const latest = latestOf(item);
+			if (draft.baseVersion !== latest.number) {
+				return problem(
+					response,
+					409,
+					'The draft is not based on the latest version',
+					`It was made from version ${draft.baseVersion}; version ${latest.number} was saved since.`,
+					{ code: 'stale-base' }
+				);
+			}
+			if (draft.canonical === latest.canonical) {
+				return problem(response, 409, 'The draft does not differ from its base version', 'There is nothing to save.', {
+					code: 'no-change'
+				});
+			}
+			const validation = draft.graph ? validate(draft.graph, draft.source, CATALOG, iso()) : draft.validation;
+			if (!validation.valid) {
+				return invalid(response, 422, 'The draft does not pass validation', undefined, validation.diagnostics);
+			}
+			const version = {
+				number: latest.number + 1,
+				createdAt: iso(),
+				author: 'human',
+				source: draft.source,
+				canonical: draft.canonical,
+				graph: draft.graph
+			};
+			if (body.message) version.message = body.message;
+			item.versions.push(version);
+			item.draft = undefined;
+			touch(item);
+			return json(response, 201, versionDetail(item, version));
+		}
+
+		if (what === 'deploy' && rest.length === 1 && method === 'POST') {
+			if (forced(response, 'deploy')) return;
+			const number = body.version;
+			if (!Number.isInteger(number) || number < 1) return problem(response, 400, 'Invalid version', 'version is a whole number from 1.');
+			if (!versionOf(item, number)) return problem(response, 404, 'Version not found', `There is no version ${number}.`);
+			deploy(item, number);
+			return json(response, 202, summary(item));
+		}
+
+		if (what === 'diff' && rest.length === 1 && method === 'GET') {
+			if (forced(response, 'diff')) return;
+			const from = url.searchParams.get('from');
+			const to = url.searchParams.get('to');
+			if (!from || !to || !REVISION.test(from) || !REVISION.test(to)) {
+				return problem(response, 400, 'Invalid revisions', 'from and to are each a version number or "draft".');
+			}
+			const a = revision(item, from);
+			const b = revision(item, to);
+			if (!a || !b) return problem(response, 404, 'Revision not found', `There is no revision ${!a ? from : to}.`);
+			const diff = { from, to, ...lineDiff(a.canonical, b.canonical) };
+			if (a.graph && b.graph) diff.changes = changesOf(a.graph, b.graph);
+			return json(response, 200, diff);
+		}
+
+		if (what === 'notes' && rest.length === 1) {
+			const keyOf = (target) => (target.flow ? (target.step ? `${target.flow}/${target.step}` : target.flow) : '');
+			if (method === 'GET') {
+				const notes = [...item.notes.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, note]) => note);
+				return json(response, 200, { notes });
+			}
+			if (method === 'PUT') {
+				const target = body.target;
+				const ok =
+					typeof target === 'object' &&
+					target !== null &&
+					(target.flow === undefined || typeof target.flow === 'string') &&
+					(target.step === undefined || (typeof target.step === 'string' && typeof target.flow === 'string'));
+				if (!ok) return problem(response, 400, 'Invalid target', 'A target is {}, {flow} or {flow, step}.');
+				if (typeof body.markdown !== 'string' || body.markdown.length < 1 || body.markdown.length > 65536) {
+					return problem(response, 400, 'Invalid note', 'markdown is 1 to 65536 characters.');
+				}
+				const clean = {};
+				if (target.flow) clean.flow = target.flow;
+				if (target.flow && target.step) clean.step = target.step;
+				const note = { target: clean, markdown: body.markdown, author: 'human', updatedAt: iso() };
+				item.notes.set(keyOf(clean), note);
+				return json(response, 200, note);
+			}
+			if (method === 'DELETE') {
+				const flow = url.searchParams.get('flow') ?? undefined;
+				const step = url.searchParams.get('step') ?? undefined;
+				if (step && !flow) return problem(response, 400, 'Invalid target', 'step needs flow.');
+				item.notes.delete(keyOf({ flow, step }));
+				response.writeHead(204, { 'Cache-Control': 'no-store' });
+				return response.end();
+			}
 		}
 
 		return problem(response, 404, 'Not found', `No route for ${method} ${url.pathname}.`);
@@ -495,7 +924,7 @@ export function createMock(options = {}) {
 		try {
 			body = await readJson(request);
 		} catch (error) {
-			if (error.status === 413) return problem(response, 413, 'The document is too large', 'A source is at most 4 MiB.');
+			if (error.status === 413) return problem(response, 413, 'The document is too large', 'A source is at most 1 MiB.');
 			return problem(response, 400, 'Invalid request', error.message);
 		}
 		const { name, source } = body;
@@ -504,14 +933,20 @@ export function createMock(options = {}) {
 		}
 		if (typeof source !== 'string') return problem(response, 400, 'Invalid source', 'source is required.');
 		if (Buffer.byteLength(source) > MAX_SOURCE_BYTES) {
-			return problem(response, 413, 'The document is too large', 'A source is at most 4 MiB.');
+			return problem(response, 413, 'The document is too large', 'A source is at most 1 MiB.');
 		}
 		const id = body.id ?? deriveId(name);
 		if (typeof id !== 'string' || !ID_PATTERN.test(id)) {
 			return problem(response, 400, 'Invalid id', 'An id is a DNS label: lowercase letters, digits and hyphens.');
 		}
 		if (fleet.has(id)) return problem(response, 409, 'The integration exists', `There is already an integration "${id}".`);
-		const item = add({ id, name, state: 'stopped', version: 1, rate: 1 });
+		// The mock's whole validation of a new document: it must have a flow.
+		if (!/\bflow\b/.test(source)) {
+			return invalid(response, 422, 'The document does not pass validation', undefined, [
+				{ severity: 'error', code: 'syntax-error', message: 'the document has no flow', line: 1, col: 1 }
+			]);
+		}
+		const item = add({ id, name, state: 'stopped', version: 1, rate: 1, source });
 		item.history.clear();
 		item.createdAt = iso();
 		touch(item);
@@ -538,10 +973,15 @@ export function createMock(options = {}) {
 			return json(response, 200, { up: streamUp });
 		}
 		if (parts[0] === 'fail-next' && method === 'POST') {
+			const route = body.route ?? 'command';
+			if (!ROUTES.includes(route)) return problem(response, 400, 'Invalid route', `route is one of ${ROUTES.join(', ')}.`);
 			failNext.push({
+				route,
 				status: Number.isInteger(body.status) ? body.status : 500,
 				title: typeof body.title === 'string' ? body.title : 'The mock was told to fail',
-				detail: typeof body.detail === 'string' ? body.detail : undefined
+				detail: typeof body.detail === 'string' ? body.detail : undefined,
+				code: typeof body.code === 'string' ? body.code : undefined,
+				diagnostics: Array.isArray(body.diagnostics) ? body.diagnostics : undefined
 			});
 			return json(response, 200, { queued: failNext.length });
 		}
@@ -557,6 +997,19 @@ export function createMock(options = {}) {
 				return json(response, 200, summary(created));
 			}
 			if (!item) return problem(response, 404, 'Integration not found');
+			if (parts.length === 3 && parts[2] === 'version' && method === 'POST') {
+				// Someone else saves a version: the latest, with one option changed.
+				const latest = latestOf(item);
+				const graph = structuredClone(latest.graph);
+				const step = graph.flows[0]?.steps[0];
+				if (step) step.options.period = (Number(step.options.period) || 1000) + 1;
+				const canonical = canonicalOf(graph, latest.canonical);
+				const version = { number: latest.number + 1, createdAt: iso(), author: 'human', source: canonical, canonical, graph };
+				if (typeof body.message === 'string') version.message = body.message;
+				item.versions.push(version);
+				touch(item);
+				return json(response, 200, versionSummary(item, version));
+			}
 			if (parts.length === 2 && method === 'DELETE') {
 				clearTimeout(item.timer);
 				fleet.delete(id);

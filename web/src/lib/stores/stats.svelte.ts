@@ -1,11 +1,22 @@
 // StatsStore owns the per-minute series behind the sparklines. A tile watches
 // its integration while it is on screen: the series is fetched at once and
 // then refreshed on one shared timer, a few requests at a time, so that a
-// wall of tiles does not become a wall of requests.
+// wall of tiles does not become a wall of requests. The sidebar of the design
+// view watches an integration, or one of its flows, the same way.
 
 import { SvelteMap } from 'svelte/reactivity';
 import type { Api } from '../api/client.ts';
 import type { StatsSeries } from '../api/types.ts';
+
+/** The key of a series: an integration id (a DNS label, never with a `/`), or `id/flow`. */
+function keyOf(id: string, flow?: string): string {
+	return flow === undefined ? id : `${id}/${flow}`;
+}
+
+function parts(key: string): { id: string; flow?: string } {
+	const slash = key.indexOf('/');
+	return slash < 0 ? { id: key } : { id: key.slice(0, slash), flow: key.slice(slash + 1) };
+}
 
 export interface StatsStoreOptions {
 	api: Pick<Api, 'stats'>;
@@ -39,28 +50,29 @@ export class StatsStore {
 		this.#hidden = options.hidden ?? (() => false);
 	}
 
-	/** The last series fetched for an integration, or `undefined` before the first answer. */
-	get(id: string): StatsSeries | undefined {
-		return this.#series.get(id);
+	/** The last series fetched for an integration (or a flow of it), or `undefined` before the first answer. */
+	get(id: string, flow?: string): StatsSeries | undefined {
+		return this.#series.get(keyOf(id, flow));
 	}
 
 	/**
 	 * Starts keeping the series of an integration fresh. Returns the function
 	 * that stops it; the series fetched so far is kept for the next watcher.
 	 */
-	watch(id: string): () => void {
-		const count = this.#watchers.get(id) ?? 0;
-		this.#watchers.set(id, count + 1);
-		if (count === 0) void this.#load(id);
+	watch(id: string, flow?: string): () => void {
+		const key = keyOf(id, flow);
+		const count = this.#watchers.get(key) ?? 0;
+		this.#watchers.set(key, count + 1);
+		if (count === 0) void this.#load(key);
 		this.#timer ??= setInterval(() => void this.refresh(), this.#refreshEvery);
 
 		let watching = true;
 		return () => {
 			if (!watching) return;
 			watching = false;
-			const left = (this.#watchers.get(id) ?? 1) - 1;
-			if (left > 0) this.#watchers.set(id, left);
-			else this.#watchers.delete(id);
+			const left = (this.#watchers.get(key) ?? 1) - 1;
+			if (left > 0) this.#watchers.set(key, left);
+			else this.#watchers.delete(key);
 			if (this.#watchers.size === 0) {
 				clearInterval(this.#timer);
 				this.#timer = undefined;
@@ -83,21 +95,23 @@ export class StatsStore {
 	/** Forgets the series of integrations that are gone. */
 	retain(ids: Iterable<string>): void {
 		const keep = new Set(ids);
-		for (const id of [...this.#series.keys()]) {
-			if (!keep.has(id)) this.#series.delete(id);
+		for (const key of [...this.#series.keys()]) {
+			if (!keep.has(parts(key).id)) this.#series.delete(key);
 		}
 	}
 
-	async #load(id: string): Promise<void> {
-		if (this.#loading.has(id)) return;
-		this.#loading.add(id);
+	async #load(key: string): Promise<void> {
+		if (this.#loading.has(key)) return;
+		this.#loading.add(key);
+		const { id, flow } = parts(key);
 		try {
-			this.#series.set(id, await this.#api.stats(id, { minutes: this.#minutes }));
+			const query = flow === undefined ? { minutes: this.#minutes } : { minutes: this.#minutes, flow };
+			this.#series.set(key, await this.#api.stats(id, query));
 		} catch {
 			// The last series stays. An unreachable Factory is the banner's story,
 			// and an integration that is gone loses its tile.
 		} finally {
-			this.#loading.delete(id);
+			this.#loading.delete(key);
 		}
 	}
 }
