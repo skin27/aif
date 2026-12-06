@@ -10,6 +10,17 @@
 	const changes = getChanges();
 
 	const count = $derived(changes.pending.length);
+	// Until the list was read, the number is not known: nothing pretends it is 0.
+	const known = $derived(changes.loaded);
+	const label = $derived(
+		!known
+			? changes.loadProblem
+				? 'Waiting for approval: not known, the list cannot be read'
+				: 'Waiting for approval: not known yet'
+			: count === 1
+				? 'Waiting for approval: 1 change request'
+				: `Waiting for approval: ${count} change requests`
+	);
 	const recent = $derived(changes.decided.slice(0, 10));
 
 	let dialog: HTMLDialogElement | undefined = $state();
@@ -31,16 +42,17 @@
 	class:waiting={count > 0}
 	onclick={show}
 	aria-haspopup="dialog"
-	aria-label={count === 1 ? 'Waiting for approval: 1 change request' : `Waiting for approval: ${count} change requests`}
+	aria-label={label}
 	data-testid="approvals"
-	data-count={count}
+	data-count={known ? count : undefined}
+	data-known={known ? '' : undefined}
 >
 	<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
 		<path d="M8 1.5 14.5 4v4c0 3.6-2.8 5.8-6.5 6.5C4.3 13.8 1.5 11.6 1.5 8V4z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" />
 		{#if count > 0}<path d="M8 5v3.6M8 10.8v.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />{/if}
 	</svg>
 	<span class="words">Waiting for approval</span>
-	<span class="count" data-testid="approvals-count">{count}</span>
+	<span class="count" data-testid="approvals-count">{known ? count : changes.loadProblem ? '!' : '…'}</span>
 </button>
 
 <dialog
@@ -56,9 +68,14 @@
 	</header>
 	{#if open}
 		{#if changes.loadProblem}
-			<p class="problem" role="alert">The change requests cannot be read: {describeProblem(changes.loadProblem)}</p>
+			<div class="problem" role="alert" data-testid="approvals-problem">
+				<p>The change requests cannot be read: {describeProblem(changes.loadProblem)}</p>
+				<button type="button" class="btn small" onclick={() => changes.load()}>Try again</button>
+			</div>
 		{/if}
-		{#if count === 0}
+		{#if !known && count === 0}
+			{#if !changes.loadProblem}<p class="note" data-testid="approvals-loading">Reading the change requests…</p>{/if}
+		{:else if count === 0}
 			<p class="note" data-testid="approvals-none">Nothing waits for approval.</p>
 		{:else}
 			<ul class="cards" aria-label="Pending change requests">
@@ -186,6 +203,10 @@
 	}
 
 	.problem {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px 10px;
 		margin: 10px 14px 0;
 		padding: 5px 8px;
 		background: var(--bad-wash);

@@ -9,6 +9,12 @@
 // A change request goes from pending to decided once and never back: an
 // event that says pending about one already decided is older news, and is
 // dropped.
+//
+// The list and `change.updated` leave the review's diff out, to stay small;
+// only the change request itself (`GET /api/changes/{id}`) carries it. So a
+// copy without a diff never takes away a diff this page has, and the store
+// knows which change requests it has read whole: for those, no diff means
+// there is none (nothing deployed yet, or both versions equal).
 
 import { ApiError, type Api } from '../api/client.ts';
 import type { ChangeRequest, Problem } from '../api/types.ts';
@@ -59,6 +65,8 @@ export class ChangesStore {
 	#byId = $state.raw<ReadonlyMap<string, ChangeRequest>>(new Map());
 	#busy = $state.raw<ReadonlyMap<string, Decision>>(new Map());
 	#problems = $state.raw<ReadonlyMap<string, DecisionProblem>>(new Map());
+	/** The change requests read whole, diff included when there is one. */
+	#whole = $state.raw<ReadonlySet<string>>(new Set());
 
 	/** The change requests that wait for a human, newest first. */
 	readonly pending: ChangeRequest[] = $derived(
@@ -135,6 +143,7 @@ export class ChangesStore {
 		const fetching = this.#api.getChangeRequest(id).then(
 			(change) => {
 				this.take(change);
+				if (!this.#whole.has(id)) this.#whole = new Set(this.#whole).add(id);
 				return this.get(id);
 			},
 			() => undefined
@@ -144,15 +153,25 @@ export class ChangesStore {
 		return fetching;
 	}
 
+	/** Whether the change request was read whole: then a review without a diff has none. */
+	whole(id: string): boolean {
+		return this.#whole.has(id) || this.#byId.get(id)?.review.diff !== undefined;
+	}
+
 	/** A change request known here, or read when it is not. */
 	ensure(id: string): void {
 		if (!this.#byId.has(id)) void this.fetch(id);
 	}
 
 	/** Takes in what the Factory says a change request is now. */
-	take(change: ChangeRequest): void {
-		const known = this.#byId.get(change.id);
-		if (known && known.status !== 'pending' && change.status === 'pending') return;
+	take(incoming: ChangeRequest): void {
+		const known = this.#byId.get(incoming.id);
+		if (known && known.status !== 'pending' && incoming.status === 'pending') return;
+		// A copy without the diff (the list, an event) keeps the diff already here.
+		const change =
+			known?.review.diff && !incoming.review.diff && known.payloadHash === incoming.payloadHash
+				? { ...incoming, review: { ...incoming.review, diff: known.review.diff } }
+				: incoming;
 		if (known && JSON.stringify(known) === JSON.stringify(change)) return;
 		this.#byId = new Map(this.#byId).set(change.id, change);
 		if (change.status !== 'pending' && known?.status !== change.status) {
@@ -160,11 +179,9 @@ export class ChangesStore {
 		}
 	}
 
-	/** Approves a change request as it is shown: with the hash of what was shown. */
-	approve(id: string): Promise<void> {
-		const shown = this.#byId.get(id);
-		if (!shown) return Promise.resolve();
-		return this.#decide(id, 'approve', () => this.#api.approveChangeRequest(id, { payloadHash: shown.payloadHash }));
+	/** Approves a change request with the hash of what was shown: the card passes the hash it rendered. */
+	approve(id: string, payloadHash: string): Promise<void> {
+		return this.#decide(id, 'approve', () => this.#api.approveChangeRequest(id, { payloadHash }));
 	}
 
 	/** Rejects a change request, with a reason when one is given. */

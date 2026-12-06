@@ -23,7 +23,7 @@
 </script>
 
 <script lang="ts">
-	import { tick } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import type { ChangeRequest } from '#lib/api/types.ts';
 	import DiagnosticList from '#lib/components/design/DiagnosticList.svelte';
 	import DiffLines from '#lib/components/design/DiffLines.svelte';
@@ -36,7 +36,8 @@
 	// assistant proposes it (in its words, as text), what the integration is
 	// now, and for a deploy the versions, the diff, the validation, the tests
 	// and the capabilities, the new ones marked. Approve sends the hash of the
-	// change as shown here; Reject takes a reason.
+	// change as rendered here; Reject takes a reason. The same change may show
+	// in the chat and in the panel at once: ids are this card's own.
 	interface Props {
 		change: ChangeRequest;
 	}
@@ -45,6 +46,8 @@
 
 	const changes = getChanges();
 	const fleet = getFleet();
+	const uid = $props.id();
+	const ids = { title: `${uid}-title`, reason: `${uid}-reason` };
 
 	const review = $derived(change.review);
 	const summary = $derived(fleet.get(change.integration));
@@ -60,6 +63,42 @@
 	let reason = $state('');
 	let reasonBox: HTMLTextAreaElement | undefined = $state();
 	let rejectButton: HTMLButtonElement | undefined = $state();
+	let card: HTMLElement | undefined = $state();
+	let outcome: HTMLElement | undefined = $state();
+	let problemBox: HTMLElement | undefined = $state();
+
+	// What the human first saw of it here. A proposal is fixed once made; if
+	// what is shown changes all the same, the card says so before Approve.
+	// The diff is left out: it is read later, and is not a change of the proposal.
+	const proposalOf = (shown: ChangeRequest) =>
+		JSON.stringify([shown.payloadHash, shown.title, { ...shown.review, diff: undefined }]);
+	const seen = untrack(() => proposalOf(change));
+	const changedSinceSeen = $derived(pending && proposalOf(change) !== seen);
+
+	// The list and the fleet stream leave the diff out: it is read when asked for.
+	const whole = $derived(changes.whole(change.id));
+	let diffFailed = $state(false);
+
+	async function readDiff() {
+		if (review.diff || whole) return;
+		diffFailed = false;
+		const read = await changes.fetch(change.id);
+		if (!read) diffFailed = true;
+	}
+
+	/** After a decision made here, the focus goes to what came of it. */
+	async function focusAfterDecision() {
+		await tick();
+		if (changes.problem(change.id)) problemBox?.focus();
+		else if (outcome) outcome.focus();
+		else card?.focus();
+	}
+
+	async function approve() {
+		// The hash of the change as this card renders it.
+		await changes.approve(change.id, change.payloadHash);
+		await focusAfterDecision();
+	}
 
 	async function startReject() {
 		rejecting = true;
@@ -74,12 +113,12 @@
 		rejectButton?.focus();
 	}
 
-	function reject(event: SubmitEvent) {
+	async function reject(event: SubmitEvent) {
 		event.preventDefault();
-		void changes.reject(change.id, reason).then(() => {
-			rejecting = false;
-			reason = '';
-		});
+		await changes.reject(change.id, reason);
+		rejecting = false;
+		reason = '';
+		await focusAfterDecision();
 	}
 
 	const decidedAt = $derived(change.decidedAt ? new Date(change.decidedAt) : undefined);
@@ -90,10 +129,12 @@
 	data-testid="approval-card"
 	data-change={change.id}
 	data-status={change.status}
-	aria-labelledby="change-{change.id}-title"
+	aria-labelledby={ids.title}
+	tabindex="-1"
+	bind:this={card}
 >
 	<header class="head">
-		<h3 id="change-{change.id}-title" data-testid="card-title">{change.title}</h3>
+		<h3 id={ids.title} data-testid="card-title">{change.title}</h3>
 		<span class="status" data-testid="card-status">
 			<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
 				{#if change.status === 'pending'}
@@ -131,6 +172,12 @@
 				<dd data-testid="card-target">{STATE_LABEL[target]}</dd>
 			</div>
 		{/if}
+		{#if change.kind === 'play' && review.toVersion !== undefined}
+			<div>
+				<dt>Version</dt>
+				<dd data-testid="card-versions">v{review.toVersion}, deployed</dd>
+			</div>
+		{/if}
 		{#if change.kind === 'deploy'}
 			<div>
 				<dt>Version</dt>
@@ -150,14 +197,30 @@
 		</figure>
 	{/if}
 
-	{#if change.kind === 'deploy'}
-		{#if review.diff}
-			<details class="section" data-testid="card-diff">
-				<summary>Diff <span class="muted">+{review.diff.added} −{review.diff.removed}</span></summary>
-				<DiffLines diff={review.diff} />
-			</details>
-		{:else}
-			<p class="section muted" data-testid="card-diff-none">No diff: nothing is deployed yet, or both versions are equal.</p>
+	{#if change.kind === 'deploy' || change.kind === 'play'}
+		{#if change.kind === 'deploy'}
+			{#if review.diff || !whole}
+				<details class="section" data-testid="card-diff" ontoggle={(event) => event.currentTarget.open && readDiff()}>
+					<summary>Diff {#if review.diff}<span class="muted">+{review.diff.added} −{review.diff.removed}</span>{/if}</summary>
+					{#if review.diff}
+						{#if review.diff.truncated}
+							<p class="muted" data-testid="card-diff-truncated">
+								Cut at {review.diff.lines.length} lines; in all {review.diff.added} added and {review.diff.removed} removed.
+							</p>
+						{/if}
+						<DiffLines diff={review.diff} />
+					{:else if diffFailed}
+						<p class="muted" role="alert" data-testid="card-diff-problem">
+							The diff cannot be read.
+							<button type="button" class="btn quiet small" onclick={readDiff}>Try again</button>
+						</p>
+					{:else}
+						<p class="muted" data-testid="card-diff-reading">Reading the diff…</p>
+					{/if}
+				</details>
+			{:else}
+				<p class="section muted" data-testid="card-diff-none">No diff: nothing is deployed yet, or both versions are equal.</p>
+			{/if}
 		{/if}
 
 		{#if review.validation}
@@ -170,9 +233,16 @@
 					<DiagnosticList diagnostics={review.validation.diagnostics} label="Diagnostics of v{review.toVersion ?? change.version}" />
 				{/if}
 			</section>
+		{:else}
+			<section class="section" data-testid="card-validation" aria-label="Validation">
+				<h4>Validation</h4>
+				<p class="absent">No validation was run.</p>
+			</section>
 		{/if}
 
-		{#if review.tests}
+		{#if change.kind === 'play'}
+			<!-- A start runs what is deployed: there is no test report for it. -->
+		{:else if review.tests}
 			<section class="section" data-testid="card-tests" aria-label="Tests">
 				<h4>Tests</h4>
 				{#if review.tests.total === 0}
@@ -195,6 +265,11 @@
 						</ul>
 					{/if}
 				{/if}
+			</section>
+		{:else}
+			<section class="section" data-testid="card-tests" aria-label="Tests">
+				<h4>Tests</h4>
+				<p class="absent" data-testid="card-tests-none">No test report.</p>
 			</section>
 		{/if}
 
@@ -222,8 +297,14 @@
 		</section>
 	{/if}
 
+	{#if changedSinceSeen}
+		<p class="changed" role="status" data-testid="card-changed">
+			This proposal changed since you opened it. Read it again before you decide.
+		</p>
+	{/if}
+
 	{#if problem}
-		<div class="problem" role="alert" data-testid="card-problem">
+		<div class="problem" role="alert" tabindex="-1" bind:this={problemBox} data-testid="card-problem">
 			<p>
 				{problem.decision === 'approve' ? 'Not approved' : 'Not rejected'}: {describeProblem(problem)}
 			</p>
@@ -234,12 +315,12 @@
 	{#if pending}
 		{#if rejecting}
 			<form class="reject" onsubmit={reject}>
-				<label for="reason-{change.id}">Why not? <span class="muted">(optional, the assistant is told)</span></label>
+				<label for={ids.reason}>Why not? <span class="muted">(optional, the assistant is told)</span></label>
 				<textarea
-					id="reason-{change.id}"
+					id={ids.reason}
 					class="input"
 					rows="2"
-					maxlength="2000"
+					maxlength="500"
 					bind:value={reason}
 					bind:this={reasonBox}
 					onkeydown={(event) => {
@@ -270,7 +351,7 @@
 				<button
 					type="button"
 					class="btn primary"
-					onclick={() => changes.approve(change.id)}
+					onclick={approve}
 					disabled={busy !== undefined}
 					aria-busy={busy === 'approve'}
 					data-testid="approve"
@@ -280,7 +361,7 @@
 			</div>
 		{/if}
 	{:else}
-		<p class="outcome" data-testid="card-outcome">
+		<p class="outcome" tabindex="-1" bind:this={outcome} data-testid="card-outcome">
 			{CHANGE_STATUS_LABEL[change.status]}{decidedAt ? ` at ${decidedAt.toLocaleTimeString('en-GB')}` : ''}{change.outcome ? `: ${change.outcome}` : '.'}
 		</p>
 	{/if}
@@ -499,6 +580,23 @@
 
 	.reject textarea {
 		font-family: var(--font);
+	}
+
+	.absent {
+		font-weight: 600;
+	}
+
+	.changed {
+		padding: 5px 8px;
+		font-weight: 600;
+		background: var(--warn-wash);
+		border-left: 2px solid var(--warn);
+	}
+
+	.card:focus-visible,
+	.outcome:focus-visible,
+	.problem:focus-visible {
+		outline-offset: 2px;
 	}
 
 	.outcome {

@@ -57,11 +57,11 @@ describe('the change requests', () => {
 		expect(store.decided.map((change) => change.id)).toEqual(['c1']);
 	});
 
-	it('approve sends the hash of what was shown, and takes the answer', async () => {
+	it('approve sends the hash the card rendered, not what the store holds by then, and takes the answer', async () => {
 		const calls = api();
 		const store = new ChangesStore(calls);
-		store.take(changeOf('c1'));
-		await store.approve('c1');
+		store.take(changeOf('c1', { payloadHash: 'newer' }));
+		await store.approve('c1', 'hash-c1');
 
 		expect(calls.approveChangeRequest).toHaveBeenCalledWith('c1', { payloadHash: 'hash-c1' });
 		expect(store.get('c1')).toMatchObject({ status: 'executed', outcome: 'Deployed v2.' });
@@ -90,10 +90,32 @@ describe('the change requests', () => {
 		});
 		const store = new ChangesStore(calls);
 		store.take(changeOf('c1'));
-		await store.approve('c1');
+		await store.approve('c1', 'hash-c1');
 
 		expect(store.problem('c1')).toEqual({ decision: 'approve', status: 409, title: 'The change request is stale', detail: 'orders moved on.' });
 		expect(store.get('c1')?.status).toBe('stale');
+	});
+
+	it('a copy without the diff (the list, an event) never takes away a diff on screen', async () => {
+		const diff = { from: '1', to: '2', lines: [{ op: 'add' as const, text: 'x', newLine: 1 }], added: 1, removed: 0 };
+		const withDiff = changeOf('c1', { review: { ...changeOf('c1').review, diff } });
+		const calls = api({ getChangeRequest: vi.fn(async () => withDiff) });
+		const store = new ChangesStore(calls);
+		store.take(changeOf('c1'));
+		// Not read whole yet: no diff does not mean there is none.
+		expect(store.whole('c1')).toBe(false);
+
+		await store.fetch('c1');
+		expect(store.get('c1')?.review.diff).toEqual(diff);
+		store.take(changeOf('c1', { status: 'executed', decidedAt: AT }));
+		expect(store.get('c1')?.review.diff).toEqual(diff);
+		expect(store.get('c1')?.status).toBe('executed');
+
+		// Read whole without a diff: there is none.
+		const plain = new ChangesStore(api());
+		await plain.fetch('c2');
+		expect(plain.whole('c2')).toBe(true);
+		expect(plain.get('c2')?.review.diff).toBeUndefined();
 	});
 
 	it('tells its listeners when one is decided, once', () => {
@@ -127,7 +149,7 @@ describe('the fleet stream', () => {
 		expect(second.changes.pending.map((change) => change.id)).toEqual(['c1']);
 
 		// Approved in the first page: its answer, then the event to everyone.
-		await first.changes.approve('c1');
+		await first.changes.approve('c1', 'hash-c1');
 		expect(first.changes.get('c1')?.status).toBe('executed');
 		expect(second.changes.get('c1')?.status).toBe('pending');
 		const decided = changeOf('c1', { status: 'executed', decidedAt: AT, outcome: 'Deployed v2.' });
@@ -162,17 +184,27 @@ describe('the fleet stream', () => {
 		fleet.disconnect();
 	});
 
-	it('an event of another stream than the current one is ignored, and the subscription can stop', () => {
+	it('an event of a stream that was replaced is ignored, and a subscription can stop', async () => {
 		const sources = fakeEventSources();
-		const fleet = new FleetStore({ eventSource: sources.open });
+		const fleet = new FleetStore({ eventSource: sources.open, retry: { first: 1, longest: 1 } });
 		const seen: object[] = [];
 		const stop = fleet.subscribe('change.updated', (data) => seen.push(data));
 		fleet.connect();
-		sources.latest.emit('change.updated', { id: 'a' });
-		stop();
-		sources.latest.emit('change.updated', { id: 'b' });
+		const first = sources.latest;
+		first.emit('change.updated', { id: 'a' });
 
-		expect(seen).toEqual([{ id: 'a' }]);
+		// The first stream gives up; a second one is opened.
+		first.fail(true);
+		await vi.waitFor(() => expect(sources.sources).toHaveLength(2));
+		const second = sources.latest;
+		expect(second).not.toBe(first);
+		first.emit('change.updated', { id: 'from the old stream' });
+		second.emit('change.updated', { id: 'b' });
+		expect(seen).toEqual([{ id: 'a' }, { id: 'b' }]);
+
+		stop();
+		second.emit('change.updated', { id: 'c' });
+		expect(seen).toEqual([{ id: 'a' }, { id: 'b' }]);
 		fleet.disconnect();
 	});
 });
