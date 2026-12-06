@@ -1,0 +1,508 @@
+<script module lang="ts">
+	import type { Capability, ChangeStatus } from '#lib/api/types.ts';
+
+	export const CHANGE_STATUS_LABEL: Record<ChangeStatus, string> = {
+		pending: 'Waiting for approval',
+		executed: 'Executed',
+		failed: 'Failed',
+		rejected: 'Rejected',
+		stale: 'Stale'
+	};
+
+	const capabilityKey = (capability: Capability) =>
+		`${capability.kind}\u0000${capability.target}\u0000${capability.flow ?? ''}\u0000${capability.step ?? ''}`;
+
+	/** The capabilities, each marked when the deployed version does not have it. */
+	export function markCapabilities(all: readonly Capability[], added: readonly Capability[]) {
+		const isNew = new Set(added.map(capabilityKey));
+		const listed = all.map((capability) => ({ capability, added: isNew.has(capabilityKey(capability)) }));
+		const known = new Set(all.map(capabilityKey));
+		for (const capability of added) if (!known.has(capabilityKey(capability))) listed.push({ capability, added: true });
+		return listed;
+	}
+</script>
+
+<script lang="ts">
+	import { tick } from 'svelte';
+	import type { ChangeRequest } from '#lib/api/types.ts';
+	import DiagnosticList from '#lib/components/design/DiagnosticList.svelte';
+	import DiffLines from '#lib/components/design/DiffLines.svelte';
+	import StateBadge from '#lib/components/StateBadge.svelte';
+	import { describeProblem } from '#lib/problem.ts';
+	import { STATE_LABEL } from '#lib/states.ts';
+	import { getChanges, getFleet } from '#lib/stores/context.ts';
+
+	// A change request as the human decides on it: what it would do, why the
+	// assistant proposes it (in its words, as text), what the integration is
+	// now, and for a deploy the versions, the diff, the validation, the tests
+	// and the capabilities, the new ones marked. Approve sends the hash of the
+	// change as shown here; Reject takes a reason.
+	interface Props {
+		change: ChangeRequest;
+	}
+
+	let { change }: Props = $props();
+
+	const changes = getChanges();
+	const fleet = getFleet();
+
+	const review = $derived(change.review);
+	const summary = $derived(fleet.get(change.integration));
+	const name = $derived(summary?.name ?? change.integration);
+	const busy = $derived(changes.busy(change.id));
+	const problem = $derived(changes.problem(change.id));
+	const pending = $derived(change.status === 'pending');
+	const capabilities = $derived(markCapabilities(review.capabilities, review.capabilitiesAdded));
+	const failures = $derived((review.tests?.results ?? []).filter((result) => !result.passed));
+	const target = $derived(change.kind === 'play' ? 'running' : change.kind === 'stop' ? 'stopped' : undefined);
+
+	let rejecting = $state(false);
+	let reason = $state('');
+	let reasonBox: HTMLTextAreaElement | undefined = $state();
+	let rejectButton: HTMLButtonElement | undefined = $state();
+
+	async function startReject() {
+		rejecting = true;
+		await tick();
+		reasonBox?.focus();
+	}
+
+	async function cancelReject() {
+		rejecting = false;
+		reason = '';
+		await tick();
+		rejectButton?.focus();
+	}
+
+	function reject(event: SubmitEvent) {
+		event.preventDefault();
+		void changes.reject(change.id, reason).then(() => {
+			rejecting = false;
+			reason = '';
+		});
+	}
+
+	const decidedAt = $derived(change.decidedAt ? new Date(change.decidedAt) : undefined);
+</script>
+
+<article
+	class="card"
+	data-testid="approval-card"
+	data-change={change.id}
+	data-status={change.status}
+	aria-labelledby="change-{change.id}-title"
+>
+	<header class="head">
+		<h3 id="change-{change.id}-title" data-testid="card-title">{change.title}</h3>
+		<span class="status" data-testid="card-status">
+			<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+				{#if change.status === 'pending'}
+					<circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="2" /><path d="M8 5v3.3l2 1.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+				{:else if change.status === 'executed'}
+					<path d="m3 8.5 3.2 3L13 4.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+				{:else if change.status === 'rejected'}
+					<circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="2" /><path d="m4.3 11.7 7.4-7.4" stroke="currentColor" stroke-width="2" />
+				{:else if change.status === 'stale'}
+					<path d="M2 8a6 6 0 1 0 2-4.5M2 2.5V6h3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+				{:else}
+					<path d="m4 4 8 8m0-8-8 8" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" />
+				{/if}
+			</svg>
+			{CHANGE_STATUS_LABEL[change.status]}
+		</span>
+	</header>
+
+	<dl class="facts">
+		<div>
+			<dt>Now</dt>
+			<dd data-testid="card-state">
+				{#if summary}
+					<StateBadge state={summary.state} still />
+					<span class="muted">{name}, v{summary.version} deployed</span>
+				{:else}
+					<StateBadge state={review.state} still />
+					<span class="muted">{name}, when it was proposed</span>
+				{/if}
+			</dd>
+		</div>
+		{#if target}
+			<div>
+				<dt>Would be</dt>
+				<dd data-testid="card-target">{STATE_LABEL[target]}</dd>
+			</div>
+		{/if}
+		{#if change.kind === 'deploy'}
+			<div>
+				<dt>Version</dt>
+				<dd data-testid="card-versions">
+					{review.fromVersion !== undefined ? `v${review.fromVersion}` : 'nothing deployed'}
+					<span aria-hidden="true">→</span><span class="sr-only">to</span>
+					v{review.toVersion ?? change.version}
+				</dd>
+			</div>
+		{/if}
+	</dl>
+
+	{#if change.rationale}
+		<figure class="rationale">
+			<figcaption>The assistant's words</figcaption>
+			<blockquote data-testid="card-rationale">{change.rationale}</blockquote>
+		</figure>
+	{/if}
+
+	{#if change.kind === 'deploy'}
+		{#if review.diff}
+			<details class="section" data-testid="card-diff">
+				<summary>Diff <span class="muted">+{review.diff.added} −{review.diff.removed}</span></summary>
+				<DiffLines diff={review.diff} />
+			</details>
+		{:else}
+			<p class="section muted" data-testid="card-diff-none">No diff: nothing is deployed yet, or both versions are equal.</p>
+		{/if}
+
+		{#if review.validation}
+			<section class="section" data-testid="card-validation" aria-label="Validation">
+				<h4>Validation</h4>
+				<p>
+					{review.validation.valid ? 'Valid' : 'Not valid'}{#if review.validation.error}: {review.validation.error}{/if}
+				</p>
+				{#if review.validation.diagnostics.length > 0}
+					<DiagnosticList diagnostics={review.validation.diagnostics} label="Diagnostics of v{review.toVersion ?? change.version}" />
+				{/if}
+			</section>
+		{/if}
+
+		{#if review.tests}
+			<section class="section" data-testid="card-tests" aria-label="Tests">
+				<h4>Tests</h4>
+				{#if review.tests.total === 0}
+					<p class="muted">The document has no tests.</p>
+				{:else}
+					<p data-testid="card-test-counts">
+						{review.tests.passed} passed, {review.tests.failed} failed, of {review.tests.total}
+					</p>
+					{#if failures.length > 0}
+						<ul class="failures">
+							{#each failures as result, index (index)}
+								<li data-testid="card-test-failure">
+									<span class="mark" aria-hidden="true">✗</span>
+									<strong>{result.name}</strong>{#if result.flow}{' '}<span class="muted">in {result.flow}</span>{/if}
+									{#each result.failures ?? [] as failure, failureIndex (failureIndex)}
+										<span class="failure">{failure}</span>
+									{/each}
+								</li>
+							{/each}
+						</ul>
+					{/if}
+				{/if}
+			</section>
+		{/if}
+
+		<section class="section" data-testid="card-capabilities" aria-label="Capabilities">
+			<h4>Capabilities</h4>
+			{#if capabilities.length === 0}
+				<p class="muted">It touches nothing outside its process.</p>
+			{:else}
+				<p class="muted">
+					{review.capabilitiesAdded.length === 0
+						? 'None is new compared with the deployed version.'
+						: `${review.capabilitiesAdded.length} new compared with the deployed version.`}
+				</p>
+				<ul class="capabilities">
+					{#each capabilities as { capability, added }, index (index)}
+						<li data-testid="card-capability" data-new={added ? '' : undefined}>
+							{#if added}<span class="new">new</span>{/if}
+							<code>{capability.kind}</code>
+							<span class="target">{capability.target}</span>
+							{#if capability.flow}<span class="muted">{capability.step ? `${capability.flow} / ${capability.step}` : capability.flow}</span>{/if}
+						</li>
+					{/each}
+				</ul>
+			{/if}
+		</section>
+	{/if}
+
+	{#if problem}
+		<div class="problem" role="alert" data-testid="card-problem">
+			<p>
+				{problem.decision === 'approve' ? 'Not approved' : 'Not rejected'}: {describeProblem(problem)}
+			</p>
+			<button type="button" class="btn quiet small" onclick={() => changes.dismissProblem(change.id)}>Dismiss</button>
+		</div>
+	{/if}
+
+	{#if pending}
+		{#if rejecting}
+			<form class="reject" onsubmit={reject}>
+				<label for="reason-{change.id}">Why not? <span class="muted">(optional, the assistant is told)</span></label>
+				<textarea
+					id="reason-{change.id}"
+					class="input"
+					rows="2"
+					maxlength="2000"
+					bind:value={reason}
+					bind:this={reasonBox}
+					onkeydown={(event) => {
+						if (event.key === 'Escape') {
+							event.preventDefault();
+							void cancelReject();
+						}
+					}}
+					data-testid="reject-reason"
+				></textarea>
+				<div class="actions">
+					<button type="button" class="btn quiet" onclick={cancelReject}>Cancel</button>
+					<button type="submit" class="btn" disabled={busy !== undefined} aria-busy={busy === 'reject'} data-testid="confirm-reject">Reject</button>
+				</div>
+			</form>
+		{:else}
+			<div class="actions">
+				<button
+					type="button"
+					class="btn"
+					bind:this={rejectButton}
+					onclick={startReject}
+					disabled={busy !== undefined}
+					data-testid="reject"
+				>
+					Reject…
+				</button>
+				<button
+					type="button"
+					class="btn primary"
+					onclick={() => changes.approve(change.id)}
+					disabled={busy !== undefined}
+					aria-busy={busy === 'approve'}
+					data-testid="approve"
+				>
+					{busy === 'approve' ? 'Approving…' : 'Approve'}
+				</button>
+			</div>
+		{/if}
+	{:else}
+		<p class="outcome" data-testid="card-outcome">
+			{CHANGE_STATUS_LABEL[change.status]}{decidedAt ? ` at ${decidedAt.toLocaleTimeString('en-GB')}` : ''}{change.outcome ? `: ${change.outcome}` : '.'}
+		</p>
+	{/if}
+</article>
+
+<style>
+	.card {
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		padding: 10px 11px;
+		font-size: 0.85rem;
+		background: var(--surface);
+		border: 1px solid var(--line-strong);
+		border-radius: var(--radius);
+	}
+
+	.card[data-status='pending'] {
+		border-color: var(--ink-2);
+		box-shadow: inset 3px 0 0 var(--warn);
+	}
+
+	.head {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: 4px 10px;
+	}
+
+	h3 {
+		font-size: 0.92rem;
+		font-weight: 650;
+		margin: 0;
+		overflow-wrap: anywhere;
+	}
+
+	h4 {
+		margin: 0 0 2px;
+		font-size: 0.7rem;
+		font-weight: 700;
+		letter-spacing: 0.05em;
+		text-transform: uppercase;
+		color: var(--ink-2);
+	}
+
+	.status {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		font-size: 0.78rem;
+		font-weight: 650;
+		white-space: nowrap;
+	}
+
+	.status svg {
+		color: var(--idle);
+	}
+
+	[data-status='pending'] .status svg {
+		color: var(--warn);
+	}
+
+	[data-status='executed'] .status svg {
+		color: var(--ok);
+	}
+
+	[data-status='failed'] .status svg,
+	[data-status='stale'] .status svg {
+		color: var(--bad);
+	}
+
+	.facts {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 4px 16px;
+		margin: 0;
+	}
+
+	.facts div {
+		display: flex;
+		align-items: baseline;
+		gap: 6px;
+	}
+
+	dt {
+		font-size: 0.7rem;
+		font-weight: 700;
+		letter-spacing: 0.05em;
+		text-transform: uppercase;
+		color: var(--ink-2);
+	}
+
+	dd {
+		display: inline-flex;
+		align-items: baseline;
+		gap: 5px;
+		margin: 0;
+	}
+
+	.muted {
+		color: var(--ink-2);
+	}
+
+	.rationale {
+		margin: 0;
+	}
+
+	figcaption {
+		font-size: 0.7rem;
+		font-weight: 700;
+		letter-spacing: 0.05em;
+		text-transform: uppercase;
+		color: var(--ink-2);
+	}
+
+	blockquote {
+		margin: 2px 0 0;
+		padding: 2px 0 2px 8px;
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+		border-left: 2px solid var(--line-strong);
+	}
+
+	.section {
+		margin: 0;
+	}
+
+	details > summary {
+		font-weight: 600;
+		cursor: pointer;
+	}
+
+	details[open] > summary {
+		margin-bottom: 4px;
+	}
+
+	.failures,
+	.capabilities {
+		display: flex;
+		flex-direction: column;
+		gap: 3px;
+	}
+
+	.failures li {
+		overflow-wrap: anywhere;
+	}
+
+	.mark {
+		color: var(--bad);
+		font-weight: 700;
+	}
+
+	.failure {
+		display: block;
+		padding-left: 14px;
+		font-family: var(--mono);
+		font-size: 0.76rem;
+		white-space: pre-wrap;
+	}
+
+	.capabilities li {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: 2px 6px;
+	}
+
+	.target {
+		font-family: var(--mono);
+		font-size: 0.8rem;
+		overflow-wrap: anywhere;
+	}
+
+	/* A word, framed: never colour alone. */
+	.new {
+		padding: 0 5px;
+		font-size: 0.68rem;
+		font-weight: 800;
+		letter-spacing: 0.05em;
+		text-transform: uppercase;
+		border: 1px solid var(--ink);
+		border-radius: 3px;
+	}
+
+	.problem {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px 10px;
+		padding: 5px 8px;
+		background: var(--bad-wash);
+		border-left: 2px solid var(--bad);
+	}
+
+	.problem p {
+		flex: 1;
+		min-width: 10rem;
+	}
+
+	.actions {
+		display: flex;
+		justify-content: flex-end;
+		gap: 8px;
+	}
+
+	.reject {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+	}
+
+	.reject label {
+		font-size: 0.82rem;
+	}
+
+	.reject textarea {
+		font-family: var(--font);
+	}
+
+	.outcome {
+		font-weight: 600;
+		overflow-wrap: anywhere;
+	}
+</style>

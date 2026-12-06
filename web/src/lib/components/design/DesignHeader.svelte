@@ -1,4 +1,5 @@
 <script lang="ts">
+	import ApprovalIndicator from '#lib/components/assistant/ApprovalIndicator.svelte';
 	import { getDesign, getFleet } from '#lib/stores/context.ts';
 
 	// The top of the design view: where you are (breadcrumbs), which revision
@@ -86,6 +87,8 @@
 		</button>
 		<span id="trace-later" class="later">Trace arrives in a later slice</span>
 	</div>
+
+	<ApprovalIndicator />
 
 	<p class="link" data-connection={fleet.connection} data-testid="connection">
 		<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">

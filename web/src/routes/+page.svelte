@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import type { IntegrationState } from '#lib/api/types.ts';
+	import ApprovalIndicator from '#lib/components/assistant/ApprovalIndicator.svelte';
 	import ChatDock from '#lib/components/ChatDock.svelte';
 	import ConnectionBanner from '#lib/components/ConnectionBanner.svelte';
 	import FilterBar from '#lib/components/FilterBar.svelte';
@@ -36,9 +37,6 @@
 		const ids = fleet.integrations.map((summary) => summary.id);
 		untrack(() => stats.retain(ids));
 	});
-
-	// The dock starts open where there is room for it.
-	let dockOpen = $state(window.matchMedia('(min-width: 75rem)').matches);
 </script>
 
 <svelte:head>
@@ -55,6 +53,8 @@
 		</h1>
 
 		<FilterBar {ui} {counts} total={fleet.integrations.length} shown={shown.length} />
+
+		<ApprovalIndicator />
 
 		<p
 			class="link"
@@ -78,7 +78,7 @@
 	<div class="work">
 		<!-- First in the page, last on the screen: the dock is one Tab away
 		     from the filter, not behind every tile. The grid puts it on the right. -->
-		<ChatDock bind:open={dockOpen} />
+		<ChatDock />
 
 		<main class="main" data-tile-scroller>
 			<ConnectionBanner
