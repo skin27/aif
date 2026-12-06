@@ -18,6 +18,7 @@ import (
 	"github.com/skin27/aif/internal/agent"
 	"github.com/skin27/aif/internal/agent/claude"
 	"github.com/skin27/aif/internal/api"
+	"github.com/skin27/aif/internal/auth"
 )
 
 // options is what `aif serve` was asked to do.
@@ -53,6 +54,37 @@ type options struct {
 	// starts a local one.
 	workbenchURL   string
 	workbenchToken string
+
+	// Authentication: with an OpenID Connect issuer the Factory runs in
+	// oidc mode, without one in open mode.
+	publicURL        string
+	oidcIssuer       string
+	oidcClientID     string
+	oidcClientSecret string
+	oidcRolesClaim   string
+	oidcRoles        roleFlag
+}
+
+// roleFlag is the repeatable --oidc-role role=group: the groups of the
+// issuer's roles claim that give a role.
+type roleFlag map[auth.Role][]string
+
+func (f *roleFlag) String() string { return fmt.Sprint(len(*f), " role mappings") }
+
+func (f *roleFlag) Set(value string) error {
+	role, group, ok := strings.Cut(value, "=")
+	if !ok || group == "" {
+		return errors.New("must be role=group")
+	}
+	r := auth.Role(role)
+	if !r.Valid() {
+		return fmt.Errorf("%q is not a role: viewer, operator, approver or admin", role)
+	}
+	if *f == nil {
+		*f = roleFlag{}
+	}
+	(*f)[r] = append((*f)[r], group)
+	return nil
 }
 
 // The orchestrators.
@@ -130,7 +162,12 @@ func parseServe(args []string, getenv func(string) string, stderr io.Writer) (op
 	flags.StringVar(&opts.difBin, "dif-bin", env("AIF_DIF_BIN", ""), "the dif executable that runs integrations (AIF_DIF_BIN)")
 	flags.StringVar(&opts.webDir, "web-dir", env("AIF_WEB_DIR", ""), "directory of the built web UI; without it a placeholder page is served (AIF_WEB_DIR)")
 	flags.DurationVar(&opts.pollInterval, "poll-interval", 2*time.Second, "how often every runtime is asked for its status")
-	flags.BoolVar(&opts.allowRemote, "allow-remote", false, "allow an address that is not loopback; the API has no authentication")
+	flags.BoolVar(&opts.allowRemote, "allow-remote", false, "allow an address that is not loopback; needs --oidc-issuer, so that remote users sign in")
+	flags.StringVar(&opts.publicURL, "public-url", env("AIF_PUBLIC_URL", ""), "the URL browsers reach the Factory at, such as https://aif.example; needed with --oidc-issuer (AIF_PUBLIC_URL)")
+	flags.StringVar(&opts.oidcIssuer, "oidc-issuer", env("AIF_OIDC_ISSUER", ""), "the OpenID Connect issuer users sign in with; without it the Factory runs in open mode, on loopback only (AIF_OIDC_ISSUER)")
+	flags.StringVar(&opts.oidcClientID, "oidc-client-id", env("AIF_OIDC_CLIENT_ID", ""), "the Factory's client id at the issuer; its secret, if it has one, is AIF_OIDC_CLIENT_SECRET or AIF_OIDC_CLIENT_SECRET_FILE (AIF_OIDC_CLIENT_ID)")
+	flags.StringVar(&opts.oidcRolesClaim, "oidc-roles-claim", env("AIF_OIDC_ROLES_CLAIM", "groups"), "the claim of the ID token that holds the user's groups (AIF_OIDC_ROLES_CLAIM)")
+	flags.Var(&opts.oidcRoles, "oidc-role", "role=group: members of the group get the role, one of viewer, operator, approver, admin, and the roles before it (repeatable)")
 	flags.Var(&seeds, "seed", "id=path: create the integration id from the DIL file at path, running, unless it exists (repeatable)")
 	flags.StringVar(&opts.agentModel, "agent-model", env("AIF_AGENT_MODEL", claude.DefaultModel), "the model of the assistant (AIF_AGENT_MODEL)")
 	flags.StringVar(&opts.agentEffort, "agent-effort", env("AIF_AGENT_EFFORT", claude.DefaultEffort), "the effort of the assistant: "+strings.Join(claude.Efforts, ", ")+" (AIF_AGENT_EFFORT)")
@@ -191,15 +228,64 @@ func parseServe(args []string, getenv func(string) string, stderr io.Writer) (op
 	if err := checkOrchestrator(&opts, getenv); err != nil {
 		return options{}, err
 	}
+	if err := checkAuth(&opts, getenv); err != nil {
+		return options{}, err
+	}
 	host, _, err := net.SplitHostPort(opts.addr)
 	if err != nil {
 		return options{}, fmt.Errorf("--addr %q: %w", opts.addr, err)
 	}
 	if !opts.allowRemote && !loopback(host) {
-		return options{}, fmt.Errorf("--addr %q is not a loopback address, and the API has no authentication: "+
-			"anyone who reaches it can run programs on this machine. Use 127.0.0.1, or give --allow-remote", opts.addr)
+		return options{}, fmt.Errorf("--addr %q is not a loopback address: anyone who reaches it could run programs on this machine. "+
+			"Use 127.0.0.1, or give --allow-remote with --oidc-issuer, so that users sign in", opts.addr)
 	}
 	return opts, nil
+}
+
+// checkAuth checks the options of authentication and reads the client's
+// secret. Remote access needs an issuer: the Factory does not start with
+// remote access and no authentication.
+func checkAuth(opts *options, getenv func(string) string) error {
+	if opts.oidcIssuer == "" {
+		switch {
+		case opts.allowRemote:
+			return errors.New("--allow-remote needs --oidc-issuer: the Factory does not take remote access without authentication")
+		case opts.oidcClientID != "":
+			return errors.New("--oidc-client-id needs --oidc-issuer")
+		case len(opts.oidcRoles) > 0:
+			return errors.New("--oidc-role needs --oidc-issuer")
+		}
+		return nil
+	}
+	if u, err := url.Parse(opts.oidcIssuer); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("--oidc-issuer %q: not an http or https URL", opts.oidcIssuer)
+	}
+	if opts.oidcClientID == "" {
+		return errors.New("--oidc-issuer needs --oidc-client-id")
+	}
+	if opts.publicURL == "" {
+		return errors.New("--oidc-issuer needs --public-url, the URL browsers reach the Factory at (its /auth/callback is the redirect URI)")
+	}
+	u, err := url.Parse(opts.publicURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || (u.Path != "" && u.Path != "/") ||
+		u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+		return fmt.Errorf("--public-url %q: must be scheme://host[:port], with http or https", opts.publicURL)
+	}
+	opts.publicURL = strings.TrimSuffix(opts.publicURL, "/")
+	if opts.oidcRolesClaim == "" {
+		return errors.New("--oidc-roles-claim: no claim given")
+	}
+	opts.oidcClientSecret = getenv("AIF_OIDC_CLIENT_SECRET")
+	if opts.oidcClientSecret == "" {
+		if path := getenv("AIF_OIDC_CLIENT_SECRET_FILE"); path != "" {
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				return fmt.Errorf("AIF_OIDC_CLIENT_SECRET_FILE: %w", err)
+			}
+			opts.oidcClientSecret = strings.TrimRight(string(raw), "\r\n")
+		}
+	}
+	return nil
 }
 
 // checkOrchestrator checks the options of the orchestrator and the

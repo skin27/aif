@@ -94,7 +94,7 @@ func TestTheAssistantRoutes(t *testing.T) {
 
 	rec := do(t, env.h, http.MethodPost, "/api/chat/sessions", "")
 	created := wantJSON(t, rec, http.StatusCreated)
-	wantKeys(t, "session", created, "id", "title", "createdAt", "updatedAt", "running", "tokensUsed", "tokenBudget")
+	wantKeys(t, "session", created, "id", "kind", "owner", "title", "createdAt", "updatedAt", "running", "tokensUsed", "tokenBudget")
 	id := created["id"].(string)
 	if created["title"] != "" || created["running"] != false || created["tokenBudget"] != float64(agent.DefaultBudget) {
 		t.Errorf("created = %v", created)
@@ -187,7 +187,7 @@ func TestATurnIsStreamedAsTheContractSays(t *testing.T) {
 			}
 		case "change.created":
 			c := e.data["change"].(map[string]any)
-			wantKeys(t, "change", c, "id", "integration", "kind", "version", "status", "title", "rationale", "payloadHash", "review", "sessionId", "createdAt")
+			wantKeys(t, "change", c, "id", "integration", "kind", "version", "status", "title", "rationale", "payloadHash", "review", "sessionId", "requestedBy", "createdAt")
 			review := c["review"].(map[string]any)
 			wantKeys(t, "review", review, "state", "fromVersion", "toVersion", "diff", "validation", "tests", "capabilities", "capabilitiesAdded")
 			wantKeys(t, "tests", review["tests"].(map[string]any), "total", "passed", "failed", "results")
@@ -379,7 +379,7 @@ func TestTheChangeRoutes(t *testing.T) {
 			stop = m
 		}
 	}
-	wantKeys(t, "stop", stop, "id", "integration", "kind", "status", "title", "rationale", "payloadHash", "review", "sessionId", "createdAt")
+	wantKeys(t, "stop", stop, "id", "integration", "kind", "status", "title", "rationale", "payloadHash", "review", "sessionId", "requestedBy", "createdAt")
 	wantKeys(t, "review of a stop", stop["review"].(map[string]any), "state", "capabilities", "capabilitiesAdded")
 	for _, q := range []string{"?status=nope", "?integration=Not+An+Id", "?status=pending&status=failed"} {
 		problemOf(t, do(t, env.h, http.MethodGet, "/api/changes"+q, ""), http.StatusBadRequest)
@@ -516,7 +516,7 @@ func TestChatUpdatedFollowsTheConversations(t *testing.T) {
 	)
 	id := env.session(t)
 	created := nextEvent(t, events, "chat.updated")
-	wantKeys(t, "chat.updated", created, "id", "title", "createdAt", "updatedAt", "running", "tokensUsed", "tokenBudget")
+	wantKeys(t, "chat.updated", created, "id", "kind", "owner", "title", "createdAt", "updatedAt", "running", "tokensUsed", "tokenBudget")
 	if created["id"] != id || created["running"] != false {
 		t.Errorf("created = %v", created)
 	}

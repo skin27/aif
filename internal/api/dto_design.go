@@ -1,8 +1,10 @@
 package api
 
 import (
+	"cmp"
 	"encoding/json"
 
+	"github.com/skin27/aif/internal/auth"
 	"github.com/skin27/aif/internal/design"
 	"github.com/skin27/aif/internal/dil"
 	"github.com/skin27/aif/internal/workbench"
@@ -72,13 +74,14 @@ type graph struct {
 }
 
 type versionSummary struct {
-	Number    int    `json:"number"`
-	CreatedAt utc    `json:"createdAt"`
-	Author    string `json:"author"`
-	Message   string `json:"message,omitempty"`
-	FlowCount int    `json:"flowCount"`
-	SHA256    string `json:"sha256"`
-	Deployed  bool   `json:"deployed"`
+	Number    int     `json:"number"`
+	CreatedAt utc     `json:"createdAt"`
+	Author    string  `json:"author"`
+	Message   string  `json:"message,omitempty"`
+	FlowCount int     `json:"flowCount"`
+	SHA256    string  `json:"sha256"`
+	Deployed  bool    `json:"deployed"`
+	By        userRef `json:"by"`
 }
 
 type versionDetail struct {
@@ -168,6 +171,7 @@ type note struct {
 	Target    target `json:"target"`
 	Markdown  string `json:"markdown"`
 	Author    string `json:"author"`
+	By        string `json:"by"`
 	UpdatedAt utc    `json:"updatedAt"`
 }
 
@@ -296,7 +300,7 @@ func nonNil(s []string) []string {
 func versionSummaryView(v design.Version) versionSummary {
 	return versionSummary{
 		Number: v.Number, CreatedAt: utc(v.CreatedAt), Author: v.Author, Message: v.Message,
-		FlowCount: v.FlowCount, SHA256: v.SHA256, Deployed: v.Deployed,
+		FlowCount: v.FlowCount, SHA256: v.SHA256, Deployed: v.Deployed, By: userRefOf(v.ByID, v.ByName),
 	}
 }
 
@@ -322,7 +326,7 @@ func diffView(d design.Diff) diff {
 }
 
 func noteView(n design.Note) note {
-	out := note{Markdown: n.Markdown, Author: n.Author, UpdatedAt: utc(n.UpdatedAt)}
+	out := note{Markdown: n.Markdown, Author: n.Author, By: cmp.Or(n.By, auth.Local.Name), UpdatedAt: utc(n.UpdatedAt)}
 	if n.Flow != "" {
 		flow := n.Flow
 		out.Target.Flow = &flow

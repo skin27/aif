@@ -176,7 +176,8 @@ func draftTools() []*tool {
 		{
 			name: "set_note", tier: TierDraft,
 			description: "Write the note of an integration, a flow or a step, as Markdown, marked as written by the " +
-				"assistant. It replaces the note there. Use it to leave findings for people.",
+				"assistant. It replaces a note of an agent there, never one written by a person, which stays. Use it to leave " +
+				"findings for people.",
 			input: object([]string{"integration", "markdown"}, map[string]*schema{
 				"integration": idSchema(),
 				"flow":        str("The flow; leave out for a note on the integration.", 200),
@@ -462,7 +463,7 @@ func propose(kind string) func(ctx context.Context, c *call) (any, error) {
 		}
 		ch, err := c.deps.changes.Propose(ctx, changes.Proposal{
 			Kind: kind, Integration: in.Integration, Version: in.Version, Replicas: in.Replicas, Rationale: strings.TrimSpace(in.Rationale),
-			SessionID: c.session, ToolUseID: c.toolUse,
+			SessionID: c.session, ToolUseID: c.toolUse, RequestedBy: c.requester,
 		})
 		if err != nil {
 			return nil, err

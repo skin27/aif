@@ -5,8 +5,13 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/skin27/aif/internal/auth"
 	"github.com/skin27/aif/internal/store"
 )
+
+// ErrHumanNote is returned when an agent would replace a note written by a
+// person, which no agent ever does.
+var ErrHumanNote = errors.New("the note there was written by a person, and an agent never replaces it")
 
 // Notes returns every note of an integration, sorted by flow and step.
 func (s *Service) Notes(ctx context.Context, id string) ([]Note, error) {
@@ -19,9 +24,17 @@ func (s *Service) Notes(ctx context.Context, id string) ([]Note, error) {
 	}
 	out := make([]Note, 0, len(notes))
 	for _, n := range notes {
-		out = append(out, Note{Flow: n.Flow, Step: n.Step, Markdown: n.Markdown, Author: n.Author, UpdatedAt: n.UpdatedAt})
+		out = append(out, Note{Flow: n.Flow, Step: n.Step, Markdown: n.Markdown, Author: n.Author, UpdatedAt: n.UpdatedAt, By: byName(n.By)})
 	}
 	return out, nil
+}
+
+// byName is who a note was written for: as kept, local when nothing was.
+func byName(name string) string {
+	if name == "" {
+		return auth.Local.Name
+	}
+	return name
 }
 
 // PutNote sets the note of a target, written by a person: the integration
@@ -30,25 +43,50 @@ func (s *Service) PutNote(ctx context.Context, id, flow, step, markdown string) 
 	return s.PutNoteBy(ctx, id, flow, step, markdown, AuthorHuman)
 }
 
-// PutNoteBy is PutNote by an author: AuthorHuman or AuthorAI.
+// PutNoteBy is PutNote by an author: AuthorHuman or AuthorAI. It is written
+// for the user the context acts for. A note of AuthorAI never replaces one
+// of a person: that is ErrHumanNote, and the note stays.
 func (s *Service) PutNoteBy(ctx context.Context, id, flow, step, markdown, author string) (Note, error) {
 	if author != AuthorHuman && author != AuthorAI {
 		return Note{}, fmt.Errorf("a note's author is %s or %s, not %q", AuthorHuman, AuthorAI, author)
 	}
+	if author == AuthorAI {
+		return s.PutAgentNote(ctx, id, flow, step, markdown, "")
+	}
+	return s.putNote(ctx, id, flow, step, markdown, author, "")
+}
+
+// PutAgentNote writes the note of a target for an agent (author ai, by the
+// user the context acts for), unless the target has a note of a person
+// (ErrHumanNote), or, when onlyBy is not empty, a note by anyone but onlyBy
+// (ErrHumanNote too): the sentinel writes over its own notes only.
+func (s *Service) PutAgentNote(ctx context.Context, id, flow, step, markdown, onlyBy string) (Note, error) {
+	return s.putNote(ctx, id, flow, step, markdown, AuthorAI, onlyBy)
+}
+
+func (s *Service) putNote(ctx context.Context, id, flow, step, markdown, author, onlyBy string) (Note, error) {
 	if step != "" && flow == "" {
 		return Note{}, errors.New("a note on a step needs its flow")
 	}
 	if _, err := s.integration(id); err != nil {
 		return Note{}, err
 	}
-	n := store.Note{IntegrationID: id, Flow: flow, Step: step, Markdown: markdown, Author: author, UpdatedAt: s.now()}
-	if err := s.cfg.Store.PutNote(ctx, n); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return Note{}, notFound("there is no integration %s", id)
-		}
+	n := store.Note{IntegrationID: id, Flow: flow, Step: step, Markdown: markdown, Author: author, UpdatedAt: s.now(), By: auth.Actor(ctx).Name}
+	var err error
+	if author == AuthorAI {
+		err = s.cfg.Store.PutAgentNote(ctx, n, onlyBy)
+	} else {
+		err = s.cfg.Store.PutNote(ctx, n)
+	}
+	switch {
+	case errors.Is(err, store.ErrNoteProtected):
+		return Note{}, ErrHumanNote
+	case errors.Is(err, store.ErrNotFound):
+		return Note{}, notFound("there is no integration %s", id)
+	case err != nil:
 		return Note{}, err
 	}
-	return Note{Flow: flow, Step: step, Markdown: markdown, Author: n.Author, UpdatedAt: n.UpdatedAt}, nil
+	return Note{Flow: flow, Step: step, Markdown: markdown, Author: n.Author, UpdatedAt: n.UpdatedAt, By: byName(n.By)}, nil
 }
 
 // DeleteNote deletes the note of a target, if there is one.

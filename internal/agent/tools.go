@@ -78,6 +78,10 @@ type call struct {
 	input   json.RawMessage
 	deps    *deps
 
+	// requester is who a mutate tool proposes for; zero in a conversation,
+	// where it is the assistant for the user the context acts for.
+	requester changes.Requester
+
 	summary   string
 	directive *UIDirective
 	change    *changes.Change
@@ -233,6 +237,9 @@ func failed(err error) *toolError {
 		return &toolError{Message: refused.Op, Detail: data(refused.Detail, 1000)}
 	case errors.As(err, &proposal):
 		return &toolError{Message: "not proposed: " + proposal.Reason}
+	case errors.Is(err, design.ErrHumanNote):
+		return &toolError{Message: "not written: the note there was written by a person, and an agent never replaces or deletes it; " +
+			"it stays as it is. Leave your finding in your answer, or on another target that has no note of a person"}
 	case errors.Is(err, design.ErrTooLarge):
 		return &toolError{Message: "the document is too large: it may be at most 512 KiB"}
 	case errors.Is(err, design.ErrTimeout):

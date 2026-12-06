@@ -1,11 +1,13 @@
 package design
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"strconv"
 
+	"github.com/skin27/aif/internal/auth"
 	"github.com/skin27/aif/internal/dil"
 	"github.com/skin27/aif/internal/fleet"
 	"github.com/skin27/aif/internal/store"
@@ -172,7 +174,16 @@ func versionOf(h store.VersionHead, deployed int) Version {
 	return Version{
 		Number: h.Number, CreatedAt: h.CreatedAt, Author: h.Author, Message: h.Message,
 		FlowCount: h.FlowCount, SHA256: h.SHA256, Deployed: h.Number == deployed,
+		ByID: byID(h.ByID), ByName: byName(cmp.Or(h.ByName, h.ByID)),
 	}
+}
+
+// byID is who a version was made for: as kept, local when nothing was.
+func byID(id string) string {
+	if id == "" {
+		return auth.Local.ID
+	}
+	return id
 }
 
 // Version returns one version with its source, canonical text and graph.
@@ -219,9 +230,10 @@ func (s *Service) Create(ctx context.Context, n NewIntegration) (fleet.Detail, e
 	if author == "" {
 		author = AuthorHuman
 	}
+	by := auth.Actor(ctx)
 	return s.cfg.Fleet.Create(ctx, fleet.NewIntegration{
 		ID: n.ID, Name: n.Name, Desired: desired,
-		Version: store.NewVersion{Source: n.Source, Author: author, Derived: &a.derived},
+		Version: store.NewVersion{Source: n.Source, Author: author, Derived: &a.derived, ByID: by.ID, ByName: by.Name},
 	})
 }
 

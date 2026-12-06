@@ -68,11 +68,36 @@ func TestParseServe(t *testing.T) {
 				t.Errorf("seeds: %+v", o.seeds)
 			}
 		}},
-		{name: "a remote address with --allow-remote", args: []string{"--addr", "0.0.0.0:8080", "--allow-remote"}, check: func(t *testing.T, o options) {
+		// Slice 6: remote access needs an issuer.
+		{name: "a remote address with --allow-remote", args: []string{"--addr", "0.0.0.0:8080", "--allow-remote",
+			"--oidc-issuer", "https://id.example", "--oidc-client-id", "aif", "--public-url", "https://aif.example"}, check: func(t *testing.T, o options) {
 			if !o.allowRemote {
 				t.Error("allowRemote not set")
 			}
 		}},
+		{name: "--allow-remote without an issuer", args: []string{"--addr", "0.0.0.0:8080", "--allow-remote"}, wantErr: "--allow-remote needs --oidc-issuer"},
+		{name: "oidc from flags and the environment",
+			args: []string{"--oidc-issuer", "https://id.example/realms/x", "--oidc-client-id", "aif", "--public-url", "https://aif.example/",
+				"--oidc-role", "viewer=staff", "--oidc-role", "approver=leads", "--oidc-role", "viewer=guests", "--oidc-roles-claim", "roles"},
+			env: map[string]string{"AIF_OIDC_CLIENT_SECRET": "s3cret"},
+			check: func(t *testing.T, o options) {
+				if o.oidcIssuer != "https://id.example/realms/x" || o.oidcClientID != "aif" || o.publicURL != "https://aif.example" ||
+					o.oidcClientSecret != "s3cret" || o.oidcRolesClaim != "roles" || len(o.oidcRoles["viewer"]) != 2 || o.oidcRoles["approver"][0] != "leads" {
+					t.Errorf("options: %+v", o)
+				}
+			}},
+		{name: "oidc's defaults", env: map[string]string{"AIF_OIDC_ISSUER": "http://127.0.0.1:9", "AIF_OIDC_CLIENT_ID": "c", "AIF_PUBLIC_URL": "http://127.0.0.1:8080"},
+			check: func(t *testing.T, o options) {
+				if o.oidcRolesClaim != "groups" || o.oidcClientSecret != "" || len(o.oidcRoles) != 0 {
+					t.Errorf("options: %+v", o)
+				}
+			}},
+		{name: "an issuer without a client", args: []string{"--oidc-issuer", "https://id.example", "--public-url", "https://aif.example"}, wantErr: "--oidc-client-id"},
+		{name: "an issuer without a public URL", args: []string{"--oidc-issuer", "https://id.example", "--oidc-client-id", "c"}, wantErr: "--public-url"},
+		{name: "a public URL with a path", args: []string{"--oidc-issuer", "https://id.example", "--oidc-client-id", "c", "--public-url", "https://aif.example/x"}, wantErr: "--public-url"},
+		{name: "an issuer that is not a URL", args: []string{"--oidc-issuer", "id.example", "--oidc-client-id", "c", "--public-url", "https://aif.example"}, wantErr: "--oidc-issuer"},
+		{name: "a role mapping without an issuer", args: []string{"--oidc-role", "viewer=staff"}, wantErr: "--oidc-role needs --oidc-issuer"},
+		{name: "a role mapping of no role", args: []string{"--oidc-role", "owner=staff"}, wantErr: "bad arguments"},
 		{name: "IPv6 loopback", args: []string{"--addr", "[::1]:8080"}},
 		{name: "a remote address", args: []string{"--addr", "0.0.0.0:8080"}, wantErr: "not a loopback address"},
 		{name: "every interface", args: []string{"--addr", ":8080"}, wantErr: "not a loopback address"},

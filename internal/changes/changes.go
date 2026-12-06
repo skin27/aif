@@ -21,6 +21,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/skin27/aif/internal/auth"
 	"github.com/skin27/aif/internal/design"
 	"github.com/skin27/aif/internal/dil"
 	"github.com/skin27/aif/internal/fleet"
@@ -70,6 +71,25 @@ type Change struct {
 	CreatedAt   time.Time
 	DecidedAt   time.Time // zero while pending
 	Outcome     string
+	// RequestedBy is who proposed it; DecidedBy who decided it, zero while
+	// it is pending.
+	RequestedBy Requester
+	DecidedBy   auth.User
+}
+
+// The kinds of a Requester.
+const (
+	ByAssistant = "assistant"
+	BySentinel  = "sentinel"
+	ByMCP       = "mcp"
+)
+
+// Requester is who proposed a change: the assistant in a conversation of
+// User, the sentinel (no User), or a client of the MCP endpoint with a token
+// of User.
+type Requester struct {
+	Kind string
+	User auth.User // zero for the sentinel
 }
 
 // Review is what a human needs to decide, made when the change is proposed.
@@ -98,6 +118,9 @@ type Proposal struct {
 	Rationale   string
 	SessionID   string
 	ToolUseID   string
+	// RequestedBy is who proposes it. Zero: the assistant, for the user
+	// the context acts for.
+	RequestedBy Requester
 }
 
 // Fleet is what the service needs of the fleet.
@@ -242,9 +265,13 @@ func (s *Service) Propose(ctx context.Context, p Proposal) (Change, error) {
 	if err != nil {
 		return Change{}, err
 	}
+	by := p.RequestedBy
+	if by.Kind == "" {
+		by = Requester{Kind: ByAssistant, User: auth.Actor(ctx)}
+	}
 	c := Change{
 		ID: newID(), Integration: p.Integration, Kind: p.Kind, Status: StatusPending,
-		Rationale: p.Rationale, SessionID: p.SessionID, ToolUseID: p.ToolUseID, CreatedAt: s.now(),
+		Rationale: p.Rationale, SessionID: p.SessionID, ToolUseID: p.ToolUseID, CreatedAt: s.now(), RequestedBy: by,
 	}
 	review := Review{State: d.State, Capabilities: []design.Capability{}, CapabilitiesAdded: []design.Capability{}}
 	assumedReplicas := 0 // only a scale assumes the replicas
@@ -287,10 +314,12 @@ func (s *Service) Propose(ctx context.Context, p Proposal) (Change, error) {
 		Rationale: c.Rationale, PayloadHash: c.PayloadHash, AssumedVersion: d.Version, AssumedDesired: string(d.Desired),
 		AssumedReplicas: assumedReplicas,
 		Review:          string(raw), SessionID: c.SessionID, ToolUseID: c.ToolUseID, CreatedAt: c.CreatedAt,
+		RequestedByKind: by.Kind, RequestedByID: by.User.ID, RequestedByName: by.User.Name,
 	}); err != nil {
 		return Change{}, err
 	}
-	s.log.Info("change request proposed", "change", c.ID, "integration", c.Integration, "kind", c.Kind, "session", c.SessionID)
+	s.log.Info("change request proposed", "change", c.ID, "integration", c.Integration, "kind", c.Kind, "session", c.SessionID,
+		"requested_by", by.Kind, "user", by.User.ID)
 	s.publish(c)
 	return c, nil
 }
@@ -512,6 +541,7 @@ func changeOf(row store.Change) (Change, error) {
 		ID: row.ID, Integration: row.IntegrationID, Kind: row.Kind, Version: row.Version, Replicas: row.Replicas, Status: row.Status,
 		Title: row.Title, Rationale: row.Rationale, PayloadHash: row.PayloadHash, SessionID: row.SessionID,
 		ToolUseID: row.ToolUseID, CreatedAt: row.CreatedAt, DecidedAt: row.DecidedAt, Outcome: row.Outcome,
+		RequestedBy: requesterOf(row), DecidedBy: decidedByOf(row),
 	}
 	if err := json.Unmarshal([]byte(row.Review), &c.Review); err != nil {
 		return Change{}, fmt.Errorf("read the review of %s: %w", row.ID, err)
@@ -523,6 +553,41 @@ func changeOf(row store.Change) (Change, error) {
 		c.Review.CapabilitiesAdded = []design.Capability{}
 	}
 	return c, nil
+}
+
+// requesterOf reads who proposed a stored change request: what is not
+// kept reads as the assistant, for the user local.
+func requesterOf(row store.Change) Requester {
+	r := Requester{Kind: row.RequestedByKind, User: auth.User{ID: row.RequestedByID, Name: row.RequestedByName}}
+	if r.Kind == "" {
+		r.Kind = ByAssistant
+	}
+	if r.Kind == BySentinel {
+		return Requester{Kind: BySentinel}
+	}
+	if r.User.ID == "" {
+		r.User = auth.Local
+	}
+	if r.User.Name == "" {
+		r.User.Name = r.User.ID
+	}
+	return r
+}
+
+// decidedByOf reads who decided a stored change request: zero while it is
+// pending, the user local when it was decided but nobody was kept.
+func decidedByOf(row store.Change) auth.User {
+	if row.Status == StatusPending {
+		return auth.User{}
+	}
+	u := auth.User{ID: row.DecidedByID, Name: row.DecidedByName}
+	if u.ID == "" {
+		return auth.Local
+	}
+	if u.Name == "" {
+		u.Name = u.ID
+	}
+	return u
 }
 
 // pending returns a change request that waits for a decision, or a
@@ -658,16 +723,18 @@ func (s *Service) decide(ctx context.Context, c Change, status, outcome string) 
 	// What follows is done whether or not the caller still waits.
 	ctx = context.WithoutCancel(ctx)
 	at := s.now()
-	if err := s.cfg.Store.DecideChange(ctx, c.ID, status, outcome, at); err != nil {
+	by := auth.Actor(ctx)
+	if err := s.cfg.Store.DecideChangeBy(ctx, c.ID, status, outcome, at, by.ID, by.Name); err != nil {
 		if errors.Is(err, store.ErrDecided) {
 			return Change{}, &ConflictError{Title: "The change request is decided", Detail: "it was decided meanwhile", Change: c}
 		}
 		return Change{}, err
 	}
-	c.Status, c.Outcome, c.DecidedAt = status, outcome, at
+	c.Status, c.Outcome, c.DecidedAt, c.DecidedBy = status, outcome, at, by
 	s.log.Info("audit", "kind", "decision", "change", c.ID, "integration", c.Integration, "change_kind", c.Kind,
-		"outcome", status, "session", c.SessionID)
-	if err := s.cfg.Store.Audit(ctx, store.AuditEntry{At: at, Kind: "decision", SessionID: c.SessionID, ChangeID: c.ID, Outcome: status}); err != nil {
+		"outcome", status, "session", c.SessionID, "user", by.ID)
+	if err := s.cfg.Store.Audit(ctx, store.AuditEntry{At: at, Kind: "decision", SessionID: c.SessionID, ChangeID: c.ID, Outcome: status,
+		UserID: by.ID}); err != nil {
 		s.log.Error("audit line not written", "change", c.ID, "error", err)
 	}
 	if c.SessionID != "" {

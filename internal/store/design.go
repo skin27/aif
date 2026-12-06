@@ -42,6 +42,10 @@ type NewVersion struct {
 	Author    string // human or an agent session
 	Message   string
 	CreatedAt time.Time
+	// ByID and ByName are the user on whose behalf it was made, kept as
+	// they are given; versions from before they were kept hold LocalUser.
+	ByID   string
+	ByName string
 	// Derived is nil when the document was not looked at yet.
 	Derived *Derived
 }
@@ -53,6 +57,8 @@ type VersionHead struct {
 	Author    string
 	Message   string
 	CreatedAt time.Time
+	ByID      string
+	ByName    string
 	// IsDerived says whether Derived was filled in; FlowCount and Parsed
 	// mean something only then.
 	IsDerived bool
@@ -98,6 +104,9 @@ type Note struct {
 	Markdown      string
 	Author        string // human or ai
 	UpdatedAt     time.Time
+	// By is the name of whom it was written for, kept as it is given;
+	// notes from before it was kept hold LocalUser.
+	By string
 }
 
 // FlowGauge is the most messages seen in flight at once in one flow within

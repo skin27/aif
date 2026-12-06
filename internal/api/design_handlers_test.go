@@ -234,7 +234,7 @@ func TestDesignRoutesAnswer(t *testing.T) {
 	}
 	wantJSON(t, do(t, h, http.MethodPost, "/api/integrations/orders/deploy", `{"version":2}`), http.StatusAccepted)
 	m := wantJSON(t, do(t, h, http.MethodPut, "/api/integrations/orders/notes", `{"target":{"flow":"intake"},"markdown":"hi"}`), http.StatusOK)
-	wantKeys(t, "note", m, "target", "markdown", "author", "updatedAt")
+	wantKeys(t, "note", m, "target", "markdown", "author", "by", "updatedAt")
 	wantKeys(t, "note target", m["target"].(map[string]any), "flow")
 	m = wantJSON(t, do(t, h, http.MethodGet, "/api/integrations/orders/diff?from=draft&to=12", ""), http.StatusOK)
 	if m["from"] != "draft" || m["to"] != "12" {

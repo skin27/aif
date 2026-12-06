@@ -13,17 +13,20 @@ var _ Assistant = (*SQLite)(nil)
 
 // CreateSession implements Assistant.
 func (s *SQLite) CreateSession(ctx context.Context, sess Session) error {
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO chat_session (id, title, created_at, updated_at, tokens_used)
-		VALUES (?, ?, ?, ?, ?)`, sess.ID, sess.Title, toMillis(sess.CreatedAt), toMillis(sess.UpdatedAt), sess.TokensUsed); err != nil {
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO chat_session (id, title, created_at, updated_at, tokens_used, kind, owner_id, owner_name)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, sess.ID, sess.Title, toMillis(sess.CreatedAt), toMillis(sess.UpdatedAt), sess.TokensUsed,
+		sess.Kind, sess.OwnerID, sess.OwnerName); err != nil {
 		return fmt.Errorf("create session: %w", err)
 	}
 	return nil
 }
 
+const sessionColumns = `id, title, created_at, updated_at, tokens_used, kind, owner_id, owner_name`
+
 func scanSession(row interface{ Scan(...any) error }) (Session, error) {
 	var sess Session
 	var created, updated int64
-	if err := row.Scan(&sess.ID, &sess.Title, &created, &updated, &sess.TokensUsed); err != nil {
+	if err := row.Scan(&sess.ID, &sess.Title, &created, &updated, &sess.TokensUsed, &sess.Kind, &sess.OwnerID, &sess.OwnerName); err != nil {
 		return Session{}, err
 	}
 	sess.CreatedAt, sess.UpdatedAt = fromMillis(created), fromMillis(updated)
@@ -32,8 +35,26 @@ func scanSession(row interface{ Scan(...any) error }) (Session, error) {
 
 // Sessions implements Assistant.
 func (s *SQLite) Sessions(ctx context.Context, limit int) ([]Session, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, title, created_at, updated_at, tokens_used FROM chat_session
-		ORDER BY updated_at DESC, created_at DESC, id LIMIT ?`, limit)
+	return s.SessionsBy(ctx, SessionFilter{Limit: limit})
+}
+
+// SessionsBy implements Assistant.
+func (s *SQLite) SessionsBy(ctx context.Context, f SessionFilter) ([]Session, error) {
+	var where []string
+	var args []any
+	if f.Kind != "" {
+		where, args = append(where, "kind = ?"), append(args, f.Kind)
+	}
+	if f.OwnerID != "" {
+		where, args = append(where, "owner_id = ?"), append(args, f.OwnerID)
+	}
+	query := `SELECT ` + sessionColumns + ` FROM chat_session`
+	if len(where) > 0 {
+		query += " WHERE " + strings.Join(where, " AND ")
+	}
+	query += " ORDER BY updated_at DESC, created_at DESC, id LIMIT ?"
+	args = append(args, f.Limit)
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list sessions: %w", err)
 	}
@@ -54,8 +75,7 @@ func (s *SQLite) Sessions(ctx context.Context, limit int) ([]Session, error) {
 
 // Session implements Assistant.
 func (s *SQLite) Session(ctx context.Context, id string) (Session, error) {
-	sess, err := scanSession(s.db.QueryRowContext(ctx, `SELECT id, title, created_at, updated_at, tokens_used
-		FROM chat_session WHERE id = ?`, id))
+	sess, err := scanSession(s.db.QueryRowContext(ctx, `SELECT `+sessionColumns+` FROM chat_session WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, fmt.Errorf("session %q: %w", id, ErrNotFound)
 	}
@@ -262,14 +282,16 @@ func (s *SQLite) AppendMessage(ctx context.Context, sessionID string, m ChatMess
 }
 
 const changeColumns = `id, integration_id, kind, version, replicas, status, title, rationale, payload_hash, assumed_version,
-	assumed_desired, assumed_replicas, review, session_id, tool_use_id, created_at, decided_at, outcome`
+	assumed_desired, assumed_replicas, review, session_id, tool_use_id, created_at, decided_at, outcome,
+	requested_by_kind, requested_by_id, requested_by_name, decided_by_id, decided_by_name`
 
 // CreateChange implements Assistant.
 func (s *SQLite) CreateChange(ctx context.Context, c Change) error {
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO change_request (`+changeColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		c.ID, c.IntegrationID, c.Kind, c.Version, c.Replicas, c.Status, c.Title, c.Rationale, c.PayloadHash, c.AssumedVersion,
-		c.AssumedDesired, c.AssumedReplicas, c.Review, c.SessionID, c.ToolUseID, toMillis(c.CreatedAt), toMillis(c.DecidedAt), c.Outcome); err != nil {
+		c.AssumedDesired, c.AssumedReplicas, c.Review, c.SessionID, c.ToolUseID, toMillis(c.CreatedAt), toMillis(c.DecidedAt), c.Outcome,
+		c.RequestedByKind, c.RequestedByID, c.RequestedByName, c.DecidedByID, c.DecidedByName); err != nil {
 		return fmt.Errorf("create change request: %w", err)
 	}
 	return nil
@@ -279,7 +301,8 @@ func scanChange(row interface{ Scan(...any) error }) (Change, error) {
 	var c Change
 	var created, decided int64
 	if err := row.Scan(&c.ID, &c.IntegrationID, &c.Kind, &c.Version, &c.Replicas, &c.Status, &c.Title, &c.Rationale, &c.PayloadHash,
-		&c.AssumedVersion, &c.AssumedDesired, &c.AssumedReplicas, &c.Review, &c.SessionID, &c.ToolUseID, &created, &decided, &c.Outcome); err != nil {
+		&c.AssumedVersion, &c.AssumedDesired, &c.AssumedReplicas, &c.Review, &c.SessionID, &c.ToolUseID, &created, &decided, &c.Outcome,
+		&c.RequestedByKind, &c.RequestedByID, &c.RequestedByName, &c.DecidedByID, &c.DecidedByName); err != nil {
 		return Change{}, err
 	}
 	c.CreatedAt, c.DecidedAt = fromMillis(created), fromMillis(decided)
@@ -351,8 +374,13 @@ func (s *SQLite) Changes(ctx context.Context, f ChangeFilter) ([]Change, error) 
 
 // DecideChange implements Assistant.
 func (s *SQLite) DecideChange(ctx context.Context, id, status, outcome string, at time.Time) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE change_request SET status = ?, outcome = ?, decided_at = ?
-		WHERE id = ? AND status = 'pending'`, status, outcome, toMillis(at), id)
+	return s.DecideChangeBy(ctx, id, status, outcome, at, "", "")
+}
+
+// DecideChangeBy implements Assistant.
+func (s *SQLite) DecideChangeBy(ctx context.Context, id, status, outcome string, at time.Time, byID, byName string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE change_request SET status = ?, outcome = ?, decided_at = ?, decided_by_id = ?,
+		decided_by_name = ? WHERE id = ? AND status = 'pending'`, status, outcome, toMillis(at), byID, byName, id)
 	if err != nil {
 		return fmt.Errorf("decide change request: %w", err)
 	}
@@ -371,8 +399,9 @@ func (s *SQLite) DecideChange(ctx context.Context, id, status, outcome string, a
 
 // Audit implements Assistant.
 func (s *SQLite) Audit(ctx context.Context, e AuditEntry) error {
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO audit_log (at, kind, session_id, tool, tier, change_id, outcome, duration_ms)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, toMillis(e.At), e.Kind, e.SessionID, e.Tool, e.Tier, e.ChangeID, e.Outcome, e.DurationMs); err != nil {
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO audit_log (at, kind, session_id, tool, tier, change_id, outcome, duration_ms, user_id, token_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, toMillis(e.At), e.Kind, e.SessionID, e.Tool, e.Tier, e.ChangeID, e.Outcome, e.DurationMs,
+		e.UserID, e.TokenID); err != nil {
 		return fmt.Errorf("audit: %w", err)
 	}
 	return nil
@@ -380,7 +409,7 @@ func (s *SQLite) Audit(ctx context.Context, e AuditEntry) error {
 
 // AuditLog implements Assistant.
 func (s *SQLite) AuditLog(ctx context.Context, limit int) ([]AuditEntry, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT at, kind, session_id, tool, tier, change_id, outcome, duration_ms
+	rows, err := s.db.QueryContext(ctx, `SELECT at, kind, session_id, tool, tier, change_id, outcome, duration_ms, user_id, token_id
 		FROM audit_log ORDER BY id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, fmt.Errorf("read audit log: %w", err)
@@ -390,7 +419,7 @@ func (s *SQLite) AuditLog(ctx context.Context, limit int) ([]AuditEntry, error) 
 	for rows.Next() {
 		var e AuditEntry
 		var at int64
-		if err := rows.Scan(&at, &e.Kind, &e.SessionID, &e.Tool, &e.Tier, &e.ChangeID, &e.Outcome, &e.DurationMs); err != nil {
+		if err := rows.Scan(&at, &e.Kind, &e.SessionID, &e.Tool, &e.Tier, &e.ChangeID, &e.Outcome, &e.DurationMs, &e.UserID, &e.TokenID); err != nil {
 			return nil, fmt.Errorf("read audit log: %w", err)
 		}
 		e.At = fromMillis(at)
