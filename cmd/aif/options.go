@@ -18,6 +18,8 @@ import (
 	"github.com/skin27/aif/internal/agent"
 	"github.com/skin27/aif/internal/agent/claude"
 	"github.com/skin27/aif/internal/api"
+	"github.com/skin27/aif/internal/fleet"
+	"github.com/skin27/aif/internal/sentinel"
 )
 
 // options is what `aif serve` was asked to do.
@@ -53,6 +55,11 @@ type options struct {
 	// starts a local one.
 	workbenchURL   string
 	workbenchToken string
+
+	// autoscaleInterval is how often the autoscaler looks, and
+	// sentinelTick how often the sentinel's schedule is looked at.
+	autoscaleInterval time.Duration
+	sentinelTick      time.Duration
 }
 
 // The orchestrators.
@@ -159,6 +166,8 @@ func parseServe(args []string, getenv func(string) string, stderr io.Writer) (op
 	}
 	flags.DurationVar(&opts.rolloutDeadline, "rollout-deadline", deadline, "how long a deployed version may take to become ready before it is reverted (AIF_ROLLOUT_DEADLINE)")
 	flags.StringVar(&opts.workbenchURL, "workbench-url", env("AIF_WORKBENCH_URL", ""), "the MCP URL of a workbench that runs already; its token is AIF_WORKBENCH_TOKEN or AIF_WORKBENCH_TOKEN_FILE; default a local workbench (AIF_WORKBENCH_URL)")
+	flags.DurationVar(&opts.autoscaleInterval, "autoscale-interval", fleet.DefaultAutoscaleInterval, "how often the autoscaler looks at the integrations whose autoscaling is on")
+	flags.DurationVar(&opts.sentinelTick, "sentinel-tick", sentinel.DefaultTick, "how often the sentinel's schedule is looked at; its interval is set in the API")
 	for _, add := range extraFlags {
 		add(flags, &opts)
 	}
@@ -187,6 +196,12 @@ func parseServe(args []string, getenv func(string) string, stderr io.Writer) (op
 	}
 	if opts.dataDir == "" {
 		return options{}, errors.New("--data: no directory given")
+	}
+	if opts.autoscaleInterval < 100*time.Millisecond || opts.autoscaleInterval > 5*time.Minute {
+		return options{}, fmt.Errorf("--autoscale-interval %v: must be between 100ms and 5m", opts.autoscaleInterval)
+	}
+	if opts.sentinelTick < 100*time.Millisecond || opts.sentinelTick > time.Minute {
+		return options{}, fmt.Errorf("--sentinel-tick %v: must be between 100ms and 1m", opts.sentinelTick)
 	}
 	if err := checkOrchestrator(&opts, getenv); err != nil {
 		return options{}, err

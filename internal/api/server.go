@@ -63,6 +63,8 @@ type Config struct {
 	// routes answer that the assistant is not available.
 	Assistant Assistant
 	Changes   Changes
+	// Sentinel serves /api/sentinel; without it those routes answer 503.
+	Sentinel Sentinel
 	// UI serves every path that is not under /api/.
 	UI http.Handler
 	// Version is what /api/health reports.
@@ -176,6 +178,7 @@ func NewHandler(cfg Config) (http.Handler, error) {
 			})
 		}
 	}
+	s.sentinelRoutes(api)
 	api.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		s.problem(w, http.StatusNotFound, "the API has no such route")
 	})

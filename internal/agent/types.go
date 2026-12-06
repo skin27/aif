@@ -103,9 +103,18 @@ type Event struct {
 	Usage      *Usage          // turn.end
 }
 
+// The kinds of a Session, as api/openapi.yaml's ChatSession names them.
+const (
+	KindUser     = "user"
+	KindSentinel = "sentinel"
+)
+
 // Session is a conversation.
 type Session struct {
-	ID          string
+	ID string
+	// Kind is KindUser, a conversation with a person, or KindSentinel, a
+	// run of the sentinel.
+	Kind        string
 	Title       string
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
@@ -142,6 +151,9 @@ var (
 	ErrBudget = errors.New("the conversation used its token budget")
 	// ErrStopping: the Factory is stopping.
 	ErrStopping = errors.New("the Factory is stopping")
+	// ErrSentinelRun: the conversation is a run of the sentinel, which no
+	// one writes to.
+	ErrSentinelRun = errors.New("a run of the sentinel is written to by no one")
 )
 
 // UnavailableError says that the assistant cannot answer, and why.

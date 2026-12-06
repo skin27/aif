@@ -22,6 +22,7 @@ import (
 	"github.com/skin27/aif/internal/orchestrator"
 	"github.com/skin27/aif/internal/orchestrator/process"
 	"github.com/skin27/aif/internal/runtime"
+	"github.com/skin27/aif/internal/sentinel"
 	"github.com/skin27/aif/internal/store"
 	"github.com/skin27/aif/internal/webui"
 	"github.com/skin27/aif/internal/workbench"
@@ -136,6 +137,8 @@ func serve(ctx context.Context, opts options, stderr io.Writer) (err error) {
 		PollInterval:    opts.pollInterval,
 		PollTimeout:     pollTimeout,
 		RolloutDeadline: opts.rolloutDeadline,
+
+		AutoscaleInterval: opts.autoscaleInterval,
 	})
 	if err != nil {
 		return err
@@ -166,12 +169,32 @@ func serve(ctx context.Context, opts options, stderr io.Writer) (err error) {
 	assistant, err := agent.New(agent.Config{
 		Store: db, Model: model, Checker: checker, ModelName: opts.agentModel,
 		Fleet: fl, Design: ds, Runtimes: client, Changes: chg, Sessions: hub,
-		Budget: opts.agentBudget, Logger: log,
+		Budget: opts.agentBudget, Logger: log, SentinelNotes: db,
 	})
 	if err != nil {
 		return err
 	}
 	chg.SetNoted(assistant.SessionChanged)
+	sen, err := sentinel.New(ctx, sentinel.Config{
+		Store: db, Fleet: fl, Assistant: assistant, Publisher: hub, Tick: opts.sentinelTick, Logger: log,
+		Expired: func(ids []string) {
+			for _, id := range ids {
+				hub.PublishSession(agent.Session{ID: id, Kind: agent.KindSentinel, TokenBudget: agent.SentinelBudget}, true)
+			}
+		},
+	})
+	if err != nil {
+		return err
+	}
+	// A sentinel run that still runs when the Factory stops ends with the
+	// assistant's turns; this runs again below in the orderly stop.
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), assistantShutdownTimeout)
+		defer cancel()
+		if closeErr := sen.Close(closeCtx); closeErr != nil {
+			log.Warn("the sentinel's run did not end in time", "error", closeErr)
+		}
+	}()
 	// Turns that still run when the Factory stops are ended, and what they
 	// produced is kept; this runs again below in the orderly stop, before HTTP.
 	defer func() {
@@ -187,6 +210,7 @@ func serve(ctx context.Context, opts options, stderr io.Writer) (err error) {
 		Hub:         hub,
 		Assistant:   assistant,
 		Changes:     chg,
+		Sentinel:    sen,
 		UI:          ui,
 		Version:     version,
 		AllowRemote: opts.allowRemote,
@@ -214,12 +238,15 @@ func serve(ctx context.Context, opts options, stderr io.Writer) (err error) {
 	// joined below, in the order an orderly stop needs.
 	hubCtx, stopHub := context.WithCancel(context.WithoutCancel(ctx))
 	fleetCtx, stopFleet := context.WithCancel(context.WithoutCancel(ctx))
+	sentinelCtx, stopSentinel := context.WithCancel(context.WithoutCancel(ctx))
 	defer stopHub()
 	defer stopFleet()
-	var hubDone, fleetDone, serverDone sync.WaitGroup
+	defer stopSentinel()
+	var hubDone, fleetDone, serverDone, sentinelDone sync.WaitGroup
 	failed := make(chan error, 2)
 
 	hubDone.Go(func() { hub.Run(hubCtx) })
+	sentinelDone.Go(func() { sen.Run(sentinelCtx) })
 	fleetDone.Go(func() {
 		if err := fl.Run(fleetCtx); err != nil {
 			failed <- err
@@ -240,12 +267,18 @@ func serve(ctx context.Context, opts options, stderr io.Writer) (err error) {
 	}
 
 	// 1. End the event streams and the turns of the assistant, whose streams
-	// end with them, or the server would wait for them.
+	// end with them, or the server would wait for them; and the sentinel,
+	// whose run ends with its turn.
 	stopHub()
 	hubDone.Wait()
+	stopSentinel()
+	sentinelDone.Wait()
 	closeCtx, cancelClose := context.WithTimeout(context.WithoutCancel(ctx), assistantShutdownTimeout)
 	if closeErr := assistant.Close(closeCtx); closeErr != nil {
 		log.Warn("assistant turns did not end in time", "error", closeErr)
+	}
+	if closeErr := sen.Close(closeCtx); closeErr != nil {
+		log.Warn("the sentinel's run did not end in time", "error", closeErr)
 	}
 	cancelClose()
 	// 2. Stop accepting, and let the requests that are being served finish.

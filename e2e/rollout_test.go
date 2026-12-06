@@ -51,7 +51,9 @@ func TestRolloutDemo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	broken := string(source) + "\nflow api {\n  rest(method: \"post\", path: \"/orders\", address: \"127.0.0.1:0\") as in\n    -> log as done\n}\n"
+	// The listener has a port of its own: port 0, any free one, is no
+	// target the sandbox can grant (DIF refuses a grant of it).
+	broken := string(source) + "\nflow api {\n  rest(method: \"post\", path: \"/orders\", address: \"127.0.0.1:18443\") as in\n    -> log as done\n}\n"
 	var d draft
 	f.do(http.MethodPut, "/api/integrations/orders/draft", map[string]any{"source": broken}, http.StatusOK, &d)
 	if !d.Validation.Valid {

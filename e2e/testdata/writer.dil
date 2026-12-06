@@ -1,0 +1,8 @@
+# Writer: a timer whose ticks a file sink writes to the directory out. Its
+# one capability is fs.write out, which the sandbox grants.
+
+flow writer {
+  timer:writer(period: 200) as tick
+    -> setbody(language: "simple", expression: "tick ${body}") as make
+    -> file(path: "out") as store
+}
