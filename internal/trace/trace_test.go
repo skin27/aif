@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -58,12 +59,12 @@ func TestIDsAreOpaqueAndBounded(t *testing.T) {
 func TestListMergesByEndTime(t *testing.T) {
 	e := newEnv(t, Config{})
 	a, b := newFakeRuntime(t), newFakeRuntime(t)
-	a.add(execution("a.1", "m1", "intake", "completed", t0)...)
-	a.add(execution("a.2", "m2", "intake", "failed", t0.Add(2*time.Second))...)
-	b.add(execution("b.1", "m3", "fulfil", "handled", t0.Add(time.Second))...)
-	b.add(execution("b.2", "m4", "fulfil", "completed", t0.Add(3*time.Second))...)
+	a.add(execution("1.a1.0", "m1", "intake", "completed", t0)...)
+	a.add(execution("1.a2.0", "m2", "intake", "failed", t0.Add(2*time.Second))...)
+	b.add(execution("1.b1.0", "m3", "fulfil", "handled", t0.Add(time.Second))...)
+	b.add(execution("1.b2.0", "m4", "fulfil", "completed", t0.Add(3*time.Second))...)
 	// b.2 was started by a replay.
-	b.add(difTransition{ID: "b.2", Exec: "b.2", MessageID: "m4", Flow: "fulfil", Status: "replayed", Time: t0.Add(3 * time.Second)})
+	b.add(difTransition{ID: "1.b2.0", Exec: "1.b2.0", MessageID: "m4", Flow: "fulfil", Status: "replayed", Time: t0.Add(3 * time.Second)})
 	e.fleet.set("orders", fleet.Monitor{Instance: "pod-a", Version: 3, URL: a.srv.URL}, fleet.Monitor{Instance: "pod-b", Version: 3, URL: b.srv.URL})
 
 	list, err := e.svc.List(context.Background(), "orders", Filter{})
@@ -86,7 +87,7 @@ func TestListMergesByEndTime(t *testing.T) {
 	if !list.Traces[0].Replayed || list.Traces[1].Replayed {
 		t.Errorf("replayed = %v, %v", list.Traces[0].Replayed, list.Traces[1].Replayed)
 	}
-	if id, err := ParseID(failed.ID); err != nil || id.Instance != "pod-a" || id.Exec != "a.2" || id.Integration != "orders" {
+	if id, err := ParseID(failed.ID); err != nil || id.Instance != "pod-a" || id.Exec != "1.a2.0" || id.Integration != "orders" {
 		t.Errorf("id of the failure = %+v, %v", id, err)
 	}
 	// Filters go to the runtimes; the limit cuts the merge.
@@ -101,8 +102,8 @@ func TestListMergesByEndTime(t *testing.T) {
 		t.Errorf("the runtime was asked %s", asked)
 	}
 	// With a step: the executions that went through it.
-	b.add(difTransition{ID: "b.3", Exec: "b.3", MessageID: "m5", Flow: "fulfil", Step: "ask-price", Status: "completed", Time: t0.Add(4 * time.Second)},
-		difTransition{ID: "b.3-e", Exec: "b.3", MessageID: "m5", Flow: "fulfil", Status: "exchange.completed", Time: t0.Add(4 * time.Second)})
+	b.add(difTransition{ID: "1.b3.0", Exec: "1.b3.0", MessageID: "m5", Flow: "fulfil", Step: "ask-price", Status: "completed", Time: t0.Add(4 * time.Second)},
+		difTransition{ID: "1.b3.2", Exec: "1.b3.0", MessageID: "m5", Flow: "fulfil", Status: "exchange.completed", Time: t0.Add(4 * time.Second)})
 	list, err = e.svc.List(context.Background(), "orders", Filter{Step: "ask-price"})
 	if err != nil {
 		t.Fatal(err)
@@ -126,7 +127,7 @@ func TestListMergesByEndTime(t *testing.T) {
 func TestListPartial(t *testing.T) {
 	e := newEnv(t, Config{ListTimeout: 100 * time.Millisecond})
 	ok, none, slow := newFakeRuntime(t), newFakeRuntime(t), newFakeRuntime(t)
-	ok.add(execution("o.1", "m1", "intake", "completed", t0)...)
+	ok.add(execution("1.c1.0", "m1", "intake", "completed", t0)...)
 	none.set(func(f *fakeRuntime) { f.noHistory = true })
 	slow.set(func(f *fakeRuntime) { f.delay = time.Second })
 	gone := newFakeRuntime(t)
@@ -183,22 +184,22 @@ func TestListProfileOff(t *testing.T) {
 func TestTrace(t *testing.T) {
 	e := newEnv(t, Config{})
 	r := newFakeRuntime(t)
-	r.add(execution("x.1", "m1", "intake", "failed", t0)...)
-	r.add(difTransition{ID: "x.1-r", Parent: "x.1", Exec: "x.1", MessageID: "m1", Flow: "intake", Step: "by-amount", Kind: "router",
+	r.add(execution("1.10.0", "m1", "intake", "failed", t0)...)
+	r.add(difTransition{ID: "1.10.3", Parent: "1.10.0", Exec: "1.10.0", MessageID: "m1", Flow: "intake", Step: "by-amount", Kind: "router",
 		Status: "routed", Link: 1, Time: t0})
-	r.add(execution("x.2", "m1", "intake", "completed", t0.Add(time.Minute))...)
+	r.add(execution("1.20.0", "m1", "intake", "completed", t0.Add(time.Minute))...)
 	e.fleet.set("orders", fleet.Monitor{Instance: "pod", URL: r.srv.URL})
-	id := ID{Integration: "orders", Instance: "pod", Exec: "x.1", MessageID: "m1"}.String()
+	id := ID{Integration: "orders", Instance: "pod", Exec: "1.10.0", MessageID: "m1"}.String()
 
 	tr, err := e.svc.Get(context.Background(), "orders", id, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tr.Status != "failed" || tr.Exec != "x.1" || tr.MessageID != "m1" || tr.Instance != "pod" || len(tr.Transitions) != 4 || tr.Truncated || tr.ExpiredBefore {
+	if tr.Status != "failed" || tr.Exec != "1.10.0" || tr.MessageID != "m1" || tr.Instance != "pod" || len(tr.Transitions) != 4 || tr.Truncated || tr.ExpiredBefore {
 		t.Fatalf("trace = %+v", tr)
 	}
 	step, end, routed := tr.Transitions[1], tr.Transitions[2], tr.Transitions[3]
-	if step.State != "x.1-s" || step.Parent != "x.1" || step.Step != "charge" || step.DurationMs == nil || *step.DurationMs != 0.3 ||
+	if step.State != "1.10.1" || step.Parent != "1.10.0" || step.Step != "charge" || step.DurationMs == nil || *step.DurationMs != 0.3 ||
 		step.Error != "validation failed: amount is 0" {
 		t.Errorf("step = %+v", step)
 	}
@@ -211,7 +212,7 @@ func TestTrace(t *testing.T) {
 	if tr.Transitions[0].Link != nil {
 		t.Error("a link on a transition that is not routed")
 	}
-	if asked := strings.Join(r.asked(), " "); !strings.Contains(asked, "exec=x.1") || !strings.Contains(asked, "limit=1000") {
+	if asked := strings.Join(r.asked(), " "); !strings.Contains(asked, "exec=1.10.0") || !strings.Contains(asked, "limit=1000") {
 		t.Errorf("asked %s", asked)
 	}
 
@@ -245,11 +246,11 @@ func TestTraceCap(t *testing.T) {
 	r := newFakeRuntime(t)
 	var many []difTransition
 	for i := range 1005 {
-		many = append(many, difTransition{ID: "s" + itoa(i), Exec: "big", MessageID: "m", Flow: "f", Step: "loop", Status: "completed", Time: t0})
+		many = append(many, difTransition{ID: "4." + strconv.FormatInt(int64(i), 16) + ".1", Exec: "1.f2.0", MessageID: "m", Flow: "f", Step: "loop", Status: "completed", Time: t0})
 	}
 	r.add(many...)
 	e.fleet.set("orders", fleet.Monitor{Instance: "pod", URL: r.srv.URL})
-	tr, err := e.svc.Get(context.Background(), "orders", ID{Integration: "orders", Instance: "pod", Exec: "big"}.String(), false)
+	tr, err := e.svc.Get(context.Background(), "orders", ID{Integration: "orders", Instance: "pod", Exec: "1.f2.0"}.String(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,24 +266,24 @@ func TestTraceCap(t *testing.T) {
 func TestForeignTraceRefused(t *testing.T) {
 	e := newEnv(t, Config{})
 	orders, billing := newFakeRuntime(t), newFakeRuntime(t)
-	billing.add(execution("b.1", "m1", "pay", "failed", t0)...)
-	billing.set(func(f *fakeRuntime) { f.states["b.1-s"] = difState{State: "b.1-s", Transition: f.log[1]} })
+	billing.add(execution("1.b1.0", "m1", "pay", "failed", t0)...)
+	billing.set(func(f *fakeRuntime) { f.states["1.b1.1"] = difState{State: "1.b1.1", Transition: f.log[1]} })
 	e.fleet.set("orders", fleet.Monitor{Instance: "orders-pod", URL: orders.srv.URL})
 	e.fleet.set("billing", fleet.Monitor{Instance: "billing-pod", URL: billing.srv.URL})
 	ctx := context.Background()
 
-	ofBilling := ID{Integration: "billing", Instance: "billing-pod", Exec: "b.1", MessageID: "m1"}.String()
+	ofBilling := ID{Integration: "billing", Instance: "billing-pod", Exec: "1.b1.0", MessageID: "m1"}.String()
 	_, err := e.svc.Get(ctx, "orders", ofBilling, false)
 	wantError(t, err, http.StatusNotFound, "")
-	_, err = e.svc.State(ctx, "orders", ofBilling, "b.1-s", true, PurposeRead)
+	_, err = e.svc.State(ctx, "orders", ofBilling, "1.b1.1", true, PurposeRead)
 	wantError(t, err, http.StatusNotFound, "")
-	_, err = e.svc.Replay(ctx, "orders", ofBilling, ReplayRequest{State: "b.1-s", DryRun: true})
+	_, err = e.svc.Replay(ctx, "orders", ofBilling, ReplayRequest{State: "1.b1.1", DryRun: true})
 	wantError(t, err, http.StatusNotFound, "")
 
-	forged := ID{Integration: "orders", Instance: "billing-pod", Exec: "b.1", MessageID: "m1"}.String()
+	forged := ID{Integration: "orders", Instance: "billing-pod", Exec: "1.b1.0", MessageID: "m1"}.String()
 	_, err = e.svc.Get(ctx, "orders", forged, false)
 	wantError(t, err, http.StatusGone, CodeInstanceGone)
-	_, err = e.svc.State(ctx, "orders", forged, "b.1-s", false, PurposeRead)
+	_, err = e.svc.State(ctx, "orders", forged, "1.b1.1", false, PurposeRead)
 	wantError(t, err, http.StatusGone, CodeInstanceGone)
 
 	if asked := billing.asked(); len(asked) != 0 {
@@ -298,18 +299,18 @@ func TestForeignTraceRefused(t *testing.T) {
 func TestReadErrors(t *testing.T) {
 	e := newEnv(t, Config{ReadTimeout: 150 * time.Millisecond})
 	r := newFakeRuntime(t)
-	r.add(execution("x.1", "m1", "intake", "failed", t0)...)
+	r.add(execution("1.10.0", "m1", "intake", "failed", t0)...)
 	r.set(func(f *fakeRuntime) {
-		f.states["x.1-s"] = difState{State: "x.1-s", Transition: f.log[1], Message: difMessage{BodyType: "none"}}
-		f.states["old"] = difState{State: "expired"}
+		f.states["1.10.1"] = difState{State: "1.10.1", Transition: f.log[1], Message: difMessage{BodyType: "none"}}
+		f.states["2.1.0"] = difState{State: "expired"}
 	})
 	e.fleet.set("orders", fleet.Monitor{Instance: "pod", URL: r.srv.URL})
-	id := ID{Integration: "orders", Instance: "pod", Exec: "x.1", MessageID: "m1"}.String()
+	id := ID{Integration: "orders", Instance: "pod", Exec: "1.10.0", MessageID: "m1"}.String()
 	ctx := context.Background()
 
-	_, err := e.svc.State(ctx, "orders", id, "old", false, PurposeRead)
+	_, err := e.svc.State(ctx, "orders", id, "2.1.0", false, PurposeRead)
 	wantError(t, err, http.StatusGone, CodeExpired)
-	_, err = e.svc.State(ctx, "orders", id, "nope", false, PurposeRead)
+	_, err = e.svc.State(ctx, "orders", id, "2.2.0", false, PurposeRead)
 	wantError(t, err, http.StatusNotFound, "")
 
 	// Busy twice, then served: asked again.
@@ -354,31 +355,31 @@ func httptest404(t *testing.T) string {
 func TestState(t *testing.T) {
 	e := newEnv(t, Config{})
 	r := newFakeRuntime(t)
-	r.add(execution("x.1", "m1", "intake", "failed", t0)...)
-	r.add(execution("y.1", "other", "intake", "failed", t0)...)
+	r.add(execution("1.10.0", "m1", "intake", "failed", t0)...)
+	r.add(execution("1.d1.0", "other", "intake", "failed", t0)...)
 	secret := "Bearer sk-live-0123456789"
 	r.mu.Lock()
-	r.states["x.1-s"] = difState{
-		State: "x.1-s", Transition: r.log[1],
+	r.states["1.10.1"] = difState{
+		State: "1.10.1", Transition: r.log[1],
 		Message: difMessage{Headers: map[string]json.RawMessage{"Authorization": json.RawMessage(`"***"`), "orderId": json.RawMessage(`"order-3"`), "amount": json.RawMessage(`0`)},
 			Body: json.RawMessage(`"order 3 for ` + secret + `"`), BodyType: "string", Masked: []string{"Authorization"}},
-		Parent: &difSide{State: "x.1", Transition: &r.log[0], Message: &difMessage{Body: json.RawMessage(`{"id":3}`), BodyType: "json"}},
+		Parent: &difSide{State: "1.10.0", Transition: &r.log[0], Message: &difMessage{Body: json.RawMessage(`{"id":3}`), BodyType: "json"}},
 	}
-	r.states["y.1-s"] = difState{State: "y.1-s", Transition: r.log[4]}
+	r.states["1.d1.1"] = difState{State: "1.d1.1", Transition: r.log[4]}
 	r.mu.Unlock()
 	e.fleet.set("orders", fleet.Monitor{Instance: "pod", URL: r.srv.URL})
-	id := ID{Integration: "orders", Instance: "pod", Exec: "x.1", MessageID: "m1"}.String()
+	id := ID{Integration: "orders", Instance: "pod", Exec: "1.10.0", MessageID: "m1"}.String()
 	ctx := auth.WithIdentity(context.Background(), auth.Identity{User: auth.User{ID: "ann", Name: "Ann"}, Role: auth.Operator, Via: auth.ViaSession, Payloads: true})
 
-	st, err := e.svc.State(ctx, "orders", id, "x.1-s", true, PurposeRead)
+	st, err := e.svc.State(ctx, "orders", id, "1.10.1", true, PurposeRead)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.State != "x.1-s" || st.Transition.Step != "charge" || st.Message.BodyType != "string" || string(st.Message.Headers["amount"]) != "0" ||
+	if st.State != "1.10.1" || st.Transition.Step != "charge" || st.Message.BodyType != "string" || string(st.Message.Headers["amount"]) != "0" ||
 		st.Message.Masked[0] != "Authorization" || st.Message.Incomplete == nil || st.Message.Truncated == nil {
 		t.Errorf("state = %+v", st)
 	}
-	if st.Parent == nil || st.Parent.State != "x.1" || st.Parent.Message == nil || string(st.Parent.Message.Body) != `{"id":3}` || st.Parent.Transition.Status != "received" {
+	if st.Parent == nil || st.Parent.State != "1.10.0" || st.Parent.Message == nil || string(st.Parent.Message.Body) != `{"id":3}` || st.Parent.Transition.Status != "received" {
 		t.Errorf("parent = %+v", st.Parent)
 	}
 	raw, _ := json.Marshal(st)
@@ -386,7 +387,7 @@ func TestState(t *testing.T) {
 		t.Errorf("answer = %s", raw)
 	}
 
-	_, err = e.svc.State(ctx, "orders", id, "y.1-s", false, PurposeRead)
+	_, err = e.svc.State(ctx, "orders", id, "1.d1.1", false, PurposeRead)
 	wantError(t, err, http.StatusNotFound, "")
 	if _, err := e.svc.State(ctx, "orders", id, "../../replay", false, PurposeRead); err == nil {
 		t.Error("a state id that is a path")
@@ -397,10 +398,10 @@ func TestState(t *testing.T) {
 		t.Fatalf("audit = %+v", lines)
 	}
 	a := lines[0]
-	if a.Kind != PurposeRead || a.UserID != "ann" || a.IntegrationID != "orders" || a.TraceID != id || a.StateID != "x.1-s" || a.Outcome != "ok" || a.At.IsZero() {
+	if a.Kind != PurposeRead || a.UserID != "ann" || a.IntegrationID != "orders" || a.TraceID != id || a.StateID != "1.10.1" || a.Outcome != "ok" || a.At.IsZero() {
 		t.Errorf("audit line = %+v", a)
 	}
-	if lines[1].Outcome != "ok" && lines[1].StateID != "y.1-s" {
+	if lines[1].Outcome != "ok" && lines[1].StateID != "1.d1.1" {
 		t.Errorf("refused read = %+v", lines[1])
 	}
 	for _, l := range lines {

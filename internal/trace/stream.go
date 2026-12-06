@@ -21,6 +21,7 @@ const (
 const (
 	GapExpired  = "expired"
 	GapReplaced = "replaced"
+	GapBehind   = "behind"
 )
 
 // Gap says that executions of an instance were not seen: TraceGap.
@@ -86,9 +87,11 @@ type follower struct {
 
 // cursor is where the follower is in one instance's history.
 type cursor struct {
-	next      string
-	startedAt time.Time
-	version   int
+	next    string
+	version int
+	// gone is when the instance was last missed from the fleet; zero while
+	// it is there.
+	gone time.Time
 	// replayed are the executions whose first state was replayed, and
 	// steps the steps of each execution, until it ends.
 	replayed map[string]bool
@@ -99,8 +102,18 @@ type cursor struct {
 // end yet.
 const maxOpenExecutions = 10_000
 
-// maxPagesPerTick bounds how many pages of one instance one look reads.
-const maxPagesPerTick = 20
+// The bounds of one look at an instance: how many pages of how many
+// transitions. An instance that has more is skipped ahead to its end, with
+// a gap behind.
+const (
+	maxPagesPerTick = 20
+	pageSize        = historyMax
+)
+
+// keepCursor is how long the cursor of an instance that went is kept: an
+// instance that comes back under its name (a runtime that restarted, with
+// its history) goes on from it.
+const keepCursor = 10 * time.Minute
 
 // Subscribe opens a live stream of an integration: from now on, every
 // execution of it that ends and passes the filters, and the gaps. The
@@ -225,10 +238,14 @@ func (s *Service) wantsSteps(fl *follower) bool {
 }
 
 // follow is the follower's loop: it looks at every instance at once, then
-// every FollowInterval, until ctx is done. The instances there at the start
-// are followed from their end, so that nothing before the stream opened is
-// sent; an instance that appears later is followed from its start, as all
-// it holds is new; an instance that goes is a gap.
+// every FollowInterval, until ctx is done. Every instance is followed from
+// its end, so that nothing before the stream opened is sent: those there at
+// the start, and a new one that appears later, with a gap replaced (what it
+// ended before it was first seen is not sent). An instance that goes keeps
+// its cursor for keepCursor: when it comes back under its name (a runtime
+// restarted with its history) it goes on from there, and when its history
+// does not know the cursor any more, the gap says so and it goes on from
+// its end. Nothing old is sent again.
 func (s *Service) follow(ctx context.Context, fl *follower) {
 	cursors := map[string]*cursor{}
 	first := true
@@ -240,29 +257,38 @@ func (s *Service) follow(ctx context.Context, fl *follower) {
 			s.endAll(fl)
 			return
 		}
+		now := s.now()
 		seen := map[string]bool{}
+		var live []fleet.Monitor
 		for _, m := range monitors {
 			seen[m.Instance] = true
 			c := cursors[m.Instance]
-			if c == nil {
-				c = &cursor{next: "start", replayed: map[string]bool{}, steps: map[string]map[string]bool{}}
-				if first {
-					c.next = "end"
-				}
+			switch {
+			case c == nil:
+				c = &cursor{next: "end", replayed: map[string]bool{}, steps: map[string]map[string]bool{}}
 				cursors[m.Instance] = c
+				if !first {
+					s.deliver(fl, Event{Kind: EventGap, Gap: &Gap{Instance: m.Instance, Reason: GapReplaced}})
+				}
+			case !c.gone.IsZero():
+				c.gone = time.Time{} // back: on from where it was
 			}
-			c.startedAt, c.version = m.StartedAt, m.Version
+			c.version = m.Version
+			live = append(live, m)
 		}
-		for instance := range cursors {
-			if !seen[instance] {
+		for instance, c := range cursors {
+			switch {
+			case seen[instance]:
+			case c.gone.IsZero():
+				c.gone = now
+			case now.Sub(c.gone) > keepCursor:
 				delete(cursors, instance)
-				s.deliver(fl, Event{Kind: EventGap, Gap: &Gap{Instance: instance, Reason: GapReplaced}})
 			}
 		}
 		first = false
 		steps := s.wantsSteps(fl)
 		var wg sync.WaitGroup
-		for _, m := range monitors {
+		for _, m := range live {
 			c := cursors[m.Instance]
 			wg.Go(func() { s.followInstance(ctx, fl, m, c, steps) })
 		}
@@ -278,11 +304,11 @@ func (s *Service) follow(ctx context.Context, fl *follower) {
 // followInstance reads what an instance's history appended since its
 // cursor, and sends the executions that ended.
 func (s *Service) followInstance(ctx context.Context, fl *follower, m fleet.Monitor, c *cursor, steps bool) {
-	for range maxPagesPerTick {
+	for range s.pagesPerTick {
 		if ctx.Err() != nil {
 			return
 		}
-		q := url.Values{"after": {c.next}, "limit": {itoa(historyMax)}}
+		q := url.Values{"after": {c.next}, "limit": {itoa(s.pageSize)}}
 		if !steps {
 			q.Set("status", strings.Join(endStatusList, ",")+","+statusReplayed)
 		}
@@ -294,9 +320,10 @@ func (s *Service) followInstance(ctx context.Context, fl *follower, m fleet.Moni
 			d, ok := asDIF(err)
 			switch {
 			case ok && d.Status == http.StatusGone && d.Oldest != "":
-				// The history dropped what was not read yet.
+				// The history dropped what was not read yet: on from its
+				// end, so that a stream is never flooded with the past.
 				s.deliver(fl, Event{Kind: EventGap, Gap: &Gap{Instance: m.Instance, Reason: GapExpired}})
-				c.next = d.Oldest
+				c.next = "end"
 				continue
 			case ok && d.Status == http.StatusBadRequest && d.Code == "unknown-cursor":
 				// Another history: the instance was replaced under its name.
@@ -317,6 +344,10 @@ func (s *Service) followInstance(ctx context.Context, fl *follower, m fleet.Moni
 			return
 		}
 	}
+	// More pages than one look reads: the stream cannot keep up with what
+	// the instance records. It skips to the end, and says so.
+	s.deliver(fl, Event{Kind: EventGap, Gap: &Gap{Instance: m.Instance, Reason: GapBehind}})
+	c.next = "end"
 }
 
 // take takes in one transition of an instance's history.

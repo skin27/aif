@@ -25,12 +25,20 @@ type ID struct {
 	MessageID   string
 }
 
-// statePattern is what a state id of DIF's history looks like (such as
-// 1.3f20.0); it is checked before it goes into a URL.
-var statePattern = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,64}$`)
+// statePattern is what a state id of DIF's history is: its segment, the
+// offset of its record and its depth, in hexadecimal, such as 1.3f20.0
+// (history's stateID). It is checked before it goes into a URL.
+var statePattern = regexp.MustCompile(`^[0-9a-f]{1,16}\.[0-9a-f]{1,16}\.[0-9a-f]{1,8}$`)
 
 // ValidState reports whether s can be a state id.
 func ValidState(s string) bool { return statePattern.MatchString(s) }
+
+// stepPattern is what a step id of a DIL document may be, as a replay
+// names it in from.
+var stepPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,199}$`)
+
+// validStep reports whether s can be a step id.
+func validStep(s string) bool { return stepPattern.MatchString(s) && s != "." && s != ".." }
 
 // String encodes the id: URL-safe, at most MaxIDLength characters. A
 // message id that does not fit is left out.

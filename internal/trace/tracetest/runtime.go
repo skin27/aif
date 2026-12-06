@@ -52,13 +52,15 @@ type Transition struct {
 
 // Execution is one execution of message msg in flow: received at in, step
 // charge, and its end with status (completed, failed or handled; failed and
-// handled fail at charge). The states are exec, exec+"-s" and exec+"-e".
+// handled fail at charge). exec is a state id of DIF's shape ending in
+// ".0", such as "1.10.0"; the states are exec, StateOf(exec, 1) and
+// StateOf(exec, 2).
 func Execution(exec, msg, flow, status string, at time.Time) []Transition {
 	start := Transition{ID: exec, Exec: exec, MessageID: msg, Flow: flow, Version: "1", Step: "in", Kind: "source", Scheme: "queue",
 		Link: -1, Status: "received", Time: at}
-	step := Transition{ID: exec + "-s", Parent: exec, Exec: exec, MessageID: msg, Flow: flow, Step: "charge", Kind: "action",
+	step := Transition{ID: StateOf(exec, 1), Parent: exec, Exec: exec, MessageID: msg, Flow: flow, Step: "charge", Kind: "action",
 		Scheme: "setheader", Link: -1, Status: "completed", Time: at.Add(time.Millisecond), DurationNanos: 300_000}
-	end := Transition{ID: exec + "-e", Parent: exec + "-s", Exec: exec, MessageID: msg, Flow: flow, Link: -1, Status: "exchange." + status,
+	end := Transition{ID: StateOf(exec, 2), Parent: StateOf(exec, 1), Exec: exec, MessageID: msg, Flow: flow, Link: -1, Status: "exchange." + status,
 		Time: at, DurationNanos: int64(5 * time.Millisecond)}
 	if status != "completed" {
 		step.Status, step.Error = "failed", "amount must not be 0"
@@ -290,4 +292,10 @@ func FailedState(exec, msg, flow string, at time.Time) map[string]any {
 				"masked": []string{}, "incomplete": []string{}, "truncated": []any{}},
 		},
 	}
+}
+
+// StateOf is the state n of the execution exec: "1.10.0" begins it, and its
+// states are "1.10.1", "1.10.2"..., in the shape of DIF's state ids.
+func StateOf(exec string, n int) string {
+	return strings.TrimSuffix(exec, ".0") + "." + strconv.Itoa(n)
 }

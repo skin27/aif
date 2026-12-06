@@ -56,7 +56,7 @@ func (r ReplayRequest) Check() error {
 	switch {
 	case !ValidState(r.State):
 		return invalid("state", "state must be a state id of the trace")
-	case r.From != "" && !ValidState(r.From):
+	case r.From != "" && !validStep(r.From):
 		return invalid("from", "from must be a step id")
 	case r.After && r.From == "":
 		return invalid("after", "after needs from: the step the message continues after")
@@ -186,9 +186,15 @@ func (s *Service) Replay(ctx context.Context, integration, traceID string, r Rep
 		s.mu.Unlock()
 		return report, nil
 	}
+	// The dry run is taken out at once, so that two replays of one hash
+	// cannot both use it; it is put back only when nothing reached the
+	// runtime.
 	s.mu.Lock()
 	s.pruneDryRuns()
 	planned, ok := s.dryRuns[key]
+	if ok && r.DryRunHash == hash {
+		delete(s.dryRuns, key)
+	}
 	s.mu.Unlock()
 	if !ok || r.DryRunHash != hash {
 		s.audit(ctx, "replay", integration, traceID, r.State, CodeNoDryRun)
@@ -196,17 +202,25 @@ func (s *Service) Replay(ctx context.Context, integration, traceID string, r Rep
 			Detail: "a replay needs the hash of a dry run of the same request, made by you in the last 10 minutes: make the dry run first"}
 	}
 	if strings.Contains(planned.item.Error, incompleteText) {
+		s.putBack(key, planned)
 		s.audit(ctx, "replay", integration, traceID, r.State, CodeIncomplete)
 		return ReplayReport{}, incompleteError(planned.item.Error)
 	}
-	report, err := s.run(ctx, integration, traceID, r, false)
-	if err != nil {
-		return ReplayReport{}, err
+	report, sent, err := s.runSent(ctx, integration, traceID, r, false)
+	if err != nil && !sent {
+		s.putBack(key, planned)
 	}
+	return report, err
+}
+
+// putBack returns a dry run that was taken out for a replay that reached
+// no runtime, unless another took its place.
+func (s *Service) putBack(key string, d dryRun) {
 	s.mu.Lock()
-	delete(s.dryRuns, key)
-	s.mu.Unlock()
-	return report, nil
+	defer s.mu.Unlock()
+	if _, ok := s.dryRuns[key]; !ok {
+		s.dryRuns[key] = d
+	}
 }
 
 // pruneDryRuns forgets the dry runs that expired. The caller holds s.mu.
@@ -245,11 +259,17 @@ func (s *Service) Execute(ctx context.Context, integration, traceID string, r Re
 
 // run asks the instance of the trace to replay, or to plan.
 func (s *Service) run(ctx context.Context, integration, traceID string, r ReplayRequest, dry bool) (ReplayReport, error) {
+	report, _, err := s.runSent(ctx, integration, traceID, r, dry)
+	return report, err
+}
+
+// runSent is run, and says whether the request was sent to the runtime.
+func (s *Service) runSent(ctx context.Context, integration, traceID string, r ReplayRequest, dry bool) (ReplayReport, bool, error) {
 	kind := "replay"
 	if dry {
 		kind = "dry-run"
 	}
-	report, err := s.replay(ctx, integration, traceID, r, dry)
+	report, sent, err := s.replay(ctx, integration, traceID, r, dry)
 	outcome := outcomeOf(err)
 	if err == nil {
 		switch it := report.Item; {
@@ -264,17 +284,27 @@ func (s *Service) run(ctx context.Context, integration, traceID string, r Replay
 		}
 	}
 	s.audit(ctx, kind, integration, traceID, r.State, outcome)
-	return report, err
+	return report, sent, err
 }
 
-func (s *Service) replay(ctx context.Context, integration, traceID string, r ReplayRequest, dry bool) (ReplayReport, error) {
+// replay asks the runtime; sent says whether the request reached it (or
+// may have).
+func (s *Service) replay(ctx context.Context, integration, traceID string, r ReplayRequest, dry bool) (ReplayReport, bool, error) {
 	id, m, err := s.resolve(integration, traceID)
 	if err != nil {
-		return ReplayReport{}, err
+		return ReplayReport{}, false, err
 	}
 	t, err := s.tokens(ctx, integration)
 	if err != nil {
-		return ReplayReport{}, err
+		return ReplayReport{}, false, err
+	}
+	if id.MessageID == "" {
+		// A trace id without its message (one too long to carry): the
+		// message of its execution, from the timeline, so that DIF refuses a
+		// state of another message.
+		if id.MessageID, err = s.messageOf(ctx, m.URL, t.Inspect, id.Exec); err != nil {
+			return ReplayReport{}, false, err
+		}
 	}
 	timeoutMs := r.TimeoutMs
 	if timeoutMs == 0 {
@@ -297,10 +327,10 @@ func (s *Service) replay(ctx context.Context, integration, traceID string, r Rep
 	defer cancel()
 	var got difReplayReport
 	if err := s.client.post(callCtx, m.URL, "/replay", t.Replay, req, &got); err != nil {
-		return ReplayReport{}, s.replayError(err)
+		return ReplayReport{}, true, s.replayError(err)
 	}
 	if len(got.Items) == 0 {
-		return ReplayReport{}, unavailable("the instance planned nothing for the message")
+		return ReplayReport{}, true, unavailable("the instance planned nothing for the message")
 	}
 	it := got.Items[0]
 	item := ReplayItem{
@@ -308,12 +338,30 @@ func (s *Service) replay(ctx context.Context, integration, traceID string, r Rep
 		Skipped: it.Skipped, Error: it.Error, Outcome: it.Outcome, NewState: it.NewState, Steps: it.Steps,
 	}
 	if !dry && strings.Contains(item.Error, incompleteText) {
-		return ReplayReport{}, incompleteError(item.Error)
+		return ReplayReport{}, true, incompleteError(item.Error)
 	}
 	if !dry && item.Outcome != "" {
 		item.TraceID = s.replayedTrace(callCtx, integration, m.URL, m.Instance, item.MessageID)
 	}
-	return ReplayReport{DryRun: dry, Hash: Hash(integration, traceID, r), Item: item}, nil
+	return ReplayReport{DryRun: dry, Hash: Hash(integration, traceID, r), Item: item}, true, nil
+}
+
+// messageOf is the message of an execution, read from its timeline:
+// transitions, no payload.
+func (s *Service) messageOf(ctx context.Context, base, token, exec string) (string, error) {
+	readCtx, cancel := context.WithTimeout(ctx, s.cfg.ReadTimeout)
+	defer cancel()
+	var tl difTimeline
+	err := s.withBusy(readCtx, func() error {
+		return s.client.get(readCtx, base, "/inspect/timeline", url.Values{"exec": {exec}, "limit": {"1"}}, token, &tl)
+	})
+	if err != nil {
+		return "", s.readError(err, "the trace")
+	}
+	if len(tl.Transitions) == 0 || tl.Transitions[0].MessageID == "" {
+		return "", expired("the instance's history no longer holds this trace")
+	}
+	return tl.Transitions[0].MessageID, nil
 }
 
 // replayedTrace finds the trace of the execution a replay started: the

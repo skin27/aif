@@ -105,6 +105,12 @@ type Config struct {
 	// Transport reaches the monitor listeners (the API server's, for a
 	// Factory outside the cluster); nil is a transport of its own.
 	Transport http.RoundTripper
+	// NoTokens, when set, says why the runtime's tokens must not be sent
+	// over Transport: the Kubernetes API server's pod proxy would receive
+	// them as credentials. A trace, a state and a replay then answer 503
+	// instance-unavailable with it; lists and streams, which carry no
+	// token, still work.
+	NoTokens string
 	// ListTimeout bounds what each instance may take to answer a list.
 	// Default 5s.
 	ListTimeout time.Duration
@@ -127,6 +133,10 @@ type Service struct {
 	cfg    Config
 	log    *slog.Logger
 	client *client
+
+	// pagesPerTick and pageSize bound one look of the live stream at an
+	// instance; tests make them small.
+	pagesPerTick, pageSize int
 
 	mu        sync.Mutex
 	dryRuns   map[string]dryRun // by user and hash
@@ -162,6 +172,7 @@ func New(cfg Config) (*Service, error) {
 	return &Service{
 		cfg: cfg, log: cfg.Logger.With("component", "trace"), client: &client{http: &http.Client{Transport: transport}},
 		dryRuns: map[string]dryRun{}, followers: map[string]*follower{},
+		pagesPerTick: maxPagesPerTick, pageSize: pageSize,
 	}, nil
 }
 
@@ -534,8 +545,12 @@ func (s *Service) resolve(integration, traceID string) (ID, fleet.Monitor, error
 	return ID{}, fleet.Monitor{}, gone(id.Instance)
 }
 
-// tokens returns the runtime tokens of an integration.
+// tokens returns the runtime tokens of an integration, unless they must
+// not be sent to the runtimes (NoTokens).
 func (s *Service) tokens(ctx context.Context, integration string) (orchestrator.Tokens, error) {
+	if s.cfg.NoTokens != "" {
+		return orchestrator.Tokens{}, unavailable(s.cfg.NoTokens)
+	}
 	t, err := s.cfg.Tokens.RuntimeTokens(ctx, integration)
 	if err != nil {
 		s.log.Error("the runtime tokens were not read", "integration", integration, "error", err)

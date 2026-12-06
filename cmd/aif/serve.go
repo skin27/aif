@@ -167,7 +167,15 @@ func serve(ctx context.Context, opts options, stderr io.Writer) (err error) {
 	if !ok {
 		return errors.New("the orchestrator gives its runtimes no tokens")
 	}
-	traces, err := trace.New(trace.Config{Fleet: fl, Tokens: tokens, Design: ds, Audit: db, Transport: monitorTransport, Logger: log})
+	traceCfg := trace.Config{Fleet: fl, Tokens: tokens, Design: ds, Audit: db, Transport: monitorTransport, Logger: log}
+	if opts.orchestrator == orchestratorKubernetes && opts.monitorAccess == "proxy" {
+		// The API server's pod proxy would receive a runtime's token as its
+		// own credentials: none is sent that way.
+		traceCfg.NoTokens = "the Factory reaches its runtimes through the Kubernetes API server's pod proxy, which would " +
+			"receive the runtime's token: reading a state, a trace and replaying need a Factory in the cluster (--monitor-access direct)"
+		log.Warn("trace mode reads no trace, state or replay: the runtimes are reached through the API server's pod proxy")
+	}
+	traces, err := trace.New(traceCfg)
 	if err != nil {
 		return err
 	}

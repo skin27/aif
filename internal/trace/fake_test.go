@@ -182,6 +182,9 @@ func (f *fakeRuntime) history(w http.ResponseWriter, r *http.Request) {
 	case after == "end":
 		from = len(f.log)
 	case f.foreign || !strings.HasPrefix(after, "c"):
+		// foreign is a history that was replaced under the same name: it
+		// knows no cursor of before, once.
+		f.foreign = false
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unknown-cursor", "detail": "not a position of this history"})
 		return
 	default:
@@ -448,13 +451,19 @@ var t0 = time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)
 func execution(exec, msg, flow, status string, at time.Time) []difTransition {
 	start := difTransition{ID: exec, Exec: exec, MessageID: msg, Flow: flow, Version: "1", Step: "in", Kind: "source", Scheme: "queue",
 		Link: -1, Status: "received", Time: at}
-	step := difTransition{ID: exec + "-s", Parent: exec, Exec: exec, MessageID: msg, Flow: flow, Step: "charge", Kind: "action",
+	step := difTransition{ID: stateOf(exec, 1), Parent: exec, Exec: exec, MessageID: msg, Flow: flow, Step: "charge", Kind: "action",
 		Scheme: "setheader", Link: -1, Status: "completed", Time: at.Add(time.Millisecond), DurationNanos: 300_000}
-	end := difTransition{ID: exec + "-e", Parent: exec + "-s", Exec: exec, MessageID: msg, Flow: flow, Link: -1, Status: "exchange." + status,
+	end := difTransition{ID: stateOf(exec, 2), Parent: stateOf(exec, 1), Exec: exec, MessageID: msg, Flow: flow, Link: -1, Status: "exchange." + status,
 		Time: at, DurationNanos: int64(5 * time.Millisecond)}
 	if status != "completed" {
 		step.Status, step.Error = "failed", "validation failed: amount is 0"
 		end.Step, end.Error = "charge", "validation failed: amount is 0"
 	}
 	return []difTransition{start, step, end}
+}
+
+// stateOf is the state n of the execution exec ("1.10.0" begins it; its
+// states are "1.10.1", "1.10.2"...), in the shape of DIF's state ids.
+func stateOf(exec string, n int) string {
+	return strings.TrimSuffix(exec, ".0") + "." + strconv.Itoa(n)
 }
