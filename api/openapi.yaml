@@ -209,7 +209,22 @@ info:
     a replay without the hash of a dry run of the same request by the same
     user in the last 10 minutes. The assistant proposes a replay as a
     change request of kind `replay`, whose review holds the dry run; it may
-    set or remove headers but not replace a body. The assistant reads
+    set or remove headers but not replace a body, and only in a
+    conversation whose owner has access to payloads (never through the MCP
+    endpoint, whose tokens have none), since corrections are made by
+    someone who read the message. Approving a replay that sets or removes
+    headers needs access to payloads as well as the approver role: the
+    approver sees what is set. At approval the Factory plans the replay
+    again; when the plan differs from the reviewed dry run (another step,
+    state or flow, or new warnings), the change is `stale` and nothing is
+    replayed.
+
+    Reading a state, a trace and replaying need the runtime's own tokens,
+    which the Factory sends only to the runtime itself: a Factory that
+    reaches its runtimes through the Kubernetes API server's pod proxy
+    (`--monitor-access proxy`) answers them 503 `instance-unavailable`
+    (lists and the live stream, which need no token, still work). The
+    assistant reads
     transitions (its tools `history_search` and `trace_get`) and sees a
     payload only when its user shares one into the conversation (`POST
     /api/chat/sessions/{sessionId}/shares`), which needs access to payloads.
@@ -4794,8 +4809,12 @@ components:
           type: string
         reason:
           type: string
-          description: "`expired`: its history dropped executions before they were read. `replaced`: the instance is gone or new."
-          enum: [expired, replaced]
+          description: >
+            `expired`: its history dropped executions before they were read.
+            `replaced`: the instance is gone, or a new one whose history
+            starts afresh. `behind`: the instance records faster than the
+            stream can follow, and the stream skipped ahead.
+          enum: [expired, replaced, behind]
 
     SandboxRunRequest:
       type: object
