@@ -6,17 +6,15 @@
 #   docker build -t dif:dev -f deploy/dif/Dockerfile ../dif
 #
 # Why not DIF's own: at DIF's commit 7a8e705 its Dockerfile copies go.mod but
-# not go.sum, and not the directory internal/, which the package api imports;
-# and its .dockerignore leaves out every *.p12 and *.key, also the two dummy
-# files internal/sanitize embeds. `go build` fails in it. This file is that
-# Dockerfile with go.sum and internal/ added: the same toolchain, the same
-# static binary, the same final image (scratch, CA roots, UID 65532, /data,
-# entrypoint /dif). When DIF's own builds again, the cluster scripts can use
-# it instead (AIF_DIF_DOCKERFILE).
+# not go.sum, and not the directory internal/, which the package api imports,
+# so `go build` fails in it. This file is that Dockerfile with go.sum and
+# internal/ added: the same toolchain, the same static binary, the same final
+# image (scratch, CA roots, UID 65532, /data, entrypoint /dif). When DIF's own
+# builds again, the cluster scripts can use it instead (AIF_DIF_DOCKERFILE).
 #
 # Dockerfile.dockerignore next to this file replaces the .dockerignore of the
 # context (BuildKit): it is DIF's list plus .claude, whose worktrees would
-# otherwise be sent with the context, and minus the two embedded dummy files.
+# otherwise be sent with the context.
 #
 # Pin the base images by digest before production.
 

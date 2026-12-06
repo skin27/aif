@@ -17,11 +17,11 @@ rules:
     resources: ["deployments"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   # The runtime pods: found by label, watched for readiness, restarts and node.
-  # delete is here for the acceptance test's "delete a pod"; the Factory
-  # itself never deletes a pod.
+  # Never deleted: the acceptance test deletes pods with the developer's
+  # kubeconfig, not with this account.
   - apiGroups: [""]
     resources: ["pods"]
-    verbs: ["get", "list", "watch", "delete"]
+    verbs: ["get", "list", "watch"]
   # A runtime pod's monitor port through the API server, for a Factory that
   # runs outside the cluster (--monitor-access proxy).
   - apiGroups: [""]

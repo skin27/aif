@@ -1,6 +1,8 @@
-# The Factory's UI and API inside the cluster. ClusterIP only: from outside,
-# `kubectl port-forward svc/aif-factory 18080:8080` (scripts/cluster-up does
-# that). No Ingress and no TLS in this slice.
+# The Factory's UI and API: what `kubectl port-forward svc/aif-factory
+# 18080:8080` forwards to (scripts/cluster-up does that). ClusterIP only, and
+# no pod in the cluster may use it: the NetworkPolicy aif-factory admits no
+# pod traffic while the API has no authentication. No Ingress and no TLS in
+# this slice.
 apiVersion: v1
 kind: Service
 metadata:

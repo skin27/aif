@@ -17,7 +17,3 @@ dif
 **/*.pem
 **/.env*
 steps/designer
-# Embedded in the binary (go:embed in internal/sanitize): dummy values, not
-# secrets. Without them the build fails.
-!internal/sanitize/dummy-identity.p12
-!internal/sanitize/sftp-dummy.key

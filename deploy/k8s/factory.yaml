@@ -34,7 +34,9 @@ spec:
         app.kubernetes.io/name: aif-factory
     spec:
       serviceAccountName: aif-factory
-      # The Factory talks to the Kubernetes API with this account's token.
+      # The Factory talks to the Kubernetes API with this account's token. It
+      # is mounted into the container aif only: the workbench container
+      # covers its mount path with an empty directory (see there).
       automountServiceAccountToken: true
       # Longer than the Factory's own orderly stop (HTTP 5 s, the assistant's
       # turns 3 s, a last poll and flush).
@@ -55,10 +57,11 @@ spec:
           imagePullPolicy: IfNotPresent
           # The entrypoint is `aif serve`; these are its options.
           args:
-            # All interfaces of the pod: it is reached through the Service.
-            # The API has no authentication, so --allow-remote says that this
-            # is meant; nothing outside the cluster reaches the Service (no
-            # Ingress), only a port-forward.
+            # All interfaces of the pod, so that a port-forward and the
+            # kubelet's probes reach it. The API has no authentication, so
+            # --allow-remote says that this is meant: no Ingress, and the
+            # NetworkPolicy aif-factory admits no pod, so only a port-forward
+            # reaches it.
             - --addr=0.0.0.0:8080
             - --allow-remote
             - --data=/data
@@ -205,6 +208,15 @@ spec:
               mountPath: /data
             - name: workbench-tmp
               mountPath: /tmp
+            # No Kubernetes credentials here. The Factory's ServiceAccount
+            # token can read this namespace's Secrets and create Deployments,
+            # and the workbench handles documents written by users and the
+            # assistant. An empty, read-only directory covers the token's
+            # mount path; Kubernetes adds the token's volume only to
+            # containers that have no mount at that path.
+            - name: no-api-token
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
       volumes:
         - name: data
           persistentVolumeClaim:
@@ -221,3 +233,6 @@ spec:
         - name: workbench-tmp
           emptyDir:
             sizeLimit: 256Mi
+        - name: no-api-token
+          emptyDir:
+            sizeLimit: 1Mi
