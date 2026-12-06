@@ -45,6 +45,9 @@ const (
 	RoleUser      = "user"
 	RoleAssistant = "assistant"
 	RoleNote      = "note"
+	// RoleShare is a payload the user shared with the assistant: delivered
+	// at its next turn, as a note is.
+	RoleShare = "share"
 )
 
 // ChatMessage is a message of a conversation as people see it. Context and
@@ -58,9 +61,11 @@ type ChatMessage struct {
 	ToolCalls  string
 	StopReason string
 	Error      string // for an assistant message whose turn failed
-	// Delivered says whether the assistant received a note; true for the
-	// other roles.
+	// Delivered says whether the assistant received a note or a share;
+	// true for the other roles.
 	Delivered bool
+	// Share is, for a share, the JSON of what was shared; "" otherwise.
+	Share string
 }
 
 // TranscriptEntry is one message sent to or received from the model's API.
@@ -116,6 +121,8 @@ type Change struct {
 	RequestedByName string
 	DecidedByID     string
 	DecidedByName   string
+	// Replay is, for a replay, the JSON of what it replays; "" otherwise.
+	Replay string
 }
 
 // ChangeFilter selects change requests; an empty field selects all.
@@ -128,7 +135,7 @@ type ChangeFilter struct {
 // AuditEntry is one line of the audit log.
 type AuditEntry struct {
 	At         time.Time
-	Kind       string // tool or decision
+	Kind       string // tool, mcp, decision, payload-read, share, dry-run or replay
 	SessionID  string
 	Tool       string
 	Tier       string
@@ -139,6 +146,11 @@ type AuditEntry struct {
 	// "" when none.
 	UserID  string
 	TokenID string
+	// IntegrationID, TraceID and StateID are what a payload read, a share, a
+	// dry run or a replay was about; "" when none. Never a value.
+	IntegrationID string
+	TraceID       string
+	StateID       string
 }
 
 // Assistant is what the Factory keeps of the assistant: conversations,
@@ -170,7 +182,8 @@ type Assistant interface {
 	// AppendMessage appends a message as people see it. It returns
 	// ErrNotFound for a conversation that does not exist.
 	AppendMessage(ctx context.Context, sessionID string, m ChatMessage) error
-	// PendingNotes returns the notes the assistant has not received yet.
+	// PendingNotes returns the notes and shares the assistant has not
+	// received yet, oldest first.
 	PendingNotes(ctx context.Context, sessionID string) ([]ChatMessage, error)
 
 	// CreateChange stores a new change request.

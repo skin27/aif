@@ -39,8 +39,8 @@ func (s *SQLite) User(ctx context.Context, id string) (User, error) {
 
 // CreateAuthSession implements Access.
 func (s *SQLite) CreateAuthSession(ctx context.Context, a AuthSession) error {
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO auth_session (id_hash, user_id, role, created_at, expires_at) VALUES (?, ?, ?, ?, ?)`,
-		a.IDHash, a.UserID, a.Role, toMillis(a.CreatedAt), toMillis(a.ExpiresAt)); err != nil {
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO auth_session (id_hash, user_id, role, created_at, expires_at, payloads) VALUES (?, ?, ?, ?, ?, ?)`,
+		a.IDHash, a.UserID, a.Role, toMillis(a.CreatedAt), toMillis(a.ExpiresAt), a.Payloads); err != nil {
 		return fmt.Errorf("create session: %w", err)
 	}
 	return nil
@@ -50,8 +50,8 @@ func (s *SQLite) CreateAuthSession(ctx context.Context, a AuthSession) error {
 func (s *SQLite) AuthSession(ctx context.Context, idHash string) (AuthSession, error) {
 	var a AuthSession
 	var created, expires int64
-	err := s.db.QueryRowContext(ctx, `SELECT id_hash, user_id, role, created_at, expires_at FROM auth_session WHERE id_hash = ?`, idHash).
-		Scan(&a.IDHash, &a.UserID, &a.Role, &created, &expires)
+	err := s.db.QueryRowContext(ctx, `SELECT id_hash, user_id, role, created_at, expires_at, payloads FROM auth_session WHERE id_hash = ?`, idHash).
+		Scan(&a.IDHash, &a.UserID, &a.Role, &created, &expires, &a.Payloads)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AuthSession{}, fmt.Errorf("session: %w", ErrNotFound)
 	}
