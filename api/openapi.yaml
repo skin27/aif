@@ -90,17 +90,22 @@ info:
     `/api/events`) except other users' conversations and tokens; an operator
     also creates integrations, plays, stops and scales them, sets their
     scaling, edits drafts, saves and deploys versions, writes notes, talks
-    with the assistant in conversations of their own, and runs the sentinel
-    now; an approver also approves and rejects change requests; an admin
-    also reads other users' conversations (never writes to them), lists and
-    deletes other users' tokens, and sets the sentinel's schedule.
+    with the assistant in conversations of their own, rejects (withdraws)
+    the change requests proposed in those conversations, and runs the
+    sentinel now; an approver also approves and rejects any change request;
+    an admin also reads other users' conversations (never writes to them),
+    lists and deletes other users' tokens, and sets the sentinel's schedule.
 
-    Change requests are decided by approvers only. An approver may approve a
-    change that was proposed in their own conversation: the human in the
-    loop is the person, and the assistant is not a user. A decision needs a
-    signed-in session (or `open` mode without a token): a request
-    authenticated by a token is refused with 403, so that an agent that
-    holds a token cannot approve what it proposed.
+    Change requests are approved by approvers only. An approver may approve
+    a change that was proposed in their own conversation: the human in the
+    loop is the person, and the assistant is not a user. An approver may
+    reject any change request; an operator may reject one that was proposed
+    in a conversation of their own (`requestedBy.kind: assistant`, with
+    themselves as `requestedBy.user`), which withdraws it: rejecting
+    executes nothing. A decision needs a signed-in session (or `open` mode
+    without a token): a request authenticated by a token is refused with
+    403, so that an agent that holds a token cannot approve what it
+    proposed.
 
 
     **Personal access tokens.** For scripts and for the MCP endpoint. A user
@@ -122,7 +127,10 @@ info:
     are not offered. A tool the token's roles do not allow is not listed,
     and calling it is refused as an unknown tool. A `mutate` tool executes
     nothing: it creates a change request with `requestedBy.kind: mcp` and
-    the token's user, which an approver decides in the UI.
+    the token's user, which an approver decides in the UI. No agent (the
+    endpoint's tools, the assistant in a conversation, the sentinel) ever
+    replaces or deletes a note whose `author` is `human`: such a call is a
+    tool error that says so, and the note stays.
 
 
     **Sandboxed runtimes.** Every runtime of an integration runs with DIF's
@@ -133,7 +141,9 @@ info:
     on its own terms (a target known only per message, which DIF shows with
     its placeholders, such as `${host}:443`, or as `*`: the only grant that
     covers it covers every target of its kind) is refused by deploy and by
-    Play with 422 and `code: ungrantable`.
+    Play with 422 and `code: ungrantable`. `VersionDetail` and a valid
+    `Draft` list their `capabilities` and those that are `ungrantable`, so
+    that a client can warn before.
 
     What this guarantees: a runtime connects, listens, reads and writes
     files, and reads environment variables only as its version declared
@@ -823,6 +833,10 @@ paths:
         Notes belong to the integration, not to a version: a note on a flow
         or step that a later version does not have stays, and is listed.
         The note is stored with `author: human` and `by` the caller's name.
+        A person may replace any note, a person's or an agent's. An agent
+        may not: the assistant's, the sentinel's and the MCP endpoint's
+        `set_note` never replaces a note whose `author` is `human`; such a
+        call is a tool error for the agent, and the note stays.
       requestBody:
         required: true
         content:
@@ -847,7 +861,11 @@ paths:
     delete:
       operationId: deleteNote
       x-aif-role: operator
-      summary: Deletes the note of a target. Deleting a note that does not exist changes nothing.
+      summary: >
+        Deletes the note of a target. Deleting a note that does not exist
+        changes nothing. A person may delete any note; no agent (the
+        assistant, the sentinel, the MCP endpoint) ever deletes a note whose
+        `author` is `human`.
       parameters:
         - name: flow
           in: query
@@ -1188,12 +1206,18 @@ paths:
       - $ref: "#/components/parameters/ChangeId"
     post:
       operationId: rejectChangeRequest
-      x-aif-role: approver
+      x-aif-role: operator
       summary: >
         Rejects a pending change request. Nothing is executed. The assistant
-        is told, in the conversation that proposed it. As for approval: an
-        approver only, with a session, not a token (403 `forbidden`); the
-        approver is recorded as `decidedBy`.
+        is told, in the conversation that proposed it. An approver may
+        reject any change request. An operator may reject only one proposed
+        in a conversation of their own (`requestedBy.kind: assistant` and
+        `requestedBy.user` is the caller), which withdraws it; any other
+        change request gets 403 `forbidden`, whose `detail` names the role
+        approver. Hence `x-aif-role: operator`, the least role that can
+        reject anything. As for approval, a request authenticated by a token
+        gets 403 `forbidden`. Whoever rejected it is recorded as
+        `decidedBy`.
       requestBody:
         content:
           application/json:
@@ -2407,7 +2431,7 @@ components:
 
     VersionSummary:
       type: object
-      required: [number, createdAt, author, flowCount, sha256, deployed]
+      required: [number, createdAt, author, by, flowCount, sha256, deployed]
       properties:
         number:
           type: integer
@@ -2417,7 +2441,22 @@ components:
           format: date-time
         author:
           type: string
-          description: Who made it. `human` in this slice; later a user or an agent session.
+          description: >
+            What made it. `human`, a person through the API (create, save);
+            `ai`, a tool: the assistant in a conversation, or a client of
+            the MCP endpoint.
+          enum: [human, ai]
+        by:
+          allOf:
+            - $ref: "#/components/schemas/UserRef"
+          description: >
+            On whose behalf it was made, as for notes. For `human`, the user
+            who created or saved it; for `ai`, the owner of the assistant's
+            conversation, or the user of the MCP client's token. Were the
+            sentinel ever to make one (it has no tool that does), it would
+            be `{id: sentinel, name: sentinel}`, as its notes have `by:
+            sentinel`. `local` in `open` mode, and for every version made
+            before slice 6.
         message:
           type: string
           description: What the author said about it, when anything.
@@ -2434,7 +2473,7 @@ components:
       allOf:
         - $ref: "#/components/schemas/VersionSummary"
         - type: object
-          required: [source, canonical, graph]
+          required: [source, canonical, graph, capabilities, ungrantable]
           properties:
             source:
               type: string
@@ -2444,6 +2483,27 @@ components:
               description: The document printed as DIL text by DIF. Diffs compare this.
             graph:
               $ref: "#/components/schemas/Graph"
+            capabilities:
+              type: array
+              description: >
+                The version's manifest, as DIF's validation reports it: per
+                flow and step, what it may touch outside its process. What a
+                deploy grants (deduplicated per kind and target, as
+                `IntegrationDetail.grants`). Derived with the canonical forms
+                and stored; for a version made before slice 6 it is derived
+                when first read, which can answer 503 as the canonical forms
+                can.
+              items:
+                $ref: "#/components/schemas/Capability"
+            ungrantable:
+              type: array
+              description: >
+                Of `capabilities`, those the sandbox cannot grant (a target
+                known only per message); empty when none. When it is not
+                empty, deploy and Play of this version answer 422 with
+                `code: ungrantable`, so a client can say so before either.
+              items:
+                $ref: "#/components/schemas/Capability"
 
     VersionList:
       type: object
@@ -2532,6 +2592,22 @@ components:
           allOf:
             - $ref: "#/components/schemas/Changes"
           description: Against the base version; absent when there is no graph.
+        capabilities:
+          type: array
+          description: >
+            The draft's manifest, as for a version (`VersionDetail.capabilities`).
+            Present when `validation.valid` is true, absent otherwise.
+          items:
+            $ref: "#/components/schemas/Capability"
+        ungrantable:
+          type: array
+          description: >
+            Of `capabilities`, those the sandbox cannot grant; empty when
+            none. Present when `validation.valid` is true, absent otherwise.
+            The draft can still be saved; its version cannot be deployed or
+            played until they are gone.
+          items:
+            $ref: "#/components/schemas/Capability"
         updatedAt:
           type: string
           format: date-time
