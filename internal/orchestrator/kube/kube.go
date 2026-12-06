@@ -15,10 +15,12 @@ package kube
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,6 +29,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -88,8 +91,16 @@ type Orchestrator struct {
 
 	mu       sync.Mutex
 	closed   bool
-	secrets  map[string]bool   // Secrets known to exist, by name
+	secrets  map[string]string // the GrantsHash of the Secrets known to exist, by name
 	policies map[string]string // the version whose NetworkPolicy is applied, by integration
+	// egress is what the egress NetworkPolicy of an integration was made
+	// of last (see ensureEgress), and learned the policies that were there
+	// when the Factory started, by integration.
+	egress  map[string]string
+	learned map[string]*networkingv1.NetworkPolicy
+	// grantPorts are the ports of the net.connect grants of the versions
+	// applied, by integration and version.
+	grantPorts map[string]map[int][]int32
 	// applied is the version last given to Apply, by integration: its
 	// Secret is in use before the Deployment says so.
 	applied map[string]int
@@ -162,9 +173,13 @@ func New(ctx context.Context, cfg Config) (*Orchestrator, error) {
 		deploys:  deployInformer.Lister(),
 		stop:     make(chan struct{}),
 		cancel:   cancel,
-		secrets:  make(map[string]bool),
+		secrets:  make(map[string]string),
 		policies: make(map[string]string),
 		applied:  make(map[string]int),
+
+		egress:     make(map[string]string),
+		learned:    make(map[string]*networkingv1.NetworkPolicy),
+		grantPorts: make(map[string]map[int][]int32),
 
 		lastApplied: make(map[string]string),
 		turns:       make(map[string]*sync.Mutex),
@@ -237,15 +252,49 @@ func (o *Orchestrator) learn(ctx context.Context) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	for _, s := range secrets.Items {
-		o.secrets[s.Name] = true
+		// A Secret made before the sandbox, or with other grants, is made
+		// again when its version is applied: see ensureSecret.
+		if hash, ok := secretGrants(&s); ok {
+			o.secrets[s.Name] = hash
+		}
 	}
 	for _, p := range policies.Items {
 		id := p.Labels[LabelIntegration]
-		if id != "" && p.Name == DeploymentName(id) && equality.Semantic.DeepEqual(p.Spec, RenderNetworkPolicy(o.cfg.Namespace, orchestrator.Spec{IntegrationID: id}).Spec) {
+		switch {
+		case id == "":
+		case p.Name == DeploymentName(id) && equality.Semantic.DeepEqual(p.Spec, RenderNetworkPolicy(o.cfg.Namespace, orchestrator.Spec{IntegrationID: id}).Spec):
 			o.policies[id] = p.Labels[LabelVersion]
+		case p.Name == EgressPolicyName(id):
+			o.learned[id] = p.DeepCopy()
 		}
 	}
 	return nil
+}
+
+// secretGrants returns the GrantsHash of the permissions in the
+// service.json of a version's Secret; ok is false when it has none, as a
+// Secret made before slice 6.
+func secretGrants(s *corev1.Secret) (hash string, ok bool) {
+	var config struct {
+		Permissions *map[string][]string `json:"permissions"`
+	}
+	if json.Unmarshal(s.Data["service.json"], &config) != nil || config.Permissions == nil {
+		return "", false
+	}
+	var grants []orchestrator.Grant
+	for kind, targets := range *config.Permissions {
+		for _, t := range targets {
+			grants = append(grants, orchestrator.Grant{Kind: kind, Target: t})
+		}
+	}
+	return GrantsHash(grants), true
+}
+
+// sandboxed reports whether the service.json of a version's Secret has the
+// permissions of DIF's sandbox, as every Secret made since slice 6 has.
+func sandboxed(s *corev1.Secret) bool {
+	_, ok := secretGrants(s)
+	return ok
 }
 
 // integrationOf is the integration an informer's object belongs to.
@@ -316,9 +365,18 @@ func (o *Orchestrator) Restarts(spec orchestrator.Spec) string {
 		return ""
 	}
 	for _, c := range live.Spec.Template.Spec.Containers {
-		if c.Name == containerName && c.Image != o.cfg.Image {
+		if c.Name != containerName {
+			continue
+		}
+		if c.Image != o.cfg.Image {
 			return "runtime image changed"
 		}
+		if !slices.Contains(c.Args, sandboxFlag) {
+			return "the runtime now runs in DIF's sandbox"
+		}
+	}
+	if live.Spec.Template.Annotations[GrantsAnnotation] != GrantsHash(spec.Grants) {
+		return "the runtime's grants changed"
 	}
 	return ""
 }
@@ -368,7 +426,13 @@ func (o *Orchestrator) Apply(ctx context.Context, spec orchestrator.Spec) error 
 	o.mu.Lock()
 	o.applied[spec.IntegrationID] = spec.Version
 	o.mu.Unlock()
+	o.recordGrants(spec)
 	if err := o.ensureSecret(ctx, spec); err != nil {
+		return err
+	}
+	// The egress policy opens the ports of the new version before its pods
+	// start, and keeps those of the pods it replaces.
+	if err := o.ensureEgress(ctx, spec.IntegrationID); err != nil {
 		return err
 	}
 	if err := o.applyDeployment(ctx, spec, live); err != nil {
@@ -398,30 +462,50 @@ func rbacDenied(err error) bool {
 	return strings.Contains(msg, " cannot ") && !strings.Contains(msg, "exceeded quota")
 }
 
-// ensureSecret makes the immutable Secret of a version, unless it exists.
+// ensureSecret makes the immutable Secret of a version, unless it exists
+// with the version's grants.
 func (o *Orchestrator) ensureSecret(ctx context.Context, spec orchestrator.Spec) error {
 	name := SecretName(spec.IntegrationID, spec.Version)
+	want := GrantsHash(spec.Grants)
 	o.mu.Lock()
-	known := o.secrets[name]
+	have, known := o.secrets[name]
 	o.mu.Unlock()
-	if known {
+	if known && have == want {
 		return nil
 	}
 	secret, err := RenderSecret(o.cfg.Namespace, spec)
 	if err != nil {
 		return err
 	}
-	_, err = o.cfg.Client.CoreV1().Secrets(o.cfg.Namespace).Create(ctx, secret, metav1.CreateOptions{FieldManager: FieldManager})
+	secrets := o.cfg.Client.CoreV1().Secrets(o.cfg.Namespace)
+	_, err = secrets.Create(ctx, secret, metav1.CreateOptions{FieldManager: FieldManager})
 	switch {
 	case err == nil:
 		o.log.Info("secret created", "integration", spec.IntegrationID, "secret", name)
 	case apierrors.IsAlreadyExists(err):
-		// A version never changes: the Secret there holds the same.
+		// A version never changes: the Secret there holds the same, unless
+		// it was made before the sandbox, or before the version's grants
+		// were known. Such a Secret is immutable, so it is made again; the
+		// pods that mount it are replaced, as the grants are an annotation
+		// of the Deployment's pods (see Restarts).
+		existing, err := secrets.Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return fmt.Errorf("read secret %s: %w", name, err)
+		}
+		if hash, ok := secretGrants(existing); !ok || hash != want {
+			if err := secrets.Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+				return fmt.Errorf("delete secret %s with other grants: %w", name, refusal(err))
+			}
+			if _, err := secrets.Create(ctx, secret, metav1.CreateOptions{FieldManager: FieldManager}); err != nil {
+				return fmt.Errorf("create secret %s: %w", name, refusal(err))
+			}
+			o.log.Info("secret made again with the version's grants", "integration", spec.IntegrationID, "secret", name)
+		}
 	default:
 		return fmt.Errorf("create secret %s: %w", name, refusal(err))
 	}
 	o.mu.Lock()
-	o.secrets[name] = true
+	o.secrets[name] = want
 	o.mu.Unlock()
 	return nil
 }
@@ -519,6 +603,9 @@ func (o *Orchestrator) Delete(ctx context.Context, id string) error {
 	if err := ignore(o.cfg.Client.NetworkingV1().NetworkPolicies(o.cfg.Namespace).Delete(ctx, DeploymentName(id), opts)); err != nil {
 		errs = append(errs, fmt.Errorf("delete network policy: %w", err))
 	}
+	if err := ignore(o.cfg.Client.NetworkingV1().NetworkPolicies(o.cfg.Namespace).Delete(ctx, EgressPolicyName(id), opts)); err != nil {
+		errs = append(errs, fmt.Errorf("delete egress network policy: %w", err))
+	}
 	secrets, err := o.cfg.Client.CoreV1().Secrets(o.cfg.Namespace).List(ctx, metav1.ListOptions{LabelSelector: k8slabels.SelectorFromSet(selector(id)).String()})
 	if err != nil {
 		errs = append(errs, fmt.Errorf("list secrets: %w", err))
@@ -531,6 +618,9 @@ func (o *Orchestrator) Delete(ctx context.Context, id string) error {
 	}
 	o.mu.Lock()
 	delete(o.policies, id)
+	delete(o.egress, id)
+	delete(o.learned, id)
+	delete(o.grantPorts, id)
 	delete(o.applied, id)
 	delete(o.lastApplied, id)
 	for name := range o.secrets {

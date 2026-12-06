@@ -29,6 +29,10 @@ const Env = "AIF_TEST_FAKE_RUNTIME"
 // writes its process id.
 const PIDFile = "fake-runtime.pid"
 
+// PermissionsFile is the file in its working directory where the fake
+// runtime writes the permissions of its service configuration, as JSON.
+const PermissionsFile = "fake-runtime-permissions.json"
+
 // Script is the "DIL document" of the fake runtime: JSON that says how the
 // process behaves. The zero Script is a runtime that becomes ready at once,
 // completes a message every 20 ms and stops when asked.
@@ -66,7 +70,8 @@ func (s Script) Source() string {
 }
 
 // Main is the fake `dif`. It understands `run --file F --monitor-address A
-// --log-format json --shutdown-timeout D`, serves /status and /readyz on A,
+// --log-format json --shutdown-timeout D` (or --config C --sandbox instead
+// of --file, C holding files and permissions), serves /status and /readyz on A,
 // and returns the exit code. With --mcp-address it is a fake workbench
 // instead (see WorkbenchScript).
 func Main(args []string, stdout, stderr io.Writer) int {
@@ -77,6 +82,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("run", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	file := flags.String("file", "", "")
+	config := flags.String("config", "", "")
 	addr := flags.String("monitor-address", "", "")
 	dir := flags.String("dir", "", "")
 	watch := flags.Bool("watch", false, "")
@@ -94,6 +100,35 @@ func Main(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		return mainWorkbench(*dir, *mcpAddr, *watch, *sandbox, args, stdout, stderr)
+	}
+	if *config != "" {
+		// As dif: the files of the configuration, and its permissions,
+		// which the fake keeps in its working directory for tests to read.
+		raw, err := os.ReadFile(*config)
+		if err != nil {
+			fmt.Fprintf(stderr, "Error: %v\n", err)
+			return 1
+		}
+		var cfg struct {
+			Files       []string            `json:"files"`
+			Permissions map[string][]string `json:"permissions"`
+		}
+		dec := json.NewDecoder(strings.NewReader(string(raw)))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&cfg); err != nil || len(cfg.Files) != 1 {
+			fmt.Fprintf(stderr, "Error: config %s: want one file and permissions\n", *config)
+			return 2
+		}
+		if cfg.Permissions == nil || !*sandbox {
+			fmt.Fprintln(stderr, "Error: the fake runtime runs only in the sandbox (permissions and --sandbox)")
+			return 2
+		}
+		granted, _ := json.Marshal(cfg.Permissions)
+		if err := os.WriteFile(PermissionsFile, granted, 0o600); err != nil {
+			fmt.Fprintf(stderr, "Error: %v\n", err)
+			return 1
+		}
+		*file = cfg.Files[0]
 	}
 	raw, err := os.ReadFile(*file)
 	if err != nil {

@@ -1,0 +1,38 @@
+{
+  "kind": "NetworkPolicy",
+  "apiVersion": "networking.k8s.io/v1",
+  "metadata": {
+    "name": "aif-ticker-egress",
+    "namespace": "aif",
+    "labels": {
+      "aif.dev/integration": "ticker",
+      "aif.dev/managed-by": "aif",
+      "aif.dev/version": "3"
+    }
+  },
+  "spec": {
+    "podSelector": {
+      "matchLabels": {
+        "aif.dev/integration": "ticker",
+        "aif.dev/managed-by": "aif"
+      }
+    },
+    "egress": [
+      {
+        "ports": [
+          {
+            "protocol": "UDP",
+            "port": 53
+          },
+          {
+            "protocol": "TCP",
+            "port": 53
+          }
+        ]
+      }
+    ],
+    "policyTypes": [
+      "Egress"
+    ]
+  }
+}

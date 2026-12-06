@@ -71,7 +71,12 @@ func TestRenderGolden(t *testing.T) {
 		singleton bool
 	}{
 		{"singleton", orchestrator.Spec{IntegrationID: "ticker", Version: 3, Source: timerSource, Replicas: 1, Singleton: true}, true},
-		{"scalable", orchestrator.Spec{IntegrationID: "orders", Version: 7, Source: `{"dil":{}}`, Replicas: 3}, false},
+		{"scalable", orchestrator.Spec{IntegrationID: "orders", Version: 7, Source: `{"dil":{}}`, Replicas: 3, Grants: []orchestrator.Grant{
+			{Kind: "fs.write", Target: "out/rates"},
+			{Kind: "net.connect", Target: "api.example.com:443"},
+			{Kind: "net.connect", Target: "db.example.com:5432"},
+			{Kind: "net.listen", Target: "0.0.0.0:9002"},
+		}}, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			secret, err := RenderSecret(ns, tt.spec)
@@ -91,6 +96,7 @@ func TestRenderGolden(t *testing.T) {
 			}
 			golden(t, tt.name+"/deployment.json", d)
 			golden(t, tt.name+"/networkpolicy.json", RenderNetworkPolicy(ns, tt.spec))
+			golden(t, tt.name+"/egress.json", RenderEgressPolicy(ns, tt.spec.IntegrationID, tt.spec.Version, orchestrator.ConnectPorts(tt.spec.Grants)))
 		})
 	}
 }
@@ -274,7 +280,8 @@ func TestApplyScaleAndUpdate(t *testing.T) {
 	if np, _ := f.client.NetworkingV1().NetworkPolicies(ns).Get(ctx, "aif-orders", metav1.GetOptions{}); np.Labels[LabelVersion] != "2" {
 		t.Errorf("network policy labels = %v", np.Labels)
 	}
-	if f.actions("update", "networkpolicies") != 1 {
+	// The ingress policy and the egress policy follow the version's label.
+	if f.actions("update", "networkpolicies") != 2 {
 		t.Errorf("network policy updates = %d", f.actions("update", "networkpolicies"))
 	}
 

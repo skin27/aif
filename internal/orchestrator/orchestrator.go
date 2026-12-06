@@ -36,6 +36,11 @@ type Spec struct {
 	// before the new one starts. Otherwise instances are replaced one at a
 	// time, a new one ready before an old one stops.
 	Singleton bool
+	// Grants are the capabilities the runtime is granted in DIF's sandbox,
+	// which every runtime runs in: exactly those of the version's manifest,
+	// sorted by kind and target (see SortGrants). Empty grants nothing. Like
+	// Source, they never change for a version.
+	Grants []Grant
 }
 
 // Restarting is implemented by an orchestrator that replaces the running
