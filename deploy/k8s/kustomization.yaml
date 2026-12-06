@@ -9,7 +9,10 @@
 # Nor the Factory's OpenID Connect client: the ConfigMap aif-oidc (issuer,
 # client-id, public-url) and the Secret aif-oidc-client (client-secret). The
 # Factory listens beyond loopback in its pod, which it does only with an
-# issuer, so the pod does not start without them. See deploy/README.md.
+# issuer, so it does not start without the ConfigMap (the Secret is optional,
+# for a public client). The local kind cluster applies deploy/kind/open
+# instead, which runs the Factory in open mode on its pod's loopback. See
+# deploy/README.md.
 #
 # Nor what the Factory makes for each integration (a Deployment, Secrets, a
 # NetworkPolicy): the Factory finds those by their labels.

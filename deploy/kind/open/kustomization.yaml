@@ -1,0 +1,26 @@
+# The Factory of the local kind cluster, in open mode: deploy/k8s with the
+# Factory listening on its pod's loopback only, without --allow-remote and
+# without an OpenID Connect issuer. scripts/cluster-up applies this:
+#
+#   kubectl --context kind-aif apply -k deploy/kind/open
+#
+# Nobody signs in: every request is the user local with every role, as
+# before slice 6. That is safe here because nothing but the pod itself
+# reaches 127.0.0.1 in the pod: `kubectl port-forward` (which connects to the
+# pod's loopback) reaches the UI and the API, no other pod and no Service
+# does. The kubelet's httpGet probes aim at the pod's IP, so the probes run
+# `aif probe` inside the container instead.
+#
+# For a cluster that people reach otherwise, use deploy/k8s itself, in oidc
+# mode (see deploy/README.md).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../k8s
+
+patches:
+  - path: factory-open.yaml
+    target:
+      kind: Deployment
+      name: aif-factory

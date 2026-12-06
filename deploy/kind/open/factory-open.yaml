@@ -1,0 +1,43 @@
+# The Factory on its pod's loopback, in open mode, with exec probes. A
+# strategic merge patch of deploy/k8s/factory.yaml: args replace the base's,
+# the OIDC variables are deleted, and each probe's httpGet becomes an exec of
+# `aif probe` (periods and thresholds stay the base's).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aif-factory
+spec:
+  template:
+    spec:
+      containers:
+        - name: aif
+          args:
+            # Loopback only: the Factory refuses another address without
+            # --allow-remote, and refuses --allow-remote without an issuer.
+            - --addr=127.0.0.1:8080
+            - --data=/data
+            - --web-dir=/app/web
+          env:
+            - name: AIF_OIDC_ISSUER
+              $patch: delete
+            - name: AIF_OIDC_CLIENT_ID
+              $patch: delete
+            - name: AIF_PUBLIC_URL
+              $patch: delete
+            - name: AIF_OIDC_CLIENT_SECRET_FILE
+              $patch: delete
+          startupProbe:
+            httpGet: null
+            exec:
+              command: [/app/aif, probe, http://127.0.0.1:8080/api/health]
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet: null
+            exec:
+              command: [/app/aif, probe, http://127.0.0.1:8080/api/health]
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet: null
+            exec:
+              command: [/app/aif, probe, http://127.0.0.1:8080/api/health]
+            timeoutSeconds: 3

@@ -107,25 +107,30 @@ spec:
             # these manifests (see deploy/README.md): the issuer's URL, the
             # Factory's client id there, and the URL browsers reach the
             # Factory at, whose /auth/callback is the redirect URI to
-            # register with the issuer.
+            # register with the issuer. Optional, so that the overlay of kind
+            # (deploy/kind/open) runs without them; with --allow-remote and no
+            # issuer the Factory refuses to start.
             - name: AIF_OIDC_ISSUER
               valueFrom:
                 configMapKeyRef:
                   name: aif-oidc
                   key: issuer
+                  optional: true
             - name: AIF_OIDC_CLIENT_ID
               valueFrom:
                 configMapKeyRef:
                   name: aif-oidc
                   key: client-id
+                  optional: true
             - name: AIF_PUBLIC_URL
               valueFrom:
                 configMapKeyRef:
                   name: aif-oidc
                   key: public-url
+                  optional: true
             # The client's secret, from the Secret aif-oidc-client, as a file:
             # never a flag or a plain environment value. A public client has
-            # none: its Secret holds an empty client-secret.
+            # none: leave the Secret out (or its client-secret empty).
             - name: AIF_OIDC_CLIENT_SECRET_FILE
               value: /etc/aif/oidc/client-secret
             # Leave room outside Go's heap within the memory limit.
@@ -261,11 +266,12 @@ spec:
         - name: aif-tmp
           emptyDir:
             sizeLimit: 64Mi
-        # The OIDC client's secret, key client-secret (empty for a public
-        # client). Readable by the pod's group (fsGroup), not by others.
+        # The OIDC client's secret, key client-secret; optional, for a public
+        # client. Readable by the pod's group (fsGroup), not by others.
         - name: oidc-client
           secret:
             secretName: aif-oidc-client
+            optional: true
             defaultMode: 0440
             items:
               - key: client-secret

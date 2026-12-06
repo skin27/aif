@@ -78,7 +78,8 @@ restarting forward of `cluster-up`, since it deletes the pod a plain
 | `../Dockerfile` | `aif:dev`: the web UI built with Node, the Factory built as a static Go binary, in distroless static as UID 65532, the UI at `/app/web`. Entrypoint `aif serve`; the manifest gives the options. |
 | `dif/Dockerfile` | `dif:dev`, the DIF runtime, built from the DIF checkout as context. DIF's own Dockerfile does not build at its commit 7a8e705 (the comment in the file says why); this is it with that fixed. `AIF_DIF_DOCKERFILE=../dif/Dockerfile` selects DIF's own once it builds. |
 | `kind/cluster.yaml` | The cluster `aif`: one control plane, two workers, so that the pods of a scaled integration can land on different nodes. |
-| `k8s/` | The Factory, applied with `kubectl --context kind-aif apply -k deploy/k8s`. |
+| `k8s/` | The Factory in `oidc` mode, for a cluster people reach: `kubectl apply -k deploy/k8s`, with the issuer's configuration (see Living with it). |
+| `kind/open/` | The overlay of `k8s/` that `cluster-up` applies (`kubectl --context kind-aif apply -k deploy/kind/open`): the Factory in open mode on its pod's loopback, with exec probes (`aif probe`). |
 | `k8s/namespace.yaml` | The namespace `aif`, with Pod Security Admission at `restricted`: the Factory's pod and every runtime pod must run as non-root, without privilege escalation, with all capabilities dropped. |
 | `k8s/rbac.yaml` | The ServiceAccount `aif-factory` and its Role, in the namespace only: Deployments, pods (read only), the pod proxy, Secrets, NetworkPolicies, events. |
 | `k8s/pvc.yaml` | 1 GiB for the Factory's SQLite database at `/data`. |
@@ -86,7 +87,7 @@ restarting forward of `cluster-up`, since it deletes the pod a plain
 | `k8s/service.yaml` | The ClusterIP Service `aif-factory`, port 8080: what the port-forward goes to. |
 | `k8s/networkpolicy.yaml` | No ingress to the Factory's pod from any pod: nothing in the cluster needs its API. A port-forward and the kubelet's probes are not pod traffic and still reach it. |
 | `seed/` | Two of the three demo integrations; the third is `examples/orders.dil`. |
-| `../scripts/cluster-up` | Creates the cluster, builds and loads both images, makes the workbench token, applies `k8s/`, waits for the Factory, starts the forward. |
+| `../scripts/cluster-up` | Creates the cluster, builds and loads both images, makes the workbench token, applies `kind/open/`, waits for the Factory, starts the forward. |
 | `../scripts/cluster-forward` | The forward to `127.0.0.1:18080`, which starts `kubectl port-forward` again whenever the Factory's pod is replaced. `cluster-up` runs it in the background and keeps its process id in `aif-cluster-forward.pid` in the temporary directory; the forward removes that file when it ends, and the scripts stop a process only when its command line names the forward. Its log is next to it, kept under 1 MiB (the one before is `.1`). |
 | `../scripts/cluster-seed` | Creates and plays the demo integrations through the API. |
 | `../scripts/cluster-down` | Stops the forward, deletes the cluster. |
@@ -119,29 +120,39 @@ and finds it again by its labels (`aif.dev/managed-by: aif`).
 - **The workbench token** is made once and kept. To change it: `kubectl
   --context kind-aif -n aif delete secret aif-workbench-token`, then
   `cluster-up` again.
-- **Signing in (slice 6).** In its pod the Factory listens beyond loopback
-  (`--allow-remote`), which it does only with an OpenID Connect issuer: it
-  runs in `oidc` mode, and does not start without one. Before `kubectl apply
-  -k deploy/k8s`, register a client at your issuer with the redirect URI
-  `<public URL>/auth/callback` (for the forward, `http://127.0.0.1:18080/auth/callback`)
-  and a groups claim in its ID token, then make the ConfigMap and the Secret
+- **Open mode in kind, oidc mode elsewhere (slice 6).** `scripts/cluster-up`
+  applies `kind/open`, an overlay of `k8s/`: the Factory listens on its
+  pod's loopback only (`--addr=127.0.0.1:8080`, no `--allow-remote`), in
+  open mode, so nobody signs in and every request is the user `local` with
+  every role, as before slice 6. Only `kubectl port-forward` reaches it (a
+  forward connects to the pod's loopback); no pod and no Service does. The
+  kubelet's `httpGet` probes aim at the pod's IP, so the overlay's probes run
+  `aif probe http://127.0.0.1:8080/api/health` in the container instead. The
+  acceptance test runs against it without credentials. Render it with
+  `kubectl kustomize deploy/kind/open`; `cmd/aif/testdata/kind-open.golden.yaml`
+  is that rendering, which `go test ./cmd/aif` checks (`-update` writes it
+  again).
+
+  `k8s/` itself listens beyond loopback (`--allow-remote`), which the
+  Factory does only with an OpenID Connect issuer: it runs in `oidc` mode,
+  and does not start without one (its references to the issuer's
+  configuration are optional only so that the overlay runs without them).
+  Before `kubectl apply -k deploy/k8s`, register a client at your issuer with
+  the redirect URI `<public URL>/auth/callback` and a groups claim in its ID
+  token, then make the ConfigMap and, for a confidential client, the Secret
   the Deployment reads:
 
   ```sh
-  kubectl --context kind-aif -n aif create configmap aif-oidc \
-    --from-literal=issuer=https://id.example/realms/aif \
-    --from-literal=client-id=aif \
-    --from-literal=public-url=http://127.0.0.1:18080
-  kubectl --context kind-aif -n aif create secret generic aif-oidc-client --from-file=client-secret=<file>
+  kubectl -n aif create configmap aif-oidc     --from-literal=issuer=https://id.example/realms/aif     --from-literal=client-id=aif     --from-literal=public-url=https://aif.example
+  kubectl -n aif create secret generic aif-oidc-client --from-file=client-secret=<file>
   ```
 
-  A public client has no secret: give an empty file. The groups that give
+  A public client has no secret: leave the Secret out. The groups that give
   each role are the `--oidc-role` arguments in `k8s/factory.yaml`
   (`aif-viewers`, `aif-operators`, `aif-approvers`, `aif-admins`); change
   them to your issuer's. The claim is `groups` (`--oidc-roles-claim` to
   change it). Scripts and the MCP endpoint (`/mcp`) use personal access
-  tokens, which a signed-in user makes in the UI. `scripts/cluster-up` does
-  not make the ConfigMap or the Secret yet.
+  tokens, which a signed-in user makes in the UI.
 - **The assistant** needs credentials for the Claude API. Without them it
   says it is unavailable and the rest works. To give them, make a Secret
   (`kubectl --context kind-aif -n aif create secret generic aif-anthropic
@@ -152,11 +163,11 @@ and finds it again by its labels (`aif.dev/managed-by: aif`).
 
 ## Known limits
 
-- **No Ingress and no TLS.** The Factory is reached through a port-forward
-  only, and its NetworkPolicy admits no pod. Its API authenticates every
-  request (oidc mode), but over the forward the session cookie is not
-  Secure: put TLS in front, with an https `public-url`, before anything
-  else reaches it.
+- **No Ingress and no TLS.** In kind the Factory is reached through a
+  port-forward only, on its pod's loopback, in open mode; its NetworkPolicy
+  admits no pod. With `k8s/` itself (oidc mode), put TLS in front, with an
+  https `public-url`, so that the session cookie is Secure, and a rule in
+  the NetworkPolicy for the Ingress controller.
 - **No inbound Services for integrations yet.** A listener in an integration
   (`https`, `rest`, `as2`, ...) is reachable only through a port-forward to
   one of its pods.

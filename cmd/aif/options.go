@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/url"
 	"os"
@@ -278,8 +279,10 @@ func checkAuth(opts *options, getenv func(string) string) error {
 	opts.oidcClientSecret = getenv("AIF_OIDC_CLIENT_SECRET")
 	if opts.oidcClientSecret == "" {
 		if path := getenv("AIF_OIDC_CLIENT_SECRET_FILE"); path != "" {
+			// A file that is not there is a public client's: in Kubernetes
+			// the Secret it comes from is optional.
 			raw, err := os.ReadFile(path)
-			if err != nil {
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return fmt.Errorf("AIF_OIDC_CLIENT_SECRET_FILE: %w", err)
 			}
 			opts.oidcClientSecret = strings.TrimRight(string(raw), "\r\n")
