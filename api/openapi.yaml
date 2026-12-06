@@ -1,13 +1,15 @@
 openapi: 3.0.3
 info:
   title: AIF Factory API
-  version: 0.3.0
+  version: 0.4.0
   description: >
     The contract between the Factory backend and its web UI. Slice 1: the
     fleet of integrations, Play and Stop, live counts. Slice 2: versions, a
     draft per integration with validation and edits, the graph of a version
     (flows, steps, the links between them), diffs, deployment of a version,
-    notes, and the step catalog. Slice 3: the assistant, its conversations
+    notes, and the step catalog. Slice 4: runtimes in Kubernetes, scaling
+    within bounds, rollouts that revert when a version does not start, and
+    scale proposals of the assistant. Slice 3: the assistant, its conversations
     (each turn streamed as events), and change requests, the only way the
     assistant can change what runs: it proposes, a human approves or rejects.
 
@@ -134,6 +136,77 @@ paths:
                 $ref: "#/components/schemas/IntegrationSummary"
         "404":
           $ref: "#/components/responses/Problem"
+
+  /api/integrations/{id}/scale:
+    parameters:
+      - $ref: "#/components/parameters/IntegrationId"
+    post:
+      operationId: scaleIntegration
+      summary: >
+        Sets how many instances of the integration should run. While it runs,
+        instances are added or removed now; while it is stopped, the number
+        is used at the next Play. The number must be within the integration's
+        `scaling` bounds (400 with `code: out-of-bounds` otherwise); a
+        `singleton` integration cannot run more than one (409 with `code:
+        singleton`, whose `detail` names the source that makes it one).
+        Scaling to the number it already has changes nothing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ScaleRequest"
+      responses:
+        "202":
+          description: Accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IntegrationSummary"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: The integration is a singleton.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+
+  /api/integrations/{id}/scaling:
+    parameters:
+      - $ref: "#/components/parameters/IntegrationId"
+    put:
+      operationId: setScaling
+      summary: >
+        Sets the bounds within which the integration may be scaled. For a
+        `singleton`, `maxReplicas` above 1 is refused (409, `code:
+        singleton`). When the replicas it should run fall outside the new
+        bounds, they are brought within them.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ScalingRequest"
+      responses:
+        "200":
+          description: The integration as it is now.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IntegrationSummary"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: The integration is a singleton.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
 
   /api/integrations/{id}/stats:
     parameters:
@@ -373,12 +446,14 @@ paths:
       operationId: deployVersion
       summary: >
         Makes a version the deployed one. It is validated again first. When
-        the integration runs, its runtime is replaced: the old one drains
-        and stops, the new one starts, and the state reads `starting` until
-        it is ready (`failed` with the reason when it does not start; deploy
-        another version to go back). When it is stopped, only the deployed
-        version changes. Deploying the version that is deployed changes
-        nothing. Counts are kept across versions.
+        the integration runs, its instances are replaced as its `scaling`
+        class says (a singleton: the old one drains and stops, then the new
+        one starts; a scalable one: one instance at a time), and the summary
+        carries a `rollout`. When the new version does not become ready
+        within the rollout deadline, the Factory deploys the version before
+        it again (`rollout.phase: reverted`, with the reason). When it is
+        stopped, only the deployed version changes. Deploying the version
+        that is deployed changes nothing. Counts are kept across versions.
       requestBody:
         required: true
         content:
@@ -891,7 +966,10 @@ components:
             a 503 because the workbench cannot be reached.
             `workbench-timeout`: a 503 because the workbench did not answer
             in time (a large document; trying again later may work).
-          enum: [no-draft, stale-base, no-change, invalid-document, workbench-unavailable, workbench-timeout]
+            `singleton`: a 409 because the integration may run only one
+            instance. `out-of-bounds`: a 400 because a number of replicas is
+            outside the scaling bounds.
+          enum: [no-draft, stale-base, no-change, invalid-document, workbench-unavailable, workbench-timeout, singleton, out-of-bounds]
         diagnostics:
           type: array
           description: Only on a 422 that refuses a document; at most 200.
@@ -963,7 +1041,7 @@ components:
     IntegrationSummary:
       type: object
       description: What a tile shows.
-      required: [id, name, desiredState, state, version, latestVersion, hasDraft, replicas, counters, updatedAt]
+      required: [id, name, desiredState, state, version, latestVersion, hasDraft, replicas, scaling, counters, updatedAt]
       properties:
         id:
           $ref: "#/components/schemas/IntegrationId"
@@ -990,6 +1068,15 @@ components:
           description: Whether the integration has a draft.
         replicas:
           $ref: "#/components/schemas/Replicas"
+        scaling:
+          $ref: "#/components/schemas/Scaling"
+        rollout:
+          allOf:
+            - $ref: "#/components/schemas/Rollout"
+          description: >
+            Present while a deploy rolls out, and after a rollout that did not
+            complete (`reverted` or `failed`) until the next deploy. Absent
+            once a rollout completed.
         counters:
           $ref: "#/components/schemas/Counters"
         lastProcessedAt:
@@ -1055,11 +1142,20 @@ components:
 
     Instance:
       type: object
-      description: "One runtime process (later: one pod) of the integration."
+      description: >
+        One runtime instance of the integration: a process with the process
+        orchestrator, a pod in Kubernetes.
       required: [id, state, restarts]
       properties:
         id:
           type: string
+          description: Stable for the life of the instance; a pod's name in Kubernetes.
+        version:
+          type: integer
+          description: The version this instance runs; during a rollout, instances of two versions can be listed.
+        node:
+          type: string
+          description: Where it runs, when the orchestrator knows (a Kubernetes node).
         state:
           $ref: "#/components/schemas/InstanceState"
         startedAt:
@@ -2052,7 +2148,7 @@ components:
 
     ChangeKind:
       type: string
-      enum: [deploy, play, stop]
+      enum: [deploy, play, stop, scale]
 
     ChangeStatus:
       type: string
@@ -2127,6 +2223,8 @@ components:
         version (`toVersion`), its validation, its capabilities, and those it
         has that the version which ran last does not (all of them when no
         version of the integration has run yet). For stop: the state now.
+        For scale: the state now, the replicas from and to, and the
+        integration's `scaling` (its class and bounds).
         `validation` and `tests` are absent when they could not be made (the
         workbench refused or did not answer); a client says so rather than
         showing nothing. In the list of change requests and in
@@ -2154,6 +2252,12 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Capability"
+        fromReplicas:
+          type: integer
+        toReplicas:
+          type: integer
+        scaling:
+          $ref: "#/components/schemas/Scaling"
 
     ChangeRequest:
       type: object
@@ -2168,6 +2272,9 @@ components:
         version:
           type: integer
           description: For `deploy`, the version to deploy.
+        replicas:
+          type: integer
+          description: For `scale`, the number of instances to run.
         status:
           $ref: "#/components/schemas/ChangeStatus"
         title:
@@ -2219,3 +2326,83 @@ components:
         reason:
           type: string
           maxLength: 500
+
+    # ---- Slice 4: Kubernetes, scaling, rollouts ----
+
+    Scaling:
+      type: object
+      description: >
+        How the integration may be scaled. Its class follows from the deployed
+        version: `singleton` when a flow's source fires or polls by itself
+        (`timer`, `quartz`, `repeater`, `counter`, `file`, `ftp`, `ftps`,
+        `sftp`, `smb`, `imaps`, `googledrive`), since two instances would
+        each fire or poll; `scalable` otherwise. A singleton is replaced on a
+        deploy by stopping the old instance before the new one starts; a
+        scalable integration is rolled one instance at a time.
+      required: [class, minReplicas, maxReplicas]
+      properties:
+        class:
+          type: string
+          enum: [singleton, scalable]
+        reason:
+          type: string
+          description: For a singleton, which flow and step make it one, such as "flow intake, source tick (timer)".
+        minReplicas:
+          type: integer
+          minimum: 1
+          description: Default 1.
+        maxReplicas:
+          type: integer
+          minimum: 1
+          description: Default 1 for a singleton, 5 for a scalable integration.
+
+    Rollout:
+      type: object
+      description: >
+        A deploy as it reaches the instances. `progressing`: instances of the
+        new version are starting or replacing those of the old one.
+        `complete`: every instance runs the new version and is ready.
+        `reverted`: the new version did not become ready within the rollout
+        deadline (or its instances kept failing), and the Factory deployed
+        `fromVersion` again; `reason` says why. `failed`: it did not
+        complete and there was nothing to go back to (a first version).
+      required: [toVersion, phase, startedAt]
+      properties:
+        fromVersion:
+          type: integer
+        toVersion:
+          type: integer
+        phase:
+          type: string
+          enum: [progressing, complete, reverted, failed]
+        reason:
+          type: string
+          description: One line, for `reverted` and `failed`. Plain text; it may quote a runtime's error.
+        startedAt:
+          type: string
+          format: date-time
+        endedAt:
+          type: string
+          format: date-time
+
+    ScaleRequest:
+      type: object
+      required: [replicas]
+      properties:
+        replicas:
+          type: integer
+          minimum: 1
+          maximum: 100
+
+    ScalingRequest:
+      type: object
+      required: [minReplicas, maxReplicas]
+      properties:
+        minReplicas:
+          type: integer
+          minimum: 1
+          maximum: 100
+        maxReplicas:
+          type: integer
+          minimum: 1
+          maximum: 100
