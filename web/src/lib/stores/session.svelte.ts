@@ -71,6 +71,8 @@ export class SessionStore {
 	ended = $state(false);
 	/** A sign-out is on its way. */
 	signingOut = $state(false);
+	/** Why the last sign-out did not work, if it did not. */
+	signOutError = $state<string | null>(null);
 
 	readonly #api: SessionApi;
 	readonly #leave: (href: string) => void;
@@ -177,11 +179,15 @@ export class SessionStore {
 	async signOut(): Promise<void> {
 		if (this.signingOut) return;
 		this.signingOut = true;
+		this.signOutError = null;
 		try {
 			await this.#api.logout();
 		} catch {
-			// Always 204; a Factory that cannot be reached still forgets nothing
-			// here, and the new page asks it again.
+			// A Factory that could not forget the session (503) or could not be
+			// reached: the session still counts, so the page stays and says so.
+			this.signOutError = 'Signing out did not work: the session still counts. Try again.';
+			this.signingOut = false;
+			return;
 		}
 		this.#leave('/');
 	}

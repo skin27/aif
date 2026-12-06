@@ -38,6 +38,9 @@
 					{session.signingOut ? 'Signing out…' : 'Sign out'}
 				</button>
 			</p>
+			{#if session.signOutError}
+				<p class="problem" role="alert" data-testid="sign-out-error">{session.signOutError}</p>
+			{/if}
 		</section>
 	{:else if session.mode === 'oidc'}
 		<section class="box" aria-labelledby="signin-title">

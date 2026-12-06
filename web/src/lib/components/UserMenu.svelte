@@ -95,6 +95,9 @@
 						</li>
 					{/if}
 				</ul>
+				{#if session.signOutError}
+					<p class="problem" role="alert" data-testid="sign-out-error">{session.signOutError}</p>
+				{/if}
 			</div>
 		{/if}
 	</div>
@@ -206,5 +209,12 @@
 
 	.item:hover {
 		border-color: var(--line-strong);
+	}
+
+	.problem {
+		padding: 6px 10px;
+		color: var(--ink);
+		background: var(--bad-wash);
+		border-left: 2px solid var(--bad);
 	}
 </style>

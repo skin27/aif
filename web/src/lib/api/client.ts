@@ -143,7 +143,7 @@ export interface Api {
 
 	/** Who the page is: the mode, the user and the roles. Never 401. */
 	getSession(): Promise<Answer<'/api/session', 'get', 200>>;
-	/** Ends the session. Always 204. */
+	/** Ends the session: 204, or 503 when the Factory could not forget it. */
 	logout(): Promise<void>;
 	listTokens(query?: QueryOf<'/api/tokens'>): Promise<Answer<'/api/tokens', 'get', 200>>;
 	/** Makes a token; the answer is the only one that carries its value. */

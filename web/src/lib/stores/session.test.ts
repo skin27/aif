@@ -106,6 +106,21 @@ describe('the session', () => {
 		expect(calls.logout).toHaveBeenCalledOnce();
 		expect(leave).toHaveBeenCalledWith('/');
 	});
+
+	it('a sign-out the Factory refuses stays on the page and says the session still counts', async () => {
+		const calls = api([ANN]);
+		calls.logout.mockRejectedValueOnce(new Error('503'));
+		const leave = vi.fn();
+		const store = new SessionStore(calls, { leave });
+		await store.load();
+		await store.signOut();
+		expect(leave).not.toHaveBeenCalled();
+		expect(store.signingOut).toBe(false);
+		expect(store.signOutError).toContain('still counts');
+		await store.signOut();
+		expect(store.signOutError).toBeNull();
+		expect(leave).toHaveBeenCalledWith('/');
+	});
 });
 
 describe('the sign-in', () => {
