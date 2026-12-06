@@ -73,8 +73,11 @@ func (c *cleaner) run(ctx context.Context) {
 }
 
 // cleanup deletes the Secrets of an integration that no pod and not its
-// Deployment uses, except those of the keepSecrets newest versions.
+// Deployment uses, except those of the keepSecrets newest versions. It takes
+// the integration's turn, so that no Apply of an old version runs
+// meanwhile.
 func (o *Orchestrator) cleanup(ctx context.Context, id string) error {
+	defer o.turn(id)()
 	used, err := o.usedVersions(id)
 	if err != nil {
 		return err

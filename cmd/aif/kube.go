@@ -18,21 +18,35 @@ import (
 // kubeCheckTimeout bounds what the Factory asks the API server at startup.
 const kubeCheckTimeout = 20 * time.Second
 
+// The client's limits: client-go's own (5 requests a second, bursts of 10)
+// would make applying 300 integrations when the Factory starts take
+// minutes, and its requests have no deadline unless one is set.
+const (
+	kubeQPS     = 50
+	kubeBurst   = 100
+	kubeTimeout = 30 * time.Second
+)
+
 // restConfig is how the Factory reaches the API server: the in-cluster
-// configuration, or the kubeconfig (a list of files, as KUBECONFIG may be).
+// configuration, or the kubeconfig (a list of files, as KUBECONFIG may be),
+// with the Factory's rate limits and a deadline for every request.
 func restConfig(kubeconfig string) (*rest.Config, error) {
+	var cfg *rest.Config
 	if kubeconfig == "" {
-		cfg, err := rest.InClusterConfig()
+		c, err := rest.InClusterConfig()
 		if err != nil {
 			return nil, fmt.Errorf("kubernetes: not in a pod, and no --kubeconfig given: %w", err)
 		}
-		return cfg, nil
+		cfg = c
+	} else {
+		rules := &clientcmd.ClientConfigLoadingRules{Precedence: filepath.SplitList(kubeconfig)}
+		c, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{}).ClientConfig()
+		if err != nil {
+			return nil, fmt.Errorf("kubernetes: kubeconfig %s: %w", kubeconfig, err)
+		}
+		cfg = c
 	}
-	rules := &clientcmd.ClientConfigLoadingRules{Precedence: filepath.SplitList(kubeconfig)}
-	cfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{}).ClientConfig()
-	if err != nil {
-		return nil, fmt.Errorf("kubernetes: kubeconfig %s: %w", kubeconfig, err)
-	}
+	cfg.QPS, cfg.Burst, cfg.Timeout = kubeQPS, kubeBurst, kubeTimeout
 	return cfg, nil
 }
 
@@ -48,6 +62,13 @@ func startKube(ctx context.Context, opts options, log *slog.Logger) (*kube.Orche
 	if err != nil {
 		return nil, fmt.Errorf("kubernetes: %w", err)
 	}
+	// The informers' list and watch run long: no request deadline for them.
+	watchCfg := rest.CopyConfig(cfg)
+	watchCfg.Timeout = 0
+	watchClient, err := kubernetes.NewForConfig(watchCfg)
+	if err != nil {
+		return nil, fmt.Errorf("kubernetes: %w", err)
+	}
 	proxy := opts.monitorAccess == kube.AccessProxy
 	checkCtx, cancel := context.WithTimeout(ctx, kubeCheckTimeout)
 	defer cancel()
@@ -55,7 +76,7 @@ func startKube(ctx context.Context, opts options, log *slog.Logger) (*kube.Orche
 		return nil, fmt.Errorf("kubernetes at %s: %w", cfg.Host, err)
 	}
 	kc := kube.Config{
-		Client: client, Namespace: opts.namespace, Image: opts.runtimeImage, MonitorAccess: opts.monitorAccess, Logger: log,
+		Client: client, WatchClient: watchClient, Namespace: opts.namespace, Image: opts.runtimeImage, MonitorAccess: opts.monitorAccess, Logger: log,
 	}
 	if proxy {
 		base, _, err := rest.DefaultServerUrlFor(cfg)

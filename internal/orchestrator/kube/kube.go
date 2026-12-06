@@ -6,6 +6,11 @@
 //
 // The runtimes do not depend on the Factory: Close leaves them running, and
 // a Factory that starts again finds them by their labels.
+//
+// The Factory is the one writer of what it manages. The orchestrator does
+// not reconcile edits made by hand (kubectl, another tool): it applies what
+// the fleet asks for when the fleet asks, and a later apply of the same spec
+// overwrites the fields it owns, nothing more.
 package kube
 
 import (
@@ -16,6 +21,7 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -45,8 +51,12 @@ const (
 // Config configures the Kubernetes orchestrator. Client, Namespace and Image
 // are required, and ProxyBase and Transport with AccessProxy.
 type Config struct {
-	Client    kubernetes.Interface
-	Namespace string
+	// Client makes the requests; WatchClient, when set, lists and watches
+	// for the informers (a client without a request timeout, which would cut
+	// a watch).
+	Client      kubernetes.Interface
+	WatchClient kubernetes.Interface
+	Namespace   string
 	// Image is the DIF image of the runtime pods.
 	Image string
 	// MonitorAccess is AccessDirect (the default) or AccessProxy.
@@ -83,6 +93,29 @@ type Orchestrator struct {
 	// applied is the version last given to Apply, by integration: its
 	// Secret is in use before the Deployment says so.
 	applied map[string]int
+	// lastApplied is what was applied last to the Deployment of an
+	// integration, its spec hash and replicas: the informer's cache can lag
+	// behind it, and must not make an apply be skipped.
+	lastApplied map[string]string
+	// turns serialise the work on one integration: an apply, and the
+	// clean-up of its Secrets.
+	turns map[string]*sync.Mutex
+}
+
+// applyTimeout bounds one Apply.
+const applyTimeout = 30 * time.Second
+
+// turn takes the turn of an integration.
+func (o *Orchestrator) turn(id string) func() {
+	o.mu.Lock()
+	t, ok := o.turns[id]
+	if !ok {
+		t = &sync.Mutex{}
+		o.turns[id] = t
+	}
+	o.mu.Unlock()
+	t.Lock()
+	return t.Unlock
 }
 
 var _ orchestrator.Orchestrator = (*Orchestrator)(nil)
@@ -110,7 +143,10 @@ func New(ctx context.Context, cfg Config) (*Orchestrator, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
-	factory := informers.NewSharedInformerFactoryWithOptions(cfg.Client, 0,
+	if cfg.WatchClient == nil {
+		cfg.WatchClient = cfg.Client
+	}
+	factory := informers.NewSharedInformerFactoryWithOptions(cfg.WatchClient, 0,
 		informers.WithNamespace(cfg.Namespace),
 		informers.WithTweakListOptions(func(o *metav1.ListOptions) {
 			o.LabelSelector = LabelManagedBy + "=" + ManagedBy
@@ -129,6 +165,9 @@ func New(ctx context.Context, cfg Config) (*Orchestrator, error) {
 		secrets:  make(map[string]bool),
 		policies: make(map[string]string),
 		applied:  make(map[string]int),
+
+		lastApplied: make(map[string]string),
+		turns:       make(map[string]*sync.Mutex),
 	}
 	o.notifier = orchestrator.NewNotifier(o.instances)
 	o.cleaner = newCleaner(o)
@@ -168,6 +207,11 @@ func New(ctx context.Context, cfg Config) (*Orchestrator, error) {
 			return nil, errors.Join(fmt.Errorf("kube: the %v in namespace %s could not be listed: %w", typ, cfg.Namespace, syncCtx.Err()), closeErr)
 		}
 	}
+	// What exists already is read once, so that applying every integration
+	// when the Factory starts makes no request per Secret and policy.
+	if err := o.learn(syncCtx); err != nil {
+		return nil, errors.Join(err, o.Close(context.Background()))
+	}
 	// Every integration that has pods is news to the fleet.
 	pods, err := o.pods.List(k8slabels.Everything())
 	if err != nil {
@@ -177,6 +221,31 @@ func New(ctx context.Context, cfg Config) (*Orchestrator, error) {
 		changed(p)
 	}
 	return o, nil
+}
+
+// learn reads the Secrets and NetworkPolicies the Factory made.
+func (o *Orchestrator) learn(ctx context.Context) error {
+	sel := metav1.ListOptions{LabelSelector: LabelManagedBy + "=" + ManagedBy}
+	secrets, err := o.cfg.Client.CoreV1().Secrets(o.cfg.Namespace).List(ctx, sel)
+	if err != nil {
+		return fmt.Errorf("kube: list secrets: %w", err)
+	}
+	policies, err := o.cfg.Client.NetworkingV1().NetworkPolicies(o.cfg.Namespace).List(ctx, sel)
+	if err != nil {
+		return fmt.Errorf("kube: list network policies: %w", err)
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for _, s := range secrets.Items {
+		o.secrets[s.Name] = true
+	}
+	for _, p := range policies.Items {
+		id := p.Labels[LabelIntegration]
+		if id != "" && p.Name == DeploymentName(id) && equality.Semantic.DeepEqual(p.Spec, RenderNetworkPolicy(o.cfg.Namespace, orchestrator.Spec{IntegrationID: id}).Spec) {
+			o.policies[id] = p.Labels[LabelVersion]
+		}
+	}
+	return nil
 }
 
 // integrationOf is the integration an informer's object belongs to.
@@ -214,10 +283,47 @@ func (o *Orchestrator) instances(id string) []orchestrator.Instance {
 	sort.Slice(pods, func(i, j int) bool { return pods[i].Name < pods[j].Name })
 	out := make([]orchestrator.Instance, 0, len(pods))
 	for _, p := range pods {
+		if ended(p) {
+			continue
+		}
 		out = append(out, o.instanceOf(p))
 	}
 	return out
 }
+
+// ended reports whether a pod ended for good (evicted, shut down with its
+// node): its Deployment replaces it, and it stays listed only until the
+// cluster collects it, so it is no instance any more.
+func ended(p *corev1.Pod) bool {
+	return p.Status.Phase == corev1.PodFailed || p.Status.Phase == corev1.PodSucceeded
+}
+
+// Restarts implements orchestrator.Restarting: an integration that runs
+// pods of another runtime image than the configured one is rolled when it
+// is applied.
+func (o *Orchestrator) Restarts(spec orchestrator.Spec) string {
+	if spec.Replicas == 0 {
+		return ""
+	}
+	o.mu.Lock()
+	_, applied := o.lastApplied[spec.IntegrationID]
+	o.mu.Unlock()
+	if applied {
+		return ""
+	}
+	live, err := o.deploys.Deployments(o.cfg.Namespace).Get(DeploymentName(spec.IntegrationID))
+	if err != nil || live.Spec.Replicas == nil || *live.Spec.Replicas == 0 {
+		return ""
+	}
+	for _, c := range live.Spec.Template.Spec.Containers {
+		if c.Name == containerName && c.Image != o.cfg.Image {
+			return "runtime image changed"
+		}
+	}
+	return ""
+}
+
+var _ orchestrator.Restarting = (*Orchestrator)(nil)
 
 // Apply implements orchestrator.Orchestrator: the version's Secret is made
 // when it is not there, the Deployment is applied with server-side apply
@@ -240,6 +346,9 @@ func (o *Orchestrator) Apply(ctx context.Context, spec orchestrator.Spec) error 
 	if closed {
 		return orchestrator.ErrClosed
 	}
+	ctx, cancel := context.WithTimeout(ctx, applyTimeout)
+	defer cancel()
+	defer o.turn(spec.IntegrationID)()
 	live, err := o.deploys.Deployments(o.cfg.Namespace).Get(DeploymentName(spec.IntegrationID))
 	if apierrors.IsNotFound(err) {
 		live, err = nil, nil
@@ -247,8 +356,11 @@ func (o *Orchestrator) Apply(ctx context.Context, spec orchestrator.Spec) error 
 	if err != nil {
 		return fmt.Errorf("read the deployment of %s: %w", spec.IntegrationID, err)
 	}
-	if spec.Replicas == 0 && live == nil {
-		return nil
+	o.mu.Lock()
+	_, applied := o.lastApplied[spec.IntegrationID]
+	o.mu.Unlock()
+	if spec.Replicas == 0 && live == nil && !applied {
+		return nil // never applied, and the cluster has none
 	}
 	if spec.Source == "" {
 		return fmt.Errorf("version %d of %s has no document: %w", spec.Version, spec.IntegrationID, orchestrator.ErrRefused)
@@ -269,12 +381,21 @@ func (o *Orchestrator) Apply(ctx context.Context, spec orchestrator.Spec) error 
 	return nil
 }
 
-// refusal wraps an error of the API server that applying again cannot fix.
+// refusal wraps an error of the API server that applying again cannot fix:
+// a spec the server refuses, or a verb the Factory's role does not grant. A
+// 403 of a ResourceQuota that is full passes, and is tried again.
 func refusal(err error) error {
-	if apierrors.IsInvalid(err) || apierrors.IsBadRequest(err) || apierrors.IsForbidden(err) {
+	if apierrors.IsInvalid(err) || apierrors.IsBadRequest(err) || (apierrors.IsForbidden(err) && rbacDenied(err)) {
 		return fmt.Errorf("%w: %w", err, orchestrator.ErrRefused)
 	}
 	return err
+}
+
+// rbacDenied reports whether a 403 is the authorizer's: "User ... cannot
+// <verb> resource ...", not an admission refusal such as a quota.
+func rbacDenied(err error) bool {
+	msg := err.Error()
+	return strings.Contains(msg, " cannot ") && !strings.Contains(msg, "exceeded quota")
 }
 
 // ensureSecret makes the immutable Secret of a version, unless it exists.
@@ -312,14 +433,32 @@ func (o *Orchestrator) applyDeployment(ctx context.Context, spec orchestrator.Sp
 	if err != nil {
 		return err
 	}
-	if live != nil && live.Annotations[SpecHashAnnotation] == d.Annotations[SpecHashAnnotation] &&
-		live.Spec.Replicas != nil && int(*live.Spec.Replicas) == spec.Replicas {
+	// Skipped when the same was applied last; before the first apply of
+	// this Factory, when the cluster has it (the cache is synced then).
+	key := d.Annotations[SpecHashAnnotation] + "/" + strconv.Itoa(spec.Replicas)
+	o.mu.Lock()
+	last, applied := o.lastApplied[spec.IntegrationID]
+	o.mu.Unlock()
+	switch {
+	case applied && last == key:
+		return nil
+	case !applied && live != nil && live.Annotations[SpecHashAnnotation] == d.Annotations[SpecHashAnnotation] &&
+		live.Spec.Replicas != nil && int(*live.Spec.Replicas) == spec.Replicas:
+		o.mu.Lock()
+		o.lastApplied[spec.IntegrationID] = key
+		o.mu.Unlock()
 		return nil
 	}
 	_, err = o.cfg.Client.AppsV1().Deployments(o.cfg.Namespace).Apply(ctx, d, metav1.ApplyOptions{FieldManager: FieldManager, Force: true})
 	if err != nil {
+		o.mu.Lock()
+		delete(o.lastApplied, spec.IntegrationID) // not known what the cluster has now
+		o.mu.Unlock()
 		return fmt.Errorf("apply deployment %s: %w", *d.Name, refusal(err))
 	}
+	o.mu.Lock()
+	o.lastApplied[spec.IntegrationID] = key
+	o.mu.Unlock()
 	o.log.Info("deployment applied", "integration", spec.IntegrationID, "version", spec.Version, "replicas", spec.Replicas, "singleton", spec.Singleton)
 	return nil
 }
@@ -364,6 +503,7 @@ func (o *Orchestrator) Delete(ctx context.Context, id string) error {
 	if !idPattern.MatchString(id) {
 		return fmt.Errorf("integration id %q cannot name a Kubernetes resource: %w", id, orchestrator.ErrRefused)
 	}
+	defer o.turn(id)()
 	background := metav1.DeletePropagationBackground
 	opts := metav1.DeleteOptions{PropagationPolicy: &background}
 	var errs []error
@@ -392,6 +532,7 @@ func (o *Orchestrator) Delete(ctx context.Context, id string) error {
 	o.mu.Lock()
 	delete(o.policies, id)
 	delete(o.applied, id)
+	delete(o.lastApplied, id)
 	for name := range o.secrets {
 		if secretOf(name, id) {
 			delete(o.secrets, name)
