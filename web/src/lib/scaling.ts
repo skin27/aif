@@ -7,20 +7,40 @@
 // A Factory of slice 3 sends no `scaling` and no `rollout`: everything here
 // takes them as possibly absent, and then shows nothing rather than guessing.
 
-import type {
-	ChangeRequest,
-	Instance,
-	IntegrationSummary,
-	Replicas,
-	Rollout,
-	Scaling
-} from './api/types.ts';
+import type { ChangeRequest, Instance, IntegrationSummary, Problem, Replicas, Rollout, Scaling } from './api/types.ts';
 
 /** The most instances the contract lets anyone ask for. */
 export const MOST_REPLICAS = 100;
 
 function isCount(value: unknown): value is number {
 	return typeof value === 'number' && Number.isInteger(value) && value >= 0;
+}
+
+/**
+ * How many instances an integration runs when it runs (`replicas.wanted`,
+ * kept across Stop and Play), or `undefined` from a Factory of slice 3 that
+ * does not say: then what runs now, while it runs.
+ */
+export function wantedOf(summary: Pick<IntegrationSummary, 'replicas' | 'desiredState'> | undefined): number | undefined {
+	const replicas = summary?.replicas as Partial<Replicas> | undefined;
+	if (isCount(replicas?.wanted)) return replicas.wanted;
+	if (summary?.desiredState === 'running' && isCount(replicas?.desired) && replicas.desired > 0) return replicas.desired;
+	return undefined;
+}
+
+/** Of two copies of one integration's summary, the one changed last; the first when both are as new. */
+export function newest<T extends Pick<IntegrationSummary, 'updatedAt'>>(a: T | undefined, b: T | undefined): T | undefined {
+	if (!a) return b;
+	if (!b) return a;
+	return Date.parse(b.updatedAt) > Date.parse(a.updatedAt) ? b : a;
+}
+
+/** The field of the bounds form a refusal of the Factory belongs to; `undefined` for the form as a whole. */
+export function boundsFieldOf(problem: Pick<Problem, 'code' | 'field'>): 'min' | 'max' | undefined {
+	// A singleton refuses a second instance: that is the most.
+	if (problem.code === 'singleton' || problem.field === 'maxReplicas') return 'max';
+	if (problem.field === 'minReplicas') return 'min';
+	return undefined;
 }
 
 /**
@@ -88,12 +108,7 @@ export function scaleControl(scaling: Scaling | undefined, value: number | undef
 	const max = Math.max(min, Math.min(MOST_REPLICAS, scaling.maxReplicas));
 	if (scaling.class === 'singleton') return { shown: true, value, min, max, disabled: singletonReason(scaling) };
 	if (value === undefined) {
-		return {
-			shown: true,
-			min,
-			max,
-			disabled: 'Stopped: the Factory does not say how many instances it starts at the next Play.'
-		};
+		return { shown: true, min, max, disabled: 'The Factory does not say how many instances it runs.' };
 	}
 	return {
 		shown: true,
@@ -124,34 +139,31 @@ export function scaleKey(state: ScaleControlState, key: string): number | undefi
 	}
 }
 
-/** How far a rollout is: the versions, and how many instances of the new one are ready of how many wanted. */
+/** How far a rollout is: the versions, and how many instances of the new one are ready of how many should run. */
 export interface RolloutProgress {
 	from?: number;
 	to: number;
-	/** Ready instances of the new version; `undefined` when the instances are not known. */
+	/** Ready instances of the new version (`rollout.ready`); `undefined` when the Factory does not say. */
 	done?: number;
-	/** How many instances should run. */
+	/** Instances that run the new version, ready or not (`rollout.updated`). */
+	updated?: number;
+	/** How many instances should run (`replicas.desired`). */
 	of: number;
 }
 
 /**
- * The progress of a rollout that is under way, from the summary's rollout
- * and replicas and, when they are known, the instances (only they say which
- * version each runs). `undefined` when nothing rolls out.
+ * The progress of a rollout that is under way, from the summary alone: the
+ * rollout's own counts against the instances that should run. `undefined`
+ * when nothing rolls out, or the integration is stopped meanwhile.
  */
-export function rolloutProgress(
-	rollout: Rollout | undefined,
-	replicas: Replicas | undefined,
-	instances: readonly Instance[] | undefined
-): RolloutProgress | undefined {
+export function rolloutProgress(rollout: Rollout | undefined, replicas: Replicas | undefined): RolloutProgress | undefined {
 	if (!rollout || rollout.phase !== 'progressing') return undefined;
+	if (replicas && replicas.desired === 0) return undefined;
 	const of = Math.max(1, replicas?.desired ?? 1);
 	const progress: RolloutProgress = { to: rollout.toVersion, of };
 	if (rollout.fromVersion !== undefined) progress.from = rollout.fromVersion;
-	if (instances) {
-		const ready = instances.filter((instance) => instance.version === rollout.toVersion && instance.state === 'ready').length;
-		progress.done = Math.min(ready, of);
-	}
+	if (isCount(rollout.ready)) progress.done = Math.min(rollout.ready, of);
+	if (isCount(rollout.updated)) progress.updated = rollout.updated;
 	return progress;
 }
 
@@ -165,9 +177,10 @@ export function progressLabel(progress: RolloutProgress): string {
 export function progressSentence(progress: RolloutProgress): string {
 	const versions =
 		progress.from !== undefined ? `from version ${progress.from} to version ${progress.to}` : `version ${progress.to}`;
-	return progress.done === undefined
-		? `Rolling out ${versions}.`
-		: `Rolling out ${versions}: ${progress.done} of ${progress.of} ${progress.of === 1 ? 'instance' : 'instances'} ready.`;
+	if (progress.done === undefined) return `Rolling out ${versions}.`;
+	const started =
+		progress.updated !== undefined && progress.updated > progress.done ? `, ${progress.updated - progress.done} starting` : '';
+	return `Rolling out ${versions}: ${progress.done} of ${progress.of} ${progress.of === 1 ? 'instance' : 'instances'} ready${started}.`;
 }
 
 export const ROLLOUT_PHASE_LABEL: Record<Rollout['phase'], string> = {
@@ -179,38 +192,24 @@ export const ROLLOUT_PHASE_LABEL: Record<Rollout['phase'], string> = {
 
 /**
  * One line on a rollout that did not complete, for the tile until the next
- * deploy: which version went back to which, and why. `undefined` otherwise.
- * The reason may quote a runtime's error: it is text, never markup.
+ * deploy: which version went back to which, and why. `undefined` otherwise,
+ * and once another version is deployed (by a deploy while stopped, which
+ * starts no rollout of its own). The reason may quote a runtime's error: it
+ * is text, never markup.
  */
-export function rolloutOutcome(rollout: Rollout | undefined): string | undefined {
+export function rolloutOutcome(rollout: Rollout | undefined, deployed?: number): string | undefined {
 	if (!rollout) return undefined;
 	const why = rollout.reason ? `: ${rollout.reason}` : '';
 	if (rollout.phase === 'reverted') {
+		if (deployed !== undefined && rollout.fromVersion !== undefined && deployed !== rollout.fromVersion) return undefined;
 		const back = rollout.fromVersion !== undefined ? `, back to v${rollout.fromVersion}` : '';
 		return `v${rollout.toVersion} was reverted${back}${why}`;
 	}
-	if (rollout.phase === 'failed') return `v${rollout.toVersion} did not start${why}`;
+	if (rollout.phase === 'failed') {
+		if (deployed !== undefined && deployed !== rollout.toVersion) return undefined;
+		return `v${rollout.toVersion} did not start${why}`;
+	}
 	return undefined;
-}
-
-/**
- * The rollout to show for an integration, from the one shown before and the
- * new summary. A summary carries a rollout while it progresses and after one
- * that did not complete, but none once it completed: one seen progressing
- * that is gone while its version is deployed completed, and is kept as
- * `complete`, ended when that was seen (`at`). Anything else that is gone
- * (another deploy) is forgotten.
- */
-export function rememberRollout(
-	previous: Rollout | undefined,
-	summary: Pick<IntegrationSummary, 'rollout' | 'version'>,
-	at: string
-): Rollout | undefined {
-	const current = rolloutOf(summary);
-	if (current) return current;
-	if (!previous || summary.version !== previous.toVersion) return undefined;
-	if (previous.phase === 'progressing') return { ...previous, phase: 'complete', endedAt: at };
-	return previous.phase === 'complete' ? previous : undefined;
 }
 
 /** The bounds form as typed, and what is wrong with it. */

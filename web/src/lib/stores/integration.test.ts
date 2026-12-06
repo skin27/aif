@@ -164,6 +164,23 @@ describe('the bounds of scaling', () => {
 		expect(store.settingScaling).toBe(false);
 	});
 
+	it('take the answer at once, so that nothing shows the old bounds while the detail is read again', async () => {
+		const answer = summaryOf('orders', { scaling: { class: 'scalable', minReplicas: 2, maxReplicas: 4 }, updatedAt: '2026-12-05T12:00:05Z' });
+		let reads = 0;
+		const getIntegration = vi.fn(async () => {
+			reads += 1;
+			if (reads > 1) throw new ApiError({ title: 'Service Unavailable', status: 503 });
+			return detail();
+		});
+		const store = new IntegrationStore('orders', { ...api({ getIntegration }), setScaling: vi.fn(async () => answer) });
+		await store.refreshDetail();
+
+		expect(await store.setScaling(2, 4)).toBeUndefined();
+		expect(store.detail?.scaling).toEqual({ class: 'scalable', minReplicas: 2, maxReplicas: 4 });
+		expect(store.detail?.updatedAt).toBe('2026-12-05T12:00:05Z');
+		expect(store.detail?.flows).toEqual([]);
+	});
+
 	it('answer a refusal with its code and detail, for the field it belongs to', async () => {
 		const refusal = new ApiError({ title: 'Conflict', status: 409, code: 'singleton', detail: 'ticker runs one instance only.' });
 		const store = new IntegrationStore('orders', { ...api(), setScaling: vi.fn(async () => Promise.reject(refusal)) });

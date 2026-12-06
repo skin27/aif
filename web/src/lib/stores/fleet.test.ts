@@ -652,8 +652,9 @@ describe('scale', () => {
 		return { ...context, api, answers };
 	}
 
-	const running = (desired: number, ready = desired) => summaryOf('a', { replicas: { desired, ready } });
-	const stopped = () => summaryOf('a', { desiredState: 'stopped', state: 'stopped', replicas: { desired: 0, ready: 0 } });
+	const running = (wanted: number, ready = wanted) => summaryOf('a', { replicas: { desired: wanted, ready, wanted } });
+	const stopped = (wanted = 2) =>
+		summaryOf('a', { desiredState: 'stopped', state: 'stopped', replicas: { desired: 0, ready: 0, wanted } });
 
 	it('shows the number asked for at once, and lets it go when the stream shows it', async () => {
 		const { store, streams, api, answers } = withApi();
@@ -722,30 +723,28 @@ describe('scale', () => {
 		expect(store.scaleProblem('a')).toBeUndefined();
 	});
 
-	it('remembers the number of a stopped integration: the last seen running, or asked for since', async () => {
+	it('knows the number of a stopped integration from replicas.wanted, and settles on it, not on the answer', async () => {
 		const { store, streams, answers } = withApi();
-		streams.latest.emit('fleet.snapshot', snapshot(running(2)));
-		streams.latest.emit('fleet.delta', delta([stopped()]));
+		// A fresh page that never saw it running.
+		streams.latest.emit('fleet.snapshot', snapshot(stopped(2)));
 		expect(store.get('a')?.replicas.desired).toBe(0);
 		expect(store.wanted('a')).toBe(2);
 
 		const done = store.scale('a', 4);
-		answers[0]!.resolve(stopped());
+		answers[0]!.resolve(stopped(4));
 		await done;
-		// Stopped, the summary says 0: the answer is all there is to confirm it.
+		expect(store.scaleTarget('a')).toBe(4);
+
+		streams.latest.emit('fleet.delta', delta([stopped(4)]));
 		expect(store.scaleTarget('a')).toBeUndefined();
 		expect(store.wanted('a')).toBe(4);
-
-		// A new snapshot keeps it for an integration still there, not for one gone.
-		streams.latest.emit('fleet.snapshot', snapshot(stopped()));
-		expect(store.wanted('a')).toBe(4);
-		streams.latest.emit('fleet.snapshot', snapshot());
-		expect(store.wanted('a')).toBeUndefined();
 	});
 
-	it('does not know the number of a stopped integration it never saw running', () => {
+	it('does not know the number when a Factory of slice 3 says the integration is stopped', () => {
 		const { store, streams } = withApi();
-		streams.latest.emit('fleet.snapshot', snapshot(stopped()));
+		const old = summaryOf('a', { desiredState: 'stopped', state: 'stopped' }) as unknown as Record<string, unknown>;
+		old.replicas = { desired: 0, ready: 0 };
+		streams.latest.emit('fleet.snapshot', snapshot(old as unknown as IntegrationSummary));
 		expect(store.wanted('a')).toBeUndefined();
 	});
 
@@ -762,47 +761,16 @@ describe('scale', () => {
 	});
 });
 
-describe('rollouts', () => {
-	const progressing = { fromVersion: 1, toVersion: 2, phase: 'progressing' as const, startedAt: AT };
-
-	it('are the summary’s while it carries one', () => {
+describe('a Factory of slice 3', () => {
+	it('is asked nothing more: its summaries have no scaling, no rollout and no wanted', () => {
 		const { store, streams } = setup();
 		store.connect();
-		streams.latest.emit('fleet.snapshot', snapshot(summaryOf('a', { version: 2, rollout: progressing })));
-		expect(store.rollout('a')).toEqual(progressing);
-	});
-
-	it('are remembered as complete when a progressing one leaves the summary, ended when the delta says', () => {
-		const { store, streams } = setup();
-		store.connect();
-		streams.latest.emit('fleet.snapshot', snapshot(summaryOf('a', { version: 2, rollout: progressing })));
-
-		streams.latest.emit('fleet.delta', { at: '2026-12-05T12:01:00Z', changed: [summaryOf('a', { version: 2 })], removed: [] });
-		expect(store.rollout('a')).toEqual({ ...progressing, phase: 'complete', endedAt: '2026-12-05T12:01:00Z' });
-
-		// One that went back stays as the summary says; another deploy while stopped forgets it.
-		const reverted = { ...progressing, phase: 'reverted' as const, reason: 'not ready', endedAt: AT };
-		streams.latest.emit('fleet.delta', delta([summaryOf('a', { version: 1, rollout: reverted })]));
-		expect(store.rollout('a')).toEqual(reverted);
-		streams.latest.emit('fleet.delta', delta([summaryOf('a', { version: 2 })]));
-		expect(store.rollout('a')).toBeUndefined();
-	});
-
-	it('are forgotten with their integration', () => {
-		const { store, streams } = setup();
-		store.connect();
-		streams.latest.emit('fleet.snapshot', snapshot(summaryOf('a', { version: 2, rollout: progressing })));
-		streams.latest.emit('fleet.delta', delta([], ['a']));
-		expect(store.rollout('a')).toBeUndefined();
-	});
-
-	it('ask nothing of a Factory of slice 3, whose summaries have no scaling and no rollout', () => {
-		const { store, streams } = setup();
-		store.connect();
-		const old = summaryOf('a') as Partial<IntegrationSummary>;
+		const old = summaryOf('a') as unknown as Record<string, unknown>;
 		delete old.scaling;
-		streams.latest.emit('fleet.snapshot', snapshot(old as IntegrationSummary));
-		expect(store.rollout('a')).toBeUndefined();
+		old.replicas = { desired: 1, ready: 1 };
+		streams.latest.emit('fleet.snapshot', snapshot(old as unknown as IntegrationSummary));
+		expect(store.get('a')?.rollout).toBeUndefined();
+		// While it runs, what runs is all there is to go by.
 		expect(store.wanted('a')).toBe(1);
 	});
 });

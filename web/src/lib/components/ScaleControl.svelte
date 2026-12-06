@@ -22,6 +22,12 @@
 
 	const uid = $props.id();
 	const control = $derived(scaleControl(scaling, value));
+	let spin: HTMLElement | undefined = $state();
+
+	/** Puts the focus on the number, as after a problem with it was dismissed. */
+	export function focus() {
+		spin?.focus();
+	}
 
 	function ask(replicas: number | undefined) {
 		if (replicas === undefined) return;
@@ -36,10 +42,9 @@
 </script>
 
 {#if control.shown}
+	<!-- Only the spin button is named: the two buttons have names of their own. -->
 	<div
 		class="scale"
-		role="group"
-		aria-label="Instances of {name}"
 		data-testid="scale"
 		data-pending={pending ? '' : undefined}
 		data-disabled={control.disabled ? '' : undefined}
@@ -72,6 +77,7 @@
 			aria-busy={pending ? 'true' : undefined}
 			aria-describedby={control.disabled ? `${uid}-why` : undefined}
 			onkeydown={keydown}
+			bind:this={spin}
 			data-testid="scale-value">{control.value ?? '–'}</span
 		>
 		<button

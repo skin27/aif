@@ -12,13 +12,8 @@
 // It also owns what hangs on a tile between a click and the stream's answer:
 // the pending Play or Stop, and the problem of a call that failed; since
 // slice 4 also the number of instances asked for that the stream has not
-// confirmed yet, and why the last scale did not work.
-//
-// And what the stream told before and no longer tells: a summary of a
-// stopped integration says 0 instances desired, not how many its next Play
-// starts, so the number last seen (or asked for) is remembered; and a
-// rollout leaves the summary once it completed, so one seen progressing is
-// remembered as complete (see `rememberRollout`).
+// confirmed yet (`replicas.wanted`, running or stopped), and why the last
+// scale did not work.
 //
 // The stream carries more than the fleet (`change.updated` since slice 3).
 // The store owns the stream, not those events: another store subscribes to
@@ -30,10 +25,9 @@ import type {
 	FleetDelta,
 	FleetSnapshot,
 	IntegrationSummary,
-	Problem,
-	Rollout
+	Problem
 } from '../api/types.ts';
-import { rememberRollout } from '../scaling.ts';
+import { wantedOf } from '../scaling.ts';
 
 /**
  * `connecting`: the first connection is being made.
@@ -86,18 +80,6 @@ function compare(a: IntegrationSummary, b: IntegrationSummary): number {
 	return byName.compare(a.name, b.name) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
 
-/** Whether two maps hold the same values for the same keys (values compared as they are, or as JSON for objects). */
-function sameEntries<V>(a: ReadonlyMap<string, V>, b: ReadonlyMap<string, V>): boolean {
-	if (a.size !== b.size) return false;
-	for (const [key, value] of a) {
-		if (!b.has(key)) return false;
-		const other = b.get(key);
-		if (value === other) continue;
-		if (typeof value !== 'object' || JSON.stringify(value) !== JSON.stringify(other)) return false;
-	}
-	return true;
-}
-
 function parse<T>(event: MessageEvent): T | undefined {
 	try {
 		const data: unknown = JSON.parse(String(event.data));
@@ -130,9 +112,6 @@ export class FleetStore {
 	/** The number of instances asked for, until the stream shows it. */
 	#scaleTargets = $state.raw<ReadonlyMap<string, number>>(new Map());
 	#scaleProblems = $state.raw<ReadonlyMap<string, Problem>>(new Map());
-	/** The number of instances last seen desired while running, or asked for since. */
-	#wanted = $state.raw<ReadonlyMap<string, number>>(new Map());
-	#rollouts = $state.raw<ReadonlyMap<string, Rollout>>(new Map());
 	/** Integrations whose scale call is on its way: the stream may still show the number before it. */
 	readonly #scaleSending = new Set<string>();
 	#scaleTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -195,20 +174,9 @@ export class FleetStore {
 		return this.#scaleProblems.get(id);
 	}
 
-	/**
-	 * How many instances the integration should run: while it runs, what the
-	 * summary says; while it is stopped, the number last seen or asked for,
-	 * or `undefined` when this page never knew it (the summary says 0 then).
-	 */
+	/** How many instances the integration runs when it runs, as the Factory says (`replicas.wanted`). */
 	wanted(id: string): number | undefined {
-		const summary = this.#byId.get(id);
-		if (summary?.desiredState === 'running' && summary.replicas.desired > 0) return summary.replicas.desired;
-		return this.#wanted.get(id);
-	}
-
-	/** The rollout to show: the summary's, or one seen progressing that completed since. */
-	rollout(id: string): Rollout | undefined {
-		return this.#rollouts.get(id);
+		return wantedOf(this.#byId.get(id));
 	}
 
 	/** Opens the stream. Calling it again while it is open does nothing. */
@@ -246,8 +214,8 @@ export class FleetStore {
 	 * Asks for `replicas` instances. The number shows at once as the target;
 	 * asked again before the answer, only the last number is sent next, so
 	 * that a few quick presses make two calls, not one each. The target stays
-	 * until the stream shows the number (while stopped, the answer is enough:
-	 * the summary says 0 then). A refusal is kept with its code and detail.
+	 * until the stream shows it as `replicas.wanted`, running or stopped. A
+	 * refusal is kept with its code, field and detail.
 	 */
 	async scale(id: string, replicas: number): Promise<void> {
 		const api = this.#api;
@@ -271,7 +239,6 @@ export class FleetStore {
 					this.#scaleProblems = new Map(this.#scaleProblems).set(id, problem);
 					return;
 				}
-				this.#wanted = new Map(this.#wanted).set(id, sent);
 				if (this.#scaleTargets.get(id) === sent) break;
 			}
 		} finally {
@@ -330,7 +297,6 @@ export class FleetStore {
 			if (!snapshot || !Array.isArray(snapshot.integrations)) return;
 			this.#watch(source);
 			this.#byId = new Map(snapshot.integrations.map((summary) => [summary.id, summary]));
-			this.#remember(snapshot.integrations, [], snapshot.at, true);
 			this.#synced = true;
 			this.loaded = true;
 			this.connection = 'live';
@@ -350,7 +316,6 @@ export class FleetStore {
 			for (const summary of delta.changed ?? []) next.set(summary.id, summary);
 			for (const id of delta.removed ?? []) next.delete(id);
 			this.#byId = next;
-			this.#remember(delta.changed ?? [], delta.removed ?? [], delta.at, false);
 			this.lastHeardAt = this.#now();
 			this.#settle();
 		});
@@ -446,37 +411,6 @@ export class FleetStore {
 		if (this.#pending.get(id) === command) this.#awaitConfirmation(id, command);
 	}
 
-	/**
-	 * Takes in what summaries say beyond themselves: the number of instances
-	 * of a running integration, and its rollout. A snapshot (`all`) is the
-	 * whole fleet: what it does not name is forgotten.
-	 */
-	#remember(summaries: readonly IntegrationSummary[], removed: readonly string[], at: string | undefined, all: boolean): void {
-		const when = typeof at === 'string' ? at : this.#now().toISOString();
-		const wanted = new Map(all ? [] : this.#wanted);
-		const rollouts = new Map(all ? [] : this.#rollouts);
-		if (all) {
-			// Kept for the integrations still there: a stopped one says 0 again.
-			for (const summary of summaries) {
-				const known = this.#wanted.get(summary.id);
-				if (known !== undefined) wanted.set(summary.id, known);
-			}
-		}
-		for (const summary of summaries) {
-			if (summary.desiredState === 'running' && summary.replicas.desired > 0) wanted.set(summary.id, summary.replicas.desired);
-			const previous = this.#rollouts.get(summary.id);
-			const rollout = rememberRollout(previous, summary, when);
-			if (rollout) rollouts.set(summary.id, rollout);
-			else rollouts.delete(summary.id);
-		}
-		for (const id of removed) {
-			wanted.delete(id);
-			rollouts.delete(id);
-		}
-		if (!sameEntries(wanted, this.#wanted)) this.#wanted = wanted;
-		if (!sameEntries(rollouts, this.#rollouts)) this.#rollouts = rollouts;
-	}
-
 	/** Ends every pending command that the tiles now confirm, or whose integration is gone. */
 	#settle(): void {
 		this.#settleScale();
@@ -516,14 +450,14 @@ export class FleetStore {
 		);
 	}
 
-	/** Ends every scale target the stream now shows, whose integration is stopped (0 then) or gone. */
+	/** Ends every scale target the stream now shows as `replicas.wanted`, or whose integration is gone. */
 	#settleScale(): void {
 		if (this.#scaleTargets.size === 0) return;
 		let next: Map<string, number> | undefined;
 		for (const [id, target] of this.#scaleTargets) {
 			if (this.#scaleSending.has(id)) continue;
 			const summary = this.#byId.get(id);
-			if (summary && summary.desiredState === 'running' && summary.replicas.desired !== target) continue;
+			if (summary && wantedOf(summary) !== target) continue;
 			next ??= new Map(this.#scaleTargets);
 			next.delete(id);
 			clearTimeout(this.#scaleTimers.get(id));

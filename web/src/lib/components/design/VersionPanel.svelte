@@ -6,6 +6,7 @@
 	import { describeProblem } from '#lib/problem.ts';
 	import {
 		ROLLOUT_PHASE_LABEL,
+		newest,
 		progressSentence,
 		rolloutOf,
 		rolloutProgress,
@@ -23,14 +24,13 @@
 	const integration = $derived(design.integration);
 	const versions = $derived(integration.versions);
 	const draft = $derived(design.draft.draft);
-	const summary = $derived(fleet.get(integration.id) ?? integration.detail);
+	const summary = $derived(newest(fleet.get(integration.id), integration.detail));
 	const running = $derived(summary?.desiredState === 'running');
 	const scaling = $derived(scalingOf(summary));
 
-	// The rollout under way, or the last one: one that did not complete stays
-	// until the next deploy; one that completed is remembered by the page.
-	const rollout = $derived(fleet.rollout(integration.id) ?? rolloutOf(integration.detail));
-	const progress = $derived(rolloutProgress(rollout, summary?.replicas, integration.detail?.instances));
+	// The rollout under way, or the last one, whatever its phase, until the next deploy.
+	const rollout = $derived(rolloutOf(summary));
+	const progress = $derived(rolloutProgress(rollout, summary?.replicas));
 
 	const revisions = $derived<Revision[]>([...(draft ? ['draft'] : []), ...versions.map((v) => String(v.number))]);
 
@@ -91,8 +91,7 @@
 			</div>
 			{#if rollout.endedAt}
 				<div>
-					<!-- A completed rollout leaves the summary: its end is when this page saw that. -->
-					<dt>{rollout.phase === 'complete' && rolloutOf(summary) === undefined ? 'Seen complete' : 'Ended'}</dt>
+					<dt>Ended</dt>
 					<dd data-testid="rollout-ended"><time datetime={rollout.endedAt}>{formatWhen(new Date(rollout.endedAt))}</time></dd>
 				</div>
 			{/if}

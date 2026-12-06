@@ -248,7 +248,10 @@ export class IntegrationStore {
 		if (this.settingScaling) return { title: 'New bounds are being set', status: 0 };
 		this.settingScaling = true;
 		try {
-			await this.#api.setScaling(this.id, { minReplicas, maxReplicas });
+			const answer = await this.#api.setScaling(this.id, { minReplicas, maxReplicas });
+			// The answer is the integration as it is now: taken at once, so that
+			// nothing shows the old bounds while the detail is read again.
+			if (this.detail && answer && typeof answer === 'object') this.detail = { ...this.detail, ...answer };
 			await this.#fetchDetail();
 			return undefined;
 		} catch (error) {

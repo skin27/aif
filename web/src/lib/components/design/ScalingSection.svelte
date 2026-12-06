@@ -1,22 +1,34 @@
 <script lang="ts">
 	import { tick } from 'svelte';
-	import type { Problem } from '#lib/api/types.ts';
 	import { describeProblem } from '#lib/problem.ts';
-	import { scalingOf, singletonReason, validateScaling, type ScalingForm } from '#lib/scaling.ts';
+	import {
+		boundsFieldOf,
+		newest,
+		scalingOf,
+		singletonReason,
+		validateScaling,
+		wantedOf,
+		type ScalingForm
+	} from '#lib/scaling.ts';
 	import { getDesign, getFleet } from '#lib/stores/context.ts';
 
 	// Scaling of the integration: its class (a singleton with the reason) and
 	// the bounds within which it may be scaled, which can be changed. A field
 	// follows what the Factory says until it is typed in; what is wrong with
-	// it, as typed or as the Factory refused it, is said at the field.
+	// it, as typed or as the Factory refused it (at the field it names), is
+	// said at the field. A Factory that sends no scaling (slice 3) gets no
+	// section at all.
 	const design = getDesign();
 	const fleet = getFleet();
 	const uid = $props.id();
 
 	const id = $derived(design.integration.id);
-	const summary = $derived(fleet.get(id) ?? design.integration.detail);
+	// The stream's summary or the detail, whichever changed last: the detail
+	// takes the answer of Set bounds at once, the stream a moment later.
+	const summary = $derived(newest(fleet.get(id), design.integration.detail));
 	const scaling = $derived(scalingOf(summary));
-	const wanted = $derived(fleet.wanted(id));
+	const wanted = $derived(wantedOf(summary));
+	const busy = $derived(design.integration.settingScaling);
 
 	/** What is typed; `undefined` while a field follows the Factory. */
 	let minTyped = $state<string>();
@@ -35,8 +47,10 @@
 
 	const checked = $derived<ScalingForm>(validateScaling(minText, maxText));
 	// As typed once a save was tried; as refused until the next change.
-	const minError = $derived((tried ? checked.errors.min : undefined) ?? refused.min);
-	const maxError = $derived((tried ? checked.errors.max : undefined) ?? refused.max);
+	const minTypedError = $derived(tried ? checked.errors.min : undefined);
+	const maxTypedError = $derived(tried ? checked.errors.max : undefined);
+	const minError = $derived(minTypedError ?? refused.min);
+	const maxError = $derived(maxTypedError ?? refused.max);
 
 	function typed(field: 'min' | 'max', value: string) {
 		if (field === 'min') minTyped = value;
@@ -45,20 +59,10 @@
 		done = false;
 	}
 
-	/** Where a refusal of the Factory belongs: a singleton's at the most, a field it names at that field. */
-	function place(problem: Problem): { min?: string; max?: string; form?: string } {
-		const text = describeProblem(problem);
-		if (problem.code === 'singleton') return { max: text };
-		const detail = `${problem.title} ${problem.detail ?? ''}`;
-		const min = /minReplicas/.test(detail);
-		const max = /maxReplicas/.test(detail);
-		if (problem.status === 400 && min && !max) return { min: text };
-		if (problem.status === 400 && max && !min) return { max: text };
-		return { form: text };
-	}
-
 	async function save(event: SubmitEvent) {
 		event.preventDefault();
+		// Not `disabled` while there is nothing to set: the button keeps the focus.
+		if (!dirty || busy) return;
 		tried = true;
 		refused = {};
 		done = false;
@@ -71,7 +75,9 @@
 		const problem = await design.integration.setScaling(value.minReplicas, value.maxReplicas);
 		if (!design.alive) return;
 		if (problem) {
-			refused = place(problem);
+			const field = boundsFieldOf(problem);
+			const text = describeProblem(problem);
+			refused = field === 'min' ? { min: text } : field === 'max' ? { max: text } : { form: text };
 			await tick();
 			if (refused.min) minInput?.focus();
 			else if (refused.max) maxInput?.focus();
@@ -84,6 +90,7 @@
 	}
 
 	function revert() {
+		if (!dirty || busy) return;
 		minTyped = undefined;
 		maxTyped = undefined;
 		tried = false;
@@ -92,11 +99,9 @@
 	}
 </script>
 
-<section class="scaling" aria-labelledby="{uid}-title" data-testid="scaling">
-	<h3 id="{uid}-title">Scaling</h3>
-	{#if !scaling}
-		<p class="note" data-testid="scaling-absent">The Factory does not say how this integration scales.</p>
-	{:else}
+{#if scaling}
+	<section class="scaling" aria-labelledby="{uid}-title" data-testid="scaling">
+		<h3 id="{uid}-title">Scaling</h3>
 		<p class="class" data-testid="scaling-class" data-class={scaling.class}>
 			<strong>{scaling.class === 'singleton' ? 'Singleton' : 'Scalable'}</strong>
 			<span class="note">
@@ -111,7 +116,7 @@
 		{/if}
 		<p class="note" data-testid="scaling-wanted">
 			{wanted === undefined
-				? 'How many instances its next Play starts is not known here.'
+				? 'How many instances it runs is not known here.'
 				: `${wanted} ${wanted === 1 ? 'instance' : 'instances'} wanted.`}
 			Change the number on its tile.
 		</p>
@@ -135,7 +140,12 @@
 						bind:this={minInput}
 						data-testid="scaling-min"
 					/>
-					{#if minError}<p class="field-error" id="{uid}-min-error" data-testid="scaling-min-error">{minError}</p>{/if}
+					{#if minError}
+						<!-- A refusal of the Factory is announced; a check as typed is said at the field. -->
+						<p class="field-error" id="{uid}-min-error" role={minTypedError ? undefined : 'alert'} data-testid="scaling-min-error">
+							{minError}
+						</p>
+					{/if}
 				</div>
 				<div class="field">
 					<label for="{uid}-max">At most</label>
@@ -154,7 +164,11 @@
 						bind:this={maxInput}
 						data-testid="scaling-max"
 					/>
-					{#if maxError}<p class="field-error" id="{uid}-max-error" data-testid="scaling-max-error">{maxError}</p>{/if}
+					{#if maxError}
+						<p class="field-error" id="{uid}-max-error" role={maxTypedError ? undefined : 'alert'} data-testid="scaling-max-error">
+							{maxError}
+						</p>
+					{/if}
 				</div>
 			</div>
 			{#if refused.form}
@@ -164,25 +178,25 @@
 				<button
 					type="submit"
 					class="btn small"
-					disabled={!dirty || design.integration.settingScaling}
-					aria-busy={design.integration.settingScaling ? 'true' : undefined}
+					aria-disabled={!dirty || busy ? 'true' : undefined}
+					aria-busy={busy ? 'true' : undefined}
 					data-testid="scaling-save"
 				>
-					{design.integration.settingScaling ? 'Setting…' : 'Set bounds'}
+					{busy ? 'Setting…' : 'Set bounds'}
 				</button>
 				<button
 					type="button"
 					class="btn small quiet"
 					aria-label="Revert the bounds"
-					disabled={!dirty || design.integration.settingScaling}
+					aria-disabled={!dirty || busy ? 'true' : undefined}
 					onclick={revert}
 					data-testid="scaling-revert">Revert</button
 				>
 				<span class="done" role="status" data-testid="scaling-done">{done ? 'Bounds set.' : ''}</span>
 			</div>
 		</form>
-	{/if}
-</section>
+	</section>
+{/if}
 
 <style>
 	.scaling {

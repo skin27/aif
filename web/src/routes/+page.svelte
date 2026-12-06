@@ -7,12 +7,11 @@
 	import FilterBar from '#lib/components/FilterBar.svelte';
 	import TileGrid from '#lib/components/TileGrid.svelte';
 	import { formatClock } from '#lib/format.ts';
-	import { getFleet, getInstances, getStats, getUi } from '#lib/stores/context.ts';
+	import { getFleet, getStats, getUi } from '#lib/stores/context.ts';
 
 	const fleet = getFleet();
 	const ui = getUi();
 	const stats = getStats();
-	const instances = getInstances();
 
 	const shown = $derived(ui.filter(fleet.integrations));
 	const stale = $derived(fleet.connection !== 'live');
@@ -113,7 +112,7 @@
 						<p><button type="button" class="button" onclick={() => ui.clear()}>Clear filter</button></p>
 					</section>
 				{:else}
-					<TileGrid items={shown} {fleet} {stats} {instances} {stale} />
+					<TileGrid items={shown} {fleet} {stats} {stale} />
 				{/if}
 			</div>
 		</main>

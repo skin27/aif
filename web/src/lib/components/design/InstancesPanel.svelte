@@ -3,6 +3,7 @@
 	import { formatWhen } from '#lib/format.ts';
 	import {
 		INSTANCE_STATE_LABEL,
+		newest,
 		progressSentence,
 		rolloutOf,
 		rolloutProgress,
@@ -20,10 +21,10 @@
 
 	const id = $derived(design.integration.id);
 	const detail = $derived(design.integration.detail);
-	const summary = $derived(fleet.get(id) ?? detail);
+	const summary = $derived(newest(fleet.get(id), detail));
 	const instances = $derived(sortInstances(detail?.instances ?? []));
-	const rollout = $derived(fleet.rollout(id) ?? rolloutOf(detail));
-	const progress = $derived(rolloutProgress(rollout, summary?.replicas, detail?.instances));
+	const rollout = $derived(rolloutOf(summary));
+	const progress = $derived(rolloutProgress(rollout, summary?.replicas));
 
 	const SHAPE: Record<InstanceState, string> = {
 		ready: 'M8 2.5a5.5 5.5 0 1 1 0 11 5.5 5.5 0 0 1 0-11z',

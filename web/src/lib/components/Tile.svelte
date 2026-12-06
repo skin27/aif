@@ -1,8 +1,10 @@
 <script lang="ts">
-	import type { Instance, IntegrationSummary, Problem, Rollout, StatsSeries } from '#lib/api/types.ts';
+	import { tick } from 'svelte';
+	import type { IntegrationSummary, Problem, StatsSeries } from '#lib/api/types.ts';
 	import {
 		progressLabel,
 		progressSentence,
+		rolloutOf,
 		rolloutOutcome,
 		rolloutProgress,
 		scalingOf
@@ -13,9 +15,9 @@
 	import Sparkline from './Sparkline.svelte';
 	import StateBadge from './StateBadge.svelte';
 
-	// A tile is a function of what it is given: one summary of the fleet, the
-	// series behind its sparkline, what hangs on its buttons, and for a
-	// rollout under way the instances (only they say which version each runs).
+	// A tile is a function of what it is given: one summary of the fleet (its
+	// scaling and rollout included), the series behind its sparkline, and what
+	// hangs on its buttons.
 	interface Props {
 		summary: IntegrationSummary;
 		series?: StatsSeries;
@@ -25,16 +27,12 @@
 		problem?: CommandProblem;
 		/** The stream is not live: what the tile shows is the last known state. */
 		stale?: boolean;
-		/** How many instances should run, when known (see FleetStore.wanted). */
+		/** How many instances run when it runs (`replicas.wanted`). */
 		wanted?: number;
 		/** The number of instances asked for that the stream has not shown yet. */
 		scaleTarget?: number;
 		/** Why the last scale did not work. */
 		scaleProblem?: Problem;
-		/** The rollout to show (the summary's, or one that completed since). */
-		rollout?: Rollout;
-		/** The instances, while a rollout is under way. */
-		instances?: Instance[];
 		onplay: () => void;
 		onstop: () => void;
 		ondismiss: () => void;
@@ -51,8 +49,6 @@
 		wanted,
 		scaleTarget,
 		scaleProblem,
-		rollout,
-		instances,
 		onplay,
 		onstop,
 		ondismiss,
@@ -61,9 +57,19 @@
 	}: Props = $props();
 
 	const scaling = $derived(scalingOf(summary));
-	const progress = $derived(rolloutProgress(rollout, summary.replicas, instances));
+	const rollout = $derived(rolloutOf(summary));
+	const progress = $derived(rolloutProgress(rollout, summary.replicas));
 	// After a rollout that did not complete, until the next deploy.
-	const outcome = $derived(rolloutOutcome(rollout));
+	const outcome = $derived(rolloutOutcome(rollout, summary.version));
+
+	let scaleControl: ScaleControl | undefined = $state();
+
+	/** The problem goes; the focus goes back to the number it was about. */
+	async function dismissScale() {
+		ondismissscale?.();
+		await tick();
+		scaleControl?.focus();
+	}
 
 	// The button follows what is wanted, not what is observed: an integration
 	// that is wanted running offers Stop, also while it starts or has failed.
@@ -149,7 +155,7 @@
 					<strong>Scale did not work: {scaleProblem.title}</strong>
 					{#if scaleProblem.detail}<span class="detail">{scaleProblem.detail}</span>{/if}
 				</p>
-				<button type="button" class="dismiss" aria-label="Dismiss the scale problem of {summary.name}" onclick={ondismissscale}>
+				<button type="button" class="dismiss" aria-label="Dismiss the scale problem of {summary.name}" onclick={dismissScale}>
 					<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
 						<path d="m3.5 3.5 9 9m0-9-9 9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
 					</svg>
@@ -179,23 +185,26 @@
 			<Count label="Failed" name="failed" value={summary.counters.failed} emphasis="every" />
 		</dl>
 
+		{#if progress}
+			<!-- A line of its own: "x of y" is always there to read. -->
+			<p class="rollout" data-testid="rollout-progress" title={progressSentence(progress)}>
+				<svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
+					<path d="M2 8h9M8 4.5 11.5 8 8 11.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+				</svg>
+				<span aria-hidden="true">{progressLabel(progress)}</span>
+				<span class="sr-only">{progressSentence(progress)}</span>
+			</p>
+		{/if}
+
 		<div class="instances">
 			<span class="ready" title="{summary.replicas.ready} of {summary.replicas.desired} instances ready" data-testid="replicas">
 				{summary.replicas.ready}/{summary.replicas.desired}
 				<span class="unit">ready</span>
 			</span>
-			{#if progress}
-				<span class="rollout" data-testid="rollout-progress" title={progressSentence(progress)}>
-					<svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
-						<path d="M2 8h9M8 4.5 11.5 8 8 11.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
-					</svg>
-					<span aria-hidden="true">{progressLabel(progress)}</span>
-					<span class="sr-only">{progressSentence(progress)}</span>
-				</span>
-			{/if}
 			{#if onscale}
 				<span class="scale-at">
 					<ScaleControl
+						bind:this={scaleControl}
 						name={summary.name}
 						{scaling}
 						value={scaleTarget ?? wanted}
@@ -345,17 +354,22 @@
 	}
 
 	.rollout {
-		display: inline-flex;
+		position: relative;
+		z-index: 1;
+		display: flex;
 		align-items: center;
-		gap: 3px;
-		min-width: 0;
-		overflow: hidden;
-		padding: 0 5px;
+		align-self: flex-start;
+		gap: 4px;
+		max-width: 100%;
+		padding: 1px 6px;
+		font-size: 0.78rem;
 		font-weight: 600;
 		color: var(--ink);
-		text-overflow: ellipsis;
+		overflow-wrap: anywhere;
 		border: 1px dashed var(--line-strong);
 		border-radius: 4px;
+		font-variant-numeric: tabular-nums;
+		pointer-events: auto;
 	}
 
 	.rollout svg {

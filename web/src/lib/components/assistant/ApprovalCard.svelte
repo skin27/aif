@@ -163,7 +163,8 @@
 				{#if summary}
 					<StateBadge state={summary.state} still />
 					<span class="muted">
-						{name}, v{summary.version} deployed{#if scale}, {summary.replicas.ready} of {summary.replicas.desired} ready{/if}
+						{name}, v{summary.version} deployed{#if scale}{#if summary.desiredState === 'running'}, {summary.replicas.ready} of {summary.replicas.desired}
+								ready{/if}{#if scale.from !== undefined}, {scale.from} {scale.from === 1 ? 'instance' : 'instances'} wanted{/if}{/if}
 					</span>
 				{:else}
 					<StateBadge state={review.state} still />
