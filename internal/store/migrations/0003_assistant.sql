@@ -34,7 +34,7 @@ CREATE TABLE chat_message (
 -- The conversation as the model's API saw it: every message sent to it and
 -- received from it, content blocks as they were, appended to and never
 -- changed. content is a JSON array of blocks; prompt is the fingerprint of
--- the system prompt, tools and model the entry was made under.
+-- the system prompt and tools the entry was made under.
 CREATE TABLE chat_transcript (
     session_id TEXT NOT NULL REFERENCES chat_session (id) ON DELETE CASCADE,
     seq        INTEGER NOT NULL,
@@ -48,7 +48,8 @@ CREATE TABLE chat_transcript (
 -- A change to what runs, proposed by the assistant and decided by a human.
 -- It outlives its conversation and its integration: it is part of the audit.
 -- review is JSON, made when it was proposed; assumed_version and
--- assumed_desired are what it assumes of the integration.
+-- assumed_desired are what it assumes of the integration; tool_use_id the
+-- tool call of the assistant that proposed it.
 CREATE TABLE change_request (
     id              TEXT PRIMARY KEY,
     integration_id  TEXT NOT NULL,
@@ -62,6 +63,7 @@ CREATE TABLE change_request (
     assumed_desired TEXT NOT NULL,
     review          TEXT NOT NULL,
     session_id      TEXT NOT NULL DEFAULT '',
+    tool_use_id     TEXT NOT NULL DEFAULT '',
     created_at      INTEGER NOT NULL,
     decided_at      INTEGER NOT NULL DEFAULT 0,
     outcome         TEXT NOT NULL DEFAULT ''

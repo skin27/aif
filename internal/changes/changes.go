@@ -22,6 +22,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/skin27/aif/internal/design"
+	"github.com/skin27/aif/internal/dil"
 	"github.com/skin27/aif/internal/fleet"
 	"github.com/skin27/aif/internal/orchestrator"
 	"github.com/skin27/aif/internal/store"
@@ -63,6 +64,7 @@ type Change struct {
 	PayloadHash string
 	Review      Review
 	SessionID   string
+	ToolUseID   string // the tool call of the assistant that proposed it
 	CreatedAt   time.Time
 	DecidedAt   time.Time // zero while pending
 	Outcome     string
@@ -87,13 +89,15 @@ type Proposal struct {
 	Version     int // for a deploy
 	Rationale   string
 	SessionID   string
+	ToolUseID   string
 }
 
 // Fleet is what the service needs of the fleet.
 type Fleet interface {
 	Get(id string) (fleet.Detail, error)
-	Play(ctx context.Context, id string) (fleet.Summary, error)
-	Stop(ctx context.Context, id string) (fleet.Summary, error)
+	PlayIf(ctx context.Context, id string, expect fleet.Expect) (fleet.Summary, error)
+	StopIf(ctx context.Context, id string, expect fleet.Expect) (fleet.Summary, error)
+	LastRan(id string) (version int, ok bool, err error)
 }
 
 // Design is what the service needs of the Design mode.
@@ -102,7 +106,7 @@ type Design interface {
 	Diff(ctx context.Context, id, from, to string) (design.Diff, error)
 	Check(ctx context.Context, source string) (design.Validation, []design.Capability, error)
 	Test(ctx context.Context, source string) (design.TestReport, error)
-	Deploy(ctx context.Context, id string, number int) (fleet.Summary, error)
+	DeployIf(ctx context.Context, id string, number int, expect *fleet.Expect) (fleet.Summary, error)
 }
 
 // Publisher is told of every change request that is created or decided.
@@ -125,12 +129,31 @@ type Config struct {
 	Now    func() time.Time // default time.Now
 }
 
-// Service keeps the change requests. Decisions are taken one at a time.
+// Service keeps the change requests. The decisions on the requests of one
+// integration are taken one at a time.
 type Service struct {
 	cfg Config
 	log *slog.Logger
 
-	deciding sync.Mutex
+	mu    sync.Mutex
+	locks map[string]*sync.Mutex // per integration; never removed, as integrations are not
+}
+
+// executeTimeout bounds the execution of an approved change, which goes on
+// when the client that approved it goes.
+const executeTimeout = 5 * time.Minute
+
+// lock takes the turn of an integration for a decision.
+func (s *Service) lock(id string) func() {
+	s.mu.Lock()
+	l, ok := s.locks[id]
+	if !ok {
+		l = &sync.Mutex{}
+		s.locks[id] = l
+	}
+	s.mu.Unlock()
+	l.Lock()
+	return l.Unlock
 }
 
 // New returns a Service.
@@ -144,7 +167,7 @@ func New(cfg Config) (*Service, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	return &Service{cfg: cfg, log: cfg.Logger}, nil
+	return &Service{cfg: cfg, log: cfg.Logger, locks: make(map[string]*sync.Mutex)}, nil
 }
 
 // SetPublisher sets who is told of change requests, before the service is
@@ -209,7 +232,7 @@ func (s *Service) Propose(ctx context.Context, p Proposal) (Change, error) {
 	}
 	c := Change{
 		ID: newID(), Integration: p.Integration, Kind: p.Kind, Status: StatusPending,
-		Rationale: p.Rationale, SessionID: p.SessionID, CreatedAt: s.now(),
+		Rationale: p.Rationale, SessionID: p.SessionID, ToolUseID: p.ToolUseID, CreatedAt: s.now(),
 	}
 	review := Review{State: d.State, Capabilities: []design.Capability{}, CapabilitiesAdded: []design.Capability{}}
 	switch p.Kind {
@@ -223,6 +246,7 @@ func (s *Service) Propose(ctx context.Context, p Proposal) (Change, error) {
 		if d.Desired == store.DesiredRunning {
 			return Change{}, &RefusedError{Reason: fmt.Sprintf("%s is set to run already: there is nothing to start", d.ID)}
 		}
+		s.reviewPlay(ctx, d, &review)
 		c.Title = fmt.Sprintf("Start %s (v%d)", d.ID, d.Version)
 	case KindStop:
 		if d.Desired == store.DesiredStopped {
@@ -241,7 +265,7 @@ func (s *Service) Propose(ctx context.Context, p Proposal) (Change, error) {
 	if err := s.cfg.Store.CreateChange(ctx, store.Change{
 		ID: c.ID, IntegrationID: c.Integration, Kind: c.Kind, Version: c.Version, Status: c.Status, Title: c.Title,
 		Rationale: c.Rationale, PayloadHash: c.PayloadHash, AssumedVersion: d.Version, AssumedDesired: string(d.Desired),
-		Review: string(raw), SessionID: c.SessionID, CreatedAt: c.CreatedAt,
+		Review: string(raw), SessionID: c.SessionID, ToolUseID: c.ToolUseID, CreatedAt: c.CreatedAt,
 	}); err != nil {
 		return Change{}, err
 	}
@@ -279,12 +303,12 @@ func (s *Service) reviewDeploy(ctx context.Context, d fleet.Detail, n int, r *Re
 	var refused *design.RefusedError
 	switch {
 	case errors.As(err, &refused):
-		// The workbench cannot run them: the review says there are none it ran.
-		tests = design.TestReport{Results: []design.TestResult{}}
+		// The workbench cannot run them: the review has no tests.
 	case err != nil:
 		return err
+	default:
+		r.Tests = &tests
 	}
-	r.Tests = &tests
 	r.Capabilities = caps
 	if d.Version > 0 {
 		deployed, err := s.cfg.Design.Version(ctx, d.ID, d.Version)
@@ -301,12 +325,82 @@ func (s *Service) reviewDeploy(ctx context.Context, d fleet.Detail, n int, r *Re
 			return err
 		}
 		if diff.Added > 0 || diff.Removed > 0 {
-			r.Diff = &diff
+			bounded := Bound(diff)
+			r.Diff = &bounded
 		}
 	} else {
 		r.CapabilitiesAdded = slices.Clone(caps)
 	}
 	return nil
+}
+
+// reviewPlay reviews the start of an integration: what would run (the
+// deployed version, its validation and capabilities) and what it may touch
+// that the version which ran last did not. What the workbench cannot make is
+// left out; the proposal is made all the same.
+func (s *Service) reviewPlay(ctx context.Context, d fleet.Detail, r *Review) {
+	r.ToVersion = d.Version
+	v, err := s.cfg.Design.Version(ctx, d.ID, d.Version)
+	if err != nil {
+		s.log.Warn("a review without the version", "integration", d.ID, "error", err)
+		return
+	}
+	validation, caps, err := s.cfg.Design.Check(ctx, v.Source)
+	if err != nil {
+		s.log.Warn("a review without validation", "integration", d.ID, "error", err)
+		return
+	}
+	r.Validation, r.Capabilities = &validation, caps
+	r.CapabilitiesAdded = slices.Clone(caps)
+	ran, ok, err := s.cfg.Fleet.LastRan(d.ID)
+	if err != nil || !ok {
+		return
+	}
+	if ran == d.Version {
+		r.CapabilitiesAdded = []design.Capability{}
+		return
+	}
+	before, err := s.cfg.Design.Version(ctx, d.ID, ran)
+	if err != nil {
+		return
+	}
+	if _, had, err := s.cfg.Design.Check(ctx, before.Source); err == nil {
+		r.CapabilitiesAdded = added(had, caps)
+	}
+}
+
+// The bounds of the diff of a review.
+const (
+	diffContext  = 3
+	maxDiffLines = 2000
+)
+
+// Bound cuts a diff to what a review holds: the changed lines with at most
+// 3 equal lines of context around each run, at most 2000 lines. Added and
+// Removed stay the totals.
+func Bound(d design.Diff) design.Diff {
+	keep := make([]bool, len(d.Lines))
+	for i, l := range d.Lines {
+		if l.Op == dil.DiffEqual {
+			continue
+		}
+		for j := max(0, i-diffContext); j <= min(len(d.Lines)-1, i+diffContext); j++ {
+			keep[j] = true
+		}
+	}
+	out := d
+	out.Lines = make([]dil.DiffLine, 0)
+	for i, l := range d.Lines {
+		if !keep[i] {
+			continue
+		}
+		if len(out.Lines) == maxDiffLines {
+			out.Truncated = true
+			break
+		}
+		out.Lines = append(out.Lines, l)
+	}
+	return out
 }
 
 // added returns the capabilities of after whose kind and target before does
@@ -323,6 +417,16 @@ func added(before, after []design.Capability) []design.Capability {
 		}
 	}
 	return out
+}
+
+// ByToolUse returns the change request a tool call of a conversation made,
+// or ErrNotFound.
+func (s *Service) ByToolUse(ctx context.Context, sessionID, toolUseID string) (Change, error) {
+	row, err := s.cfg.Store.ChangeByToolUse(ctx, sessionID, toolUseID)
+	if err != nil {
+		return Change{}, err
+	}
+	return changeOf(row)
 }
 
 // Get returns a change request.
@@ -355,7 +459,7 @@ func changeOf(row store.Change) (Change, error) {
 	c := Change{
 		ID: row.ID, Integration: row.IntegrationID, Kind: row.Kind, Version: row.Version, Status: row.Status,
 		Title: row.Title, Rationale: row.Rationale, PayloadHash: row.PayloadHash, SessionID: row.SessionID,
-		CreatedAt: row.CreatedAt, DecidedAt: row.DecidedAt, Outcome: row.Outcome,
+		ToolUseID: row.ToolUseID, CreatedAt: row.CreatedAt, DecidedAt: row.DecidedAt, Outcome: row.Outcome,
 	}
 	if err := json.Unmarshal([]byte(row.Review), &c.Review); err != nil {
 		return Change{}, fmt.Errorf("read the review of %s: %w", row.ID, err)
@@ -389,11 +493,17 @@ func (s *Service) pending(ctx context.Context, id string) (Change, store.Change,
 // Approve approves a pending change request and executes it, when payloadHash
 // is its hash and what it assumes of the integration still holds. A request
 // that is decided, a hash that does not match and an integration that moved
-// on are a *ConflictError; in the last case the request becomes stale.
-// Executing it can fail: the request is then failed, and no error.
+// on are a *ConflictError; in the last case the request becomes stale. What
+// it assumes is checked by the execution itself, under the lock every change
+// of the integration takes, so that nothing changes it in between.
+// Executing it can fail: the request is then failed, and no error. It goes
+// on when the caller goes.
 func (s *Service) Approve(ctx context.Context, id, hash string) (Change, error) {
-	s.deciding.Lock()
-	defer s.deciding.Unlock()
+	row, err := s.cfg.Store.Change(ctx, id)
+	if err != nil {
+		return Change{}, err
+	}
+	defer s.lock(row.IntegrationID)()
 	c, row, err := s.pending(ctx, id)
 	if err != nil {
 		return Change{}, err
@@ -401,38 +511,35 @@ func (s *Service) Approve(ctx context.Context, id, hash string) (Change, error) 
 	if hash != c.PayloadHash {
 		return Change{}, &ConflictError{Title: "The payload hash does not match", Detail: "payloadHash is not the hash of this change request; reload it and decide again", Change: c}
 	}
-	d, err := s.cfg.Fleet.Get(c.Integration)
-	moved := ""
-	switch {
-	case errors.Is(err, fleet.ErrNotFound):
-		moved = c.Integration + " does not exist any more"
-	case err != nil:
-		return Change{}, err
-	case d.Version != row.AssumedVersion:
-		moved = fmt.Sprintf("the deployed version of %s is v%d now, not v%d", c.Integration, d.Version, row.AssumedVersion)
-	case string(d.Desired) != row.AssumedDesired:
-		moved = fmt.Sprintf("%s is set to %s now, not %s", c.Integration, d.Desired, row.AssumedDesired)
-	}
-	if moved != "" {
-		decided, err := s.decide(ctx, c, StatusStale, "Not executed: "+moved+".")
-		if err != nil {
-			return Change{}, err
-		}
-		return Change{}, &ConflictError{Title: "The change request is stale", Detail: moved + "; the change was not executed", Change: decided}
-	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), executeTimeout)
+	defer cancel()
+	expect := fleet.Expect{Version: row.AssumedVersion, Desired: store.DesiredState(row.AssumedDesired)}
 	status, outcome := StatusExecuted, ""
 	switch c.Kind {
 	case KindDeploy:
-		_, err = s.cfg.Design.Deploy(ctx, c.Integration, c.Version)
+		_, err = s.cfg.Design.DeployIf(ctx, c.Integration, c.Version, &expect)
 		outcome = fmt.Sprintf("Deployed %s v%d (replaced v%d).", c.Integration, c.Version, row.AssumedVersion)
 	case KindPlay:
-		_, err = s.cfg.Fleet.Play(ctx, c.Integration)
+		_, err = s.cfg.Fleet.PlayIf(ctx, c.Integration, expect)
 		outcome = fmt.Sprintf("Started %s.", c.Integration)
 	case KindStop:
-		_, err = s.cfg.Fleet.Stop(ctx, c.Integration)
+		_, err = s.cfg.Fleet.StopIf(ctx, c.Integration, expect)
 		outcome = fmt.Sprintf("Stopped %s.", c.Integration)
 	default:
 		err = fmt.Errorf("no kind %q", c.Kind)
+	}
+	var moved *fleet.MovedError
+	missing := errors.Is(err, fleet.ErrNotFound) && !errors.As(err, new(*design.NotFoundError))
+	if errors.As(err, &moved) || missing {
+		reason := c.Integration + " does not exist any more"
+		if moved != nil {
+			reason = moved.Reason
+		}
+		decided, err := s.decide(ctx, c, StatusStale, "Not executed: "+reason+".")
+		if err != nil {
+			return Change{}, err
+		}
+		return Change{}, &ConflictError{Title: "The change request is stale", Detail: reason + "; the change was not executed", Change: decided}
 	}
 	if err != nil {
 		status, outcome = StatusFailed, "Approved, but it could not be executed: "+failure(err)
@@ -465,8 +572,11 @@ func failure(err error) string {
 // Reject rejects a pending change request. A request that is decided is a
 // *ConflictError.
 func (s *Service) Reject(ctx context.Context, id, reason string) (Change, error) {
-	s.deciding.Lock()
-	defer s.deciding.Unlock()
+	row, err := s.cfg.Store.Change(ctx, id)
+	if err != nil {
+		return Change{}, err
+	}
+	defer s.lock(row.IntegrationID)()
 	c, _, err := s.pending(ctx, id)
 	if err != nil {
 		return Change{}, err

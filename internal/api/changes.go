@@ -36,7 +36,7 @@ func (s *server) listChanges(w http.ResponseWriter, r *http.Request) {
 	}
 	out := changeRequestList{Changes: make([]changeRequest, 0, len(list))}
 	for _, c := range list {
-		out.Changes = append(out.Changes, changeView(c))
+		out.Changes = append(out.Changes, changeViewOf(c, false))
 	}
 	s.ok(w, http.StatusOK, out)
 }

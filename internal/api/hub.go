@@ -154,7 +154,7 @@ func (h *Hub) flush() {
 // PublishChange implements changereq.Publisher: a change.updated event goes to
 // every open stream at once. It never blocks.
 func (h *Hub) PublishChange(c changereq.Change) {
-	h.broadcast("change.updated", changeView(c))
+	h.broadcast("change.updated", changeViewOf(c, false))
 }
 
 // PublishSession implements agent.SessionPublisher: a chat.updated event

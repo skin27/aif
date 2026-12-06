@@ -78,6 +78,7 @@ type Change struct {
 	AssumedDesired string
 	Review         string
 	SessionID      string
+	ToolUseID      string
 	CreatedAt      time.Time
 	DecidedAt      time.Time
 	Outcome        string
@@ -134,6 +135,9 @@ type Assistant interface {
 
 	// CreateChange stores a new change request.
 	CreateChange(ctx context.Context, c Change) error
+	// ChangeByToolUse returns the change request a tool call of a
+	// conversation made, or ErrNotFound.
+	ChangeByToolUse(ctx context.Context, sessionID, toolUseID string) (Change, error)
 	// Change returns one change request, or ErrNotFound.
 	Change(ctx context.Context, id string) (Change, error)
 	// Changes returns change requests, newest first.

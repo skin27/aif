@@ -262,14 +262,14 @@ func (s *SQLite) AppendMessage(ctx context.Context, sessionID string, m ChatMess
 }
 
 const changeColumns = `id, integration_id, kind, version, status, title, rationale, payload_hash, assumed_version,
-	assumed_desired, review, session_id, created_at, decided_at, outcome`
+	assumed_desired, review, session_id, tool_use_id, created_at, decided_at, outcome`
 
 // CreateChange implements Assistant.
 func (s *SQLite) CreateChange(ctx context.Context, c Change) error {
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO change_request (`+changeColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		c.ID, c.IntegrationID, c.Kind, c.Version, c.Status, c.Title, c.Rationale, c.PayloadHash, c.AssumedVersion,
-		c.AssumedDesired, c.Review, c.SessionID, toMillis(c.CreatedAt), toMillis(c.DecidedAt), c.Outcome); err != nil {
+		c.AssumedDesired, c.Review, c.SessionID, c.ToolUseID, toMillis(c.CreatedAt), toMillis(c.DecidedAt), c.Outcome); err != nil {
 		return fmt.Errorf("create change request: %w", err)
 	}
 	return nil
@@ -279,7 +279,7 @@ func scanChange(row interface{ Scan(...any) error }) (Change, error) {
 	var c Change
 	var created, decided int64
 	if err := row.Scan(&c.ID, &c.IntegrationID, &c.Kind, &c.Version, &c.Status, &c.Title, &c.Rationale, &c.PayloadHash,
-		&c.AssumedVersion, &c.AssumedDesired, &c.Review, &c.SessionID, &created, &decided, &c.Outcome); err != nil {
+		&c.AssumedVersion, &c.AssumedDesired, &c.Review, &c.SessionID, &c.ToolUseID, &created, &decided, &c.Outcome); err != nil {
 		return Change{}, err
 	}
 	c.CreatedAt, c.DecidedAt = fromMillis(created), fromMillis(decided)
@@ -291,6 +291,19 @@ func (s *SQLite) Change(ctx context.Context, id string) (Change, error) {
 	c, err := scanChange(s.db.QueryRowContext(ctx, `SELECT `+changeColumns+` FROM change_request WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Change{}, fmt.Errorf("change request %q: %w", id, ErrNotFound)
+	}
+	if err != nil {
+		return Change{}, fmt.Errorf("read change request: %w", err)
+	}
+	return c, nil
+}
+
+// ChangeByToolUse implements Assistant.
+func (s *SQLite) ChangeByToolUse(ctx context.Context, sessionID, toolUseID string) (Change, error) {
+	c, err := scanChange(s.db.QueryRowContext(ctx, `SELECT `+changeColumns+` FROM change_request
+		WHERE session_id = ? AND tool_use_id = ? AND tool_use_id <> '' ORDER BY created_at DESC LIMIT 1`, sessionID, toolUseID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Change{}, fmt.Errorf("change request of tool call %q: %w", toolUseID, ErrNotFound)
 	}
 	if err != nil {
 		return Change{}, fmt.Errorf("read change request: %w", err)

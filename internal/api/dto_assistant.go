@@ -241,13 +241,17 @@ func capabilityViews(list []design.Capability) []capability {
 	return out
 }
 
-func changeView(c changereq.Change) changeRequest {
+// changeView renders a change request; the list and the change.updated
+// event leave its diff out.
+func changeView(c changereq.Change) changeRequest { return changeViewOf(c, true) }
+
+func changeViewOf(c changereq.Change, withDiff bool) changeRequest {
 	r := c.Review
 	review := changeReview{
 		State: string(r.State), FromVersion: r.FromVersion, ToVersion: r.ToVersion,
 		Capabilities: capabilityViews(r.Capabilities), CapabilitiesAdded: capabilityViews(r.CapabilitiesAdded),
 	}
-	if r.Diff != nil {
+	if r.Diff != nil && withDiff {
 		d := diffView(*r.Diff)
 		review.Diff = &d
 	}

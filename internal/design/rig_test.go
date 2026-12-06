@@ -72,7 +72,10 @@ func (f *fakeFleet) Create(ctx context.Context, n fleet.NewIntegration) (fleet.D
 	return d, nil
 }
 
-func (f *fakeFleet) Deploy(ctx context.Context, id string, version int) (fleet.Summary, error) {
+func (f *fakeFleet) DeployIf(ctx context.Context, id string, version int, expect *fleet.Expect) (fleet.Summary, error) {
+	if d, err := f.Get(id); err == nil && expect != nil && d.Version != expect.Version {
+		return fleet.Summary{}, &fleet.MovedError{Reason: "moved"}
+	}
 	if err := f.db.Deploy(ctx, id, version, time.Now()); err != nil {
 		return fleet.Summary{}, err
 	}

@@ -22,7 +22,7 @@ import (
 type Fleet interface {
 	Get(id string) (fleet.Detail, error)
 	Create(ctx context.Context, n fleet.NewIntegration) (fleet.Detail, error)
-	Deploy(ctx context.Context, id string, version int) (fleet.Summary, error)
+	DeployIf(ctx context.Context, id string, version int, expect *fleet.Expect) (fleet.Summary, error)
 	SetEntryFlows(id string, version int, flows []string) (countsAll bool)
 	VersionAdded(id string, latest int, flows []string)
 	DraftChanged(id string, has bool)

@@ -343,6 +343,9 @@ func TestTheChangeRoutes(t *testing.T) {
 			if m["status"] != status {
 				t.Errorf("change.updated = %v, want %s", m["status"], status)
 			}
+			if _, has := m["review"].(map[string]any)["diff"]; has {
+				t.Error("change.updated carries the diff")
+			}
 		case <-time.After(5 * time.Second):
 			t.Fatalf("no change.updated %s", status)
 		}
@@ -387,6 +390,14 @@ func TestTheChangeRoutes(t *testing.T) {
 	got := wantJSON(t, do(t, env.h, http.MethodGet, "/api/changes/"+deploy["id"].(string), ""), http.StatusOK)
 	if got["payloadHash"] != deploy["payloadHash"] {
 		t.Errorf("get = %v", got)
+	}
+	// The diff is in the change request, not in the list.
+	if _, has := deploy["review"].(map[string]any)["diff"]; has {
+		t.Error("the list carries the diff")
+	}
+	diff, has := got["review"].(map[string]any)["diff"].(map[string]any)
+	if !has || diff["added"] != float64(1) || len(diff["lines"].([]any)) != 6 {
+		t.Errorf("the diff of the change request = %v", got["review"])
 	}
 	problemOf(t, do(t, env.h, http.MethodGet, "/api/changes/nope", ""), http.StatusNotFound)
 
