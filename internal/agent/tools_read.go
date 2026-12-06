@@ -2,7 +2,9 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,7 +14,6 @@ import (
 	"github.com/skin27/aif/internal/design"
 	"github.com/skin27/aif/internal/dil"
 	"github.com/skin27/aif/internal/fleet"
-	"github.com/skin27/aif/internal/workbench"
 )
 
 // The bounds of what the read tools answer.
@@ -267,17 +268,17 @@ func getIntegration(ctx context.Context, c *call) (any, error) {
 		return nil, err
 	}
 	type flowRow struct {
-		ID           string `json:"id"`
+		ID           any    `json:"id"`
 		Entry        bool   `json:"entry"`
-		State        string `json:"state"`
-		Source       string `json:"source,omitempty"`
+		State        any    `json:"state"`
+		Source       any    `json:"source,omitempty"`
 		Processed    int64  `json:"processed"`
 		Failed       int64  `json:"failed"`
 		InFlight     int64  `json:"inFlight"`
 		LastFailedAt string `json:"lastFailedAt,omitempty"`
 	}
 	type instanceRow struct {
-		ID       string     `json:"id"`
+		ID       any        `json:"id"`
 		State    string     `json:"state"`
 		Restarts int        `json:"restarts"`
 		Reason   *untrusted `json:"reason,omitempty"`
@@ -291,8 +292,8 @@ func getIntegration(ctx context.Context, c *call) (any, error) {
 		CreatedAt string     `json:"createdAt"`
 	}
 	type noteRow struct {
-		Flow     string     `json:"flow,omitempty"`
-		Step     string     `json:"step,omitempty"`
+		Flow     any        `json:"flow,omitempty"`
+		Step     any        `json:"step,omitempty"`
 		Author   string     `json:"author"`
 		Markdown *untrusted `json:"markdown"`
 	}
@@ -307,12 +308,12 @@ func getIntegration(ctx context.Context, c *call) (any, error) {
 	}{integrationRow: rowOf(d.Summary), Flows: []flowRow{}, Instances: []instanceRow{}, Versions: []versionRow{}, Notes: []noteRow{}}
 	for _, f := range d.Flows {
 		out.Flows = append(out.Flows, flowRow{
-			ID: f.ID, Entry: f.Entry, State: f.State, Source: f.Source,
+			ID: ident(f.ID), Entry: f.Entry, State: ident(f.State), Source: ident(f.Source),
 			Processed: f.Counters.Processed, Failed: f.Counters.Failed, InFlight: f.Counters.InFlight, LastFailedAt: stamp(f.LastFailedAt),
 		})
 	}
 	for _, in := range d.Instances {
-		out.Instances = append(out.Instances, instanceRow{ID: in.ID, State: string(in.State), Restarts: in.Restarts, Reason: data(in.Reason, 300)})
+		out.Instances = append(out.Instances, instanceRow{ID: ident(in.ID), State: string(in.State), Restarts: in.Restarts, Reason: data(in.Reason, 300)})
 	}
 	versions, err := c.deps.design.Versions(ctx, d.ID)
 	if err != nil {
@@ -336,7 +337,7 @@ func getIntegration(ctx context.Context, c *call) (any, error) {
 			out.NotesTruncated = true
 			break
 		}
-		out.Notes = append(out.Notes, noteRow{Flow: n.Flow, Step: n.Step, Author: n.Author, Markdown: data(n.Markdown, maxNoteBytes)})
+		out.Notes = append(out.Notes, noteRow{Flow: ident(n.Flow), Step: ident(n.Step), Author: n.Author, Markdown: data(n.Markdown, maxNoteBytes)})
 	}
 	c.summary = fmt.Sprintf("Read %s (%s, v%d)", d.ID, d.State, d.Version)
 	return out, nil
@@ -394,49 +395,61 @@ func getGraph(ctx context.Context, c *call) (any, error) {
 		return nil, err
 	}
 	type stepRow struct {
-		ID        string   `json:"id"`
-		Kind      string   `json:"kind"`
-		Function  string   `json:"function"`
-		Options   []string `json:"options,omitempty"`
-		Links     []string `json:"links,omitempty"`
-		ErrorStep string   `json:"errorStep,omitempty"`
+		ID        any   `json:"id"`
+		Kind      any   `json:"kind"`
+		Function  any   `json:"function"`
+		Options   []any `json:"options,omitempty"`
+		Links     []any `json:"links,omitempty"`
+		ErrorStep any   `json:"errorStep,omitempty"`
 	}
 	type flowRow struct {
-		ID     string    `json:"id"`
+		ID     any       `json:"id"`
 		Entry  bool      `json:"entry"`
-		Source string    `json:"source,omitempty"`
+		Source any       `json:"source,omitempty"`
 		Steps  []stepRow `json:"steps"`
 	}
+	type linkRow struct {
+		From any `json:"from"`
+		Step any `json:"step"`
+		To   any `json:"to"`
+		Kind any `json:"kind"`
+	}
 	out := struct {
-		Revision  string         `json:"revision"`
-		Parses    bool           `json:"parses"`
-		Flows     []flowRow      `json:"flows"`
-		Links     []dil.FlowLink `json:"links"`
-		Truncated bool           `json:"truncated"`
-	}{Revision: rev, Flows: []flowRow{}, Links: []dil.FlowLink{}}
+		Revision  string    `json:"revision"`
+		Parses    bool      `json:"parses"`
+		Flows     []flowRow `json:"flows"`
+		Links     []linkRow `json:"links"`
+		Truncated bool      `json:"truncated"`
+	}{Revision: rev, Flows: []flowRow{}, Links: []linkRow{}}
 	steps := 0
 	if g != nil {
 		out.Parses = true
 		for _, f := range g.Flows {
-			row := flowRow{ID: f.ID, Entry: f.Entry, Source: f.Source, Steps: []stepRow{}}
+			row := flowRow{ID: ident(f.ID), Entry: f.Entry, Source: ident(f.Source), Steps: []stepRow{}}
 			for _, s := range f.Steps {
 				if steps == maxGraphSteps {
 					out.Truncated = true
 					break
 				}
 				steps++
-				sr := stepRow{ID: s.ID, Kind: s.Kind, Function: s.Function, ErrorStep: s.ErrorStep}
+				sr := stepRow{ID: ident(s.ID), Kind: ident(s.Kind), Function: ident(s.Function), ErrorStep: ident(s.ErrorStep)}
 				for _, opt := range s.Options {
-					sr.Options = append(sr.Options, opt.Name)
+					sr.Options = append(sr.Options, ident(opt.Name))
 				}
 				for _, l := range s.Links {
-					sr.Links = append(sr.Links, l.Target)
+					sr.Links = append(sr.Links, ident(l.Target))
 				}
 				row.Steps = append(row.Steps, sr)
 			}
 			out.Flows = append(out.Flows, row)
 		}
-		out.Links = append(out.Links, g.Links...)
+		for _, l := range g.Links {
+			if len(out.Links) == maxGraphSteps {
+				out.Truncated = true
+				break
+			}
+			out.Links = append(out.Links, linkRow{From: ident(l.From), Step: ident(l.Step), To: ident(l.To), Kind: ident(l.Kind)})
+		}
 	}
 	c.summary = fmt.Sprintf("Read the graph of %s %s: %d flows", in.Integration, revisionName(rev), len(out.Flows))
 	return out, nil
@@ -558,29 +571,43 @@ func getErrors(ctx context.Context, c *call) (any, error) {
 	if in.Last == 0 {
 		in.Last = 20
 	}
+	d, err := c.deps.fleet.Get(in.Integration)
+	if err != nil {
+		return nil, err
+	}
 	monitors, err := c.deps.fleet.Monitors(in.Integration)
 	if err != nil {
 		return nil, err
 	}
+	// A record is about a flow of what is deployed, or it is dropped: the
+	// runtime writes it, and nothing else bounds what it says.
+	flows := map[string]bool{}
+	if v, err := c.deps.design.Version(ctx, d.ID, d.Version); err == nil && v.Graph != nil {
+		for _, f := range v.Graph.Flows {
+			flows[f.ID] = true
+		}
+	}
 	type errorRow struct {
 		Time     string     `json:"time"`
-		Instance string     `json:"instance"`
-		Flow     string     `json:"flow"`
-		Step     string     `json:"step,omitempty"`
-		Class    string     `json:"class"`
-		Error    *untrusted `json:"error"`
-		Handler  string     `json:"handler,omitempty"`
+		Instance any        `json:"instance"`
+		Flow     *untrusted `json:"flow"`
+		Step     *untrusted `json:"step,omitempty"`
+		Class    *untrusted `json:"class,omitempty"`
+		Error    *untrusted `json:"error,omitempty"`
+		Handler  *untrusted `json:"handler,omitempty"`
 		Attempts int        `json:"attempts,omitempty"`
-		Outcome  string     `json:"outcome"`
+		Outcome  *untrusted `json:"outcome,omitempty"`
 		at       time.Time
 	}
 	type unreachable struct {
-		Instance string     `json:"instance"`
+		Instance string     `json:"-"`
+		Name     any        `json:"instance"`
 		Error    *untrusted `json:"error"`
 	}
 	out := struct {
 		Errors      []errorRow    `json:"errors"`
 		Truncated   bool          `json:"truncated"`
+		Dropped     int           `json:"dropped,omitempty"`
 		Unreachable []unreachable `json:"unreachable,omitempty"`
 		Note        string        `json:"note,omitempty"`
 	}{Errors: []errorRow{}}
@@ -595,14 +622,18 @@ func getErrors(ctx context.Context, c *call) (any, error) {
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
-				out.Unreachable = append(out.Unreachable, unreachable{Instance: m.Instance, Error: data(err.Error(), 300)})
+				out.Unreachable = append(out.Unreachable, unreachable{Instance: m.Instance, Name: ident(m.Instance), Error: data(err.Error(), 300)})
 				return
 			}
 			for _, r := range records {
+				if !flows[r.Flow] {
+					out.Dropped++
+					continue
+				}
 				out.Errors = append(out.Errors, errorRow{
-					Time: r.Time.UTC().Format(time.RFC3339Nano), Instance: m.Instance, Flow: r.Flow, Step: r.Step,
-					Class: cut(r.Class, 200), Error: data(r.Error, maxTextBytes), Handler: r.Handler, Attempts: r.Attempts,
-					Outcome: r.Outcome, at: r.Time,
+					Time: r.Time.UTC().Format(time.RFC3339Nano), Instance: ident(m.Instance), Flow: data(r.Flow, 200),
+					Step: data(r.Step, 200), Class: data(r.Class, 200), Error: data(r.Error, maxTextBytes),
+					Handler: data(r.Handler, 200), Attempts: r.Attempts, Outcome: data(r.Outcome, 50), at: r.Time,
 				})
 			}
 		})
@@ -613,8 +644,30 @@ func getErrors(ctx context.Context, c *call) (any, error) {
 	if len(out.Errors) > in.Last {
 		out.Errors, out.Truncated = out.Errors[len(out.Errors)-in.Last:], true
 	}
+	if out.Dropped > 0 {
+		out.Note = "failures of flows the deployed version does not have were left out"
+	}
 	c.summary = fmt.Sprintf("Read %d recent failures of %s", len(out.Errors), in.Integration)
 	return out, nil
+}
+
+// literalOf is a JSON literal of the catalog: a number or boolean as it is,
+// a string as a name, anything else as untrusted text.
+func literalOf(raw json.RawMessage) any {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	switch raw[0] {
+	case '"':
+		var s string
+		if json.Unmarshal(raw, &s) == nil {
+			return ident(s)
+		}
+		return nil
+	case '{', '[':
+		return data(string(raw), 500)
+	}
+	return raw
 }
 
 func searchCatalog(ctx context.Context, c *call) (any, error) {
@@ -629,12 +682,19 @@ func searchCatalog(ctx context.Context, c *call) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	type itemRow struct {
+		Name        any        `json:"name"`
+		Kind        any        `json:"kind"`
+		Tier        any        `json:"tier"`
+		Pattern     any        `json:"pattern,omitempty"`
+		Description *untrusted `json:"description,omitempty"`
+	}
 	words := strings.Fields(strings.ToLower(in.Query))
 	out := struct {
-		Steps     []workbench.CatalogItem `json:"steps"`
-		Total     int                     `json:"total"`
-		Truncated bool                    `json:"truncated"`
-	}{Steps: []workbench.CatalogItem{}}
+		Steps     []itemRow `json:"steps"`
+		Total     int       `json:"total"`
+		Truncated bool      `json:"truncated"`
+	}{Steps: []itemRow{}}
 	for _, it := range items {
 		if in.Kind != "" && it.Kind != in.Kind {
 			continue
@@ -652,8 +712,9 @@ func searchCatalog(ctx context.Context, c *call) (any, error) {
 			out.Truncated = true
 			continue
 		}
-		it.Description = cut(it.Description, 300)
-		out.Steps = append(out.Steps, it)
+		out.Steps = append(out.Steps, itemRow{
+			Name: ident(it.Name), Kind: ident(it.Kind), Tier: ident(it.Tier), Pattern: ident(it.Pattern), Description: data(it.Description, 300),
+		})
 	}
 	c.summary = fmt.Sprintf("Found %d steps in the catalog", out.Total)
 	return out, nil
@@ -671,38 +732,38 @@ func getCatalogStep(ctx context.Context, c *call) (any, error) {
 		return nil, err
 	}
 	type optionRow struct {
-		Name        string `json:"name"`
-		Type        string `json:"type"`
-		Required    bool   `json:"required,omitempty"`
-		Default     any    `json:"default,omitempty"`
-		Enum        []any  `json:"enum,omitempty"`
-		Description string `json:"description"`
+		Name        any        `json:"name"`
+		Type        any        `json:"type"`
+		Required    bool       `json:"required,omitempty"`
+		Default     any        `json:"default,omitempty"`
+		Enum        []any      `json:"enum,omitempty"`
+		Description *untrusted `json:"description,omitempty"`
 	}
 	type stepRow struct {
-		Kind             string      `json:"kind"`
-		Tier             string      `json:"tier"`
-		Description      string      `json:"description"`
-		Options          []optionRow `json:"options"`
-		OptionsTruncated bool        `json:"optionsTruncated,omitempty"`
-		Examples         []string    `json:"examples"`
+		Kind             any          `json:"kind"`
+		Tier             any          `json:"tier"`
+		Description      *untrusted   `json:"description,omitempty"`
+		Options          []optionRow  `json:"options"`
+		OptionsTruncated bool         `json:"optionsTruncated,omitempty"`
+		Examples         []*untrusted `json:"examples"`
 	}
 	out := struct {
-		Name  string    `json:"name"`
+		Name  any       `json:"name"`
 		Steps []stepRow `json:"steps"`
-	}{Name: entry.Name, Steps: []stepRow{}}
+	}{Name: ident(entry.Name), Steps: []stepRow{}}
 	for _, s := range entry.Steps {
-		row := stepRow{Kind: s.Kind, Tier: s.Tier, Description: cut(s.Description, 2000), Options: []optionRow{}, Examples: []string{}}
+		row := stepRow{Kind: ident(s.Kind), Tier: ident(s.Tier), Description: data(s.Description, 2000), Options: []optionRow{}, Examples: []*untrusted{}}
 		for _, o := range s.Options {
 			if len(row.Options) == maxOptions {
 				row.OptionsTruncated = true
 				break
 			}
-			opt := optionRow{Name: o.Name, Type: o.Type, Required: o.Required, Description: cut(o.Description, 500)}
-			if len(o.Default) > 0 && string(o.Default) != "null" {
-				opt.Default = o.Default
-			}
+			opt := optionRow{Name: ident(o.Name), Type: ident(o.Type), Required: o.Required, Description: data(o.Description, 500), Default: literalOf(o.Default)}
 			for _, e := range o.Enum {
-				opt.Enum = append(opt.Enum, e)
+				if len(opt.Enum) == 50 {
+					break
+				}
+				opt.Enum = append(opt.Enum, literalOf(e))
 			}
 			row.Options = append(row.Options, opt)
 		}
@@ -710,21 +771,21 @@ func getCatalogStep(ctx context.Context, c *call) (any, error) {
 			if len(row.Examples) == maxExamples {
 				break
 			}
-			row.Examples = append(row.Examples, cut(ex.DIL, maxExampleBytes))
+			row.Examples = append(row.Examples, data(ex.DIL, maxExampleBytes))
 		}
 		out.Steps = append(out.Steps, row)
 	}
-	c.summary = "Read the catalog step " + entry.Name
+	c.summary = "Read the catalog step " + cut(in.Name, 100)
 	return out, nil
 }
 
 type diagnosticView struct {
 	Severity string     `json:"severity"`
-	Code     string     `json:"code"`
+	Code     any        `json:"code"`
 	Message  *untrusted `json:"message"`
-	Flow     string     `json:"flow,omitempty"`
-	Step     string     `json:"step,omitempty"`
-	Option   string     `json:"option,omitempty"`
+	Flow     any        `json:"flow,omitempty"`
+	Step     any        `json:"step,omitempty"`
+	Option   any        `json:"option,omitempty"`
 	Line     int        `json:"line,omitempty"`
 }
 
@@ -735,7 +796,8 @@ func diagnosticViews(list []design.Diagnostic) []diagnosticView {
 			break
 		}
 		out = append(out, diagnosticView{
-			Severity: d.Severity, Code: d.Code, Message: data(d.Message, maxTextBytes), Flow: d.Flow, Step: d.Step, Option: d.Option, Line: d.Line,
+			Severity: d.Severity, Code: ident(d.Code), Message: data(d.Message, maxTextBytes),
+			Flow: ident(d.Flow), Step: ident(d.Step), Option: ident(d.Option), Line: d.Line,
 		})
 	}
 	return out
@@ -769,12 +831,18 @@ func validateTool(ctx context.Context, c *call) (any, error) {
 	if len(caps) > maxOptions {
 		caps = caps[:maxOptions]
 	}
+	type capabilityRow struct {
+		Flow   any        `json:"flow,omitempty"`
+		Step   any        `json:"step,omitempty"`
+		Kind   any        `json:"kind"`
+		Target *untrusted `json:"target"`
+	}
 	out := struct {
 		validationView
-		Capabilities []design.Capability `json:"capabilities"`
-	}{validationOf(v), caps}
-	if out.Capabilities == nil {
-		out.Capabilities = []design.Capability{}
+		Capabilities []capabilityRow `json:"capabilities"`
+	}{validationOf(v), []capabilityRow{}}
+	for _, cp := range caps {
+		out.Capabilities = append(out.Capabilities, capabilityRow{Flow: ident(cp.Flow), Step: ident(cp.Step), Kind: ident(cp.Kind), Target: data(cp.Target, 500)})
 	}
 	errs := 0
 	for _, d := range v.Diagnostics {
@@ -803,7 +871,7 @@ func testTool(ctx context.Context, c *call) (any, error) {
 	}
 	type resultRow struct {
 		Name     *untrusted   `json:"name"`
-		Flow     string       `json:"flow,omitempty"`
+		Flow     any          `json:"flow,omitempty"`
 		Passed   bool         `json:"passed"`
 		Failures []*untrusted `json:"failures,omitempty"`
 	}
@@ -817,7 +885,7 @@ func testTool(ctx context.Context, c *call) (any, error) {
 		if len(out.Results) == maxDiagnostics {
 			break
 		}
-		row := resultRow{Name: data(res.Name, 300), Flow: res.Flow, Passed: res.Passed}
+		row := resultRow{Name: data(res.Name, 300), Flow: ident(res.Flow), Passed: res.Passed}
 		for _, f := range res.Failures {
 			row.Failures = append(row.Failures, data(f, maxTextBytes))
 		}
@@ -852,46 +920,54 @@ func traceTool(ctx context.Context, c *call) (any, error) {
 		return nil, err
 	}
 	type stepRow struct {
-		StepID     string     `json:"stepId"`
-		Kind       string     `json:"kind"`
-		URI        string     `json:"uri,omitempty"`
+		StepID     any        `json:"stepId"`
+		Kind       any        `json:"kind"`
+		URI        *untrusted `json:"uri,omitempty"`
 		Error      *untrusted `json:"error,omitempty"`
 		BodyBefore *untrusted `json:"bodyBefore,omitempty"`
 		BodyAfter  *untrusted `json:"bodyAfter,omitempty"`
 	}
-	headers := map[string]*untrusted{}
-	for k, v := range t.Output.Headers {
+	type headerRow struct {
+		Name  *untrusted `json:"name"`
+		Value *untrusted `json:"value,omitempty"`
+	}
+	names := slices.Sorted(maps.Keys(t.Output.Headers))
+	headers := []headerRow{}
+	for _, k := range names {
 		if len(headers) == 50 {
 			break
 		}
-		headers[cut(k, 200)] = data(v, 500)
+		headers = append(headers, headerRow{Name: data(k, 200), Value: data(t.Output.Headers[k], 500)})
 	}
 	out := struct {
-		Flow    string                `json:"flow"`
-		Status  string                `json:"status"`
-		Error   *untrusted            `json:"error,omitempty"`
-		Trail   []string              `json:"trail"`
-		Body    *untrusted            `json:"body,omitempty"`
-		Headers map[string]*untrusted `json:"headers"`
-		Steps   []stepRow             `json:"steps"`
-		Sandbox string                `json:"sandbox"`
+		Flow    any         `json:"flow"`
+		Status  any         `json:"status"`
+		Error   *untrusted  `json:"error,omitempty"`
+		Trail   []any       `json:"trail"`
+		Body    *untrusted  `json:"body,omitempty"`
+		Headers []headerRow `json:"headers"`
+		Steps   []stepRow   `json:"steps"`
+		Sandbox string      `json:"sandbox"`
 	}{
-		Flow: t.Flow, Status: t.Status, Error: data(t.Error, maxTextBytes), Trail: t.Trail, Body: data(t.Output.Body, maxTraceBody),
+		Flow: ident(t.Flow), Status: ident(t.Status), Error: data(t.Error, maxTextBytes), Trail: []any{}, Body: data(t.Output.Body, maxTraceBody),
 		Headers: headers, Steps: []stepRow{}, Sandbox: "a run in the workbench's sandbox, not in a runtime",
 	}
-	if out.Trail == nil {
-		out.Trail = []string{}
+	for _, s := range t.Trail {
+		if len(out.Trail) == maxTraceSteps {
+			break
+		}
+		out.Trail = append(out.Trail, ident(s))
 	}
 	for _, s := range t.Steps {
 		if len(out.Steps) == maxTraceSteps {
 			break
 		}
 		out.Steps = append(out.Steps, stepRow{
-			StepID: s.StepID, Kind: s.Kind, URI: cut(s.URI, 300), Error: data(s.Error, maxTextBytes),
+			StepID: ident(s.StepID), Kind: ident(s.Kind), URI: data(s.URI, 300), Error: data(s.Error, maxTextBytes),
 			BodyBefore: data(s.BodyBefore, maxTraceBody), BodyAfter: data(s.BodyAfter, maxTraceBody),
 		})
 	}
-	c.summary = fmt.Sprintf("Traced a message through %s: %s", t.Flow, t.Status)
+	c.summary = fmt.Sprintf("Traced a message through %s: %s", cut(t.Flow, 100), cut(t.Status, 50))
 	return out, nil
 }
 
@@ -919,10 +995,10 @@ func diffTool(ctx context.Context, c *call) (any, error) {
 		To        string       `json:"to"`
 		Added     int          `json:"added"`
 		Removed   int          `json:"removed"`
-		Changes   *dil.Changes `json:"changes,omitempty"`
+		Changes   *changesView `json:"changes,omitempty"`
 		Lines     []lineRow    `json:"changedLines"`
 		Truncated bool         `json:"truncated"`
-	}{From: d.From, To: d.To, Added: d.Added, Removed: d.Removed, Changes: d.Changes, Lines: []lineRow{}}
+	}{From: d.From, To: d.To, Added: d.Added, Removed: d.Removed, Changes: changesOf(d.Changes), Lines: []lineRow{}}
 	for _, l := range d.Lines {
 		if l.Op == dil.DiffEqual {
 			continue

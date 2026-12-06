@@ -167,7 +167,7 @@ func TestReadToolsRunAtOnceAndAnswerInOneMessage(t *testing.T) {
 		t.Fatalf("errors = %v", errs)
 	}
 	first := list[0].(map[string]any)
-	if first["error"].(map[string]any)["untrusted"] != "body is not valid" || first["step"] != "amount" {
+	if first["error"].(map[string]any)["untrusted"] != "body is not valid" || first["step"].(map[string]any)["untrusted"] != "amount" {
 		t.Errorf("an error = %v", first)
 	}
 	listed := agentrig.Decode(t, results["toolu_1"])

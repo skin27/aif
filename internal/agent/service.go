@@ -71,7 +71,7 @@ type Service struct {
 	log    *slog.Logger
 	reg    *registry
 	deps   *deps
-	prompt string // the fingerprint of the system prompt, tools and model
+	prompt string // the fingerprint of the system prompt and tools
 
 	ctx    context.Context // the Factory's lifetime: turns run on it
 	cancel context.CancelFunc
@@ -106,8 +106,11 @@ func New(cfg Config) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The fingerprint of what binds thinking blocks: the system prompt and
+	// the tools. Not the model: across a model switch the blocks go back
+	// as they are, and the API drops what the model cannot read.
 	h := sha256.New()
-	h.Write([]byte(cfg.ModelName + "\x00" + systemPrompt + "\x00"))
+	h.Write([]byte(systemPrompt + "\x00"))
 	specs, err := json.Marshal(reg.specs)
 	if err != nil {
 		return nil, err
@@ -344,7 +347,7 @@ func (s *Service) Send(ctx context.Context, sessionID, text string, page *Contex
 }
 
 // history reads the transcript as the model receives it. An entry made under
-// another prompt (another system prompt, tools or model) goes without its
+// another prompt (another system prompt or tools) goes without its
 // thinking blocks, which are bound to the prompt they were made under; the
 // rest goes as it was stored.
 func (s *Service) history(ctx context.Context, sessionID string) ([]Message, error) {
@@ -416,7 +419,7 @@ func (s *Service) prepare(ctx context.Context, sessionID, text string, page *Con
 			// Tool calls the Factory did not answer: they get their answer now.
 			for _, b := range last.Content {
 				if b.Type == BlockToolUse {
-					blocks = append(blocks, errorResult(b.ID, &toolError{Message: "not run: the Factory stopped during the turn"}))
+					blocks = append(blocks, s.recovered(ctx, sessionID, b))
 				}
 			}
 		}
@@ -467,6 +470,21 @@ func (s *Service) prepare(ctx context.Context, sessionID, text string, page *Con
 		return nil, err
 	}
 	return append(history, user), nil
+}
+
+// recovered answers a tool call of a turn the Factory did not see to its
+// end. A proposal that made its change request before the Factory stopped
+// is answered with that request, so that the model does not propose it
+// again; any other call is answered as not run.
+func (s *Service) recovered(ctx context.Context, sessionID string, u Block) Block {
+	if tl := s.reg.byName[u.Name]; tl != nil && tl.tier == TierMutate {
+		if ch, err := s.cfg.Changes.ByToolUse(ctx, sessionID, u.ID); err == nil {
+			if raw, err := json.Marshal(proposed(ch)); err == nil {
+				return Block{Type: BlockToolResult, ToolUseID: u.ID, Content: string(raw)}
+			}
+		}
+	}
+	return errorResult(u.ID, &toolError{Message: "not run: the Factory stopped during the turn"})
 }
 
 // errorResult is the result of a tool call that failed.
@@ -691,7 +709,7 @@ func (s *Service) runTool(ctx context.Context, t *Turn, sessionID string, u Bloc
 	t.emit(Event{Kind: EventToolStart, At: s.now(), Tool: &start})
 	began := time.Now()
 
-	c := &call{session: sessionID, input: u.Input, deps: s.deps}
+	c := &call{session: sessionID, toolUse: u.ID, input: u.Input, deps: s.deps}
 	var answer any
 	var err error
 	var result Block

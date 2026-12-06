@@ -195,11 +195,11 @@ type draftView struct {
 	BaseVersion int            `json:"baseVersion"`
 	Validation  validationView `json:"validation"`
 	Parses      bool           `json:"parses"`
-	Changes     *dil.Changes   `json:"changes,omitempty"`
+	Changes     *changesView   `json:"changes,omitempty"`
 }
 
 func draftOf(id string, d design.Draft) draftView {
-	return draftView{Integration: id, BaseVersion: d.BaseVersion, Validation: validationOf(d.Validation), Parses: d.Graph != nil, Changes: d.Changes}
+	return draftView{Integration: id, BaseVersion: d.BaseVersion, Validation: validationOf(d.Validation), Parses: d.Graph != nil, Changes: changesOf(d.Changes)}
 }
 
 func draftSummary(verb, id string, d design.Draft) string {
@@ -447,17 +447,23 @@ func propose(kind string) func(ctx context.Context, c *call) (any, error) {
 			return nil, err
 		}
 		ch, err := c.deps.changes.Propose(ctx, changes.Proposal{
-			Kind: kind, Integration: in.Integration, Version: in.Version, Rationale: strings.TrimSpace(in.Rationale), SessionID: c.session,
+			Kind: kind, Integration: in.Integration, Version: in.Version, Rationale: strings.TrimSpace(in.Rationale),
+			SessionID: c.session, ToolUseID: c.toolUse,
 		})
 		if err != nil {
 			return nil, err
 		}
 		c.change = &ch
 		c.summary = "Proposed: " + ch.Title
-		return map[string]any{
-			"changeId": ch.ID, "status": ch.Status, "title": ch.Title,
-			"note": "Nothing was executed. A human must approve or reject this change request in the Factory; " +
-				"you will be told of the decision. Do not claim it is done.",
-		}, nil
+		return proposed(ch), nil
+	}
+}
+
+// proposed is what a mutate tool answers for the change request it made.
+func proposed(ch changes.Change) map[string]any {
+	return map[string]any{
+		"changeId": ch.ID, "status": ch.Status, "title": ch.Title,
+		"note": "Nothing was executed. A human must approve or reject this change request in the Factory; " +
+			"you will be told of the decision. Do not claim it is done.",
 	}
 }

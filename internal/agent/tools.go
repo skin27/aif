@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -55,6 +56,9 @@ type Runtimes interface {
 // Changes takes the proposals of the assistant.
 type Changes interface {
 	Propose(ctx context.Context, p changes.Proposal) (changes.Change, error)
+	// ByToolUse returns the change request a tool call made, or an error
+	// that wraps store.ErrNotFound.
+	ByToolUse(ctx context.Context, sessionID, toolUseID string) (changes.Change, error)
 }
 
 // tool is one tool of the assistant.
@@ -70,6 +74,7 @@ type tool struct {
 // besides its answer.
 type call struct {
 	session string
+	toolUse string // the id of the tool call
 	input   json.RawMessage
 	deps    *deps
 
@@ -124,6 +129,63 @@ func cut(text string, n int) string {
 		end--
 	}
 	return text[:end] + "…"
+}
+
+// identPattern is what a name from a document or a runtime looks like when
+// it is no more than a name.
+var identPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,99}$`)
+
+// ident is a name from a document or a runtime (a flow, a step, a function,
+// an option, a state): as it is when it is no more than a name, and marked
+// as untrusted, cut, when it is anything else, such as a sentence.
+func ident(s string) any {
+	if s == "" || identPattern.MatchString(s) {
+		return s
+	}
+	return &untrusted{Text: cut(s, 200)}
+}
+
+// idents is ident of each name.
+func idents(list []string) []any {
+	out := make([]any, 0, len(list))
+	for _, s := range list {
+		out = append(out, ident(s))
+	}
+	return out
+}
+
+// changesView is what changed between two documents, its names marked.
+type changesView struct {
+	FlowsAdded   []any            `json:"flowsAdded"`
+	FlowsRemoved []any            `json:"flowsRemoved"`
+	FlowsChanged []any            `json:"flowsChanged"`
+	Steps        []stepChangeView `json:"steps"`
+}
+
+type stepChangeView struct {
+	Flow    any    `json:"flow"`
+	Step    any    `json:"step"`
+	Change  string `json:"change"`
+	Options []any  `json:"options,omitempty"`
+	Other   bool   `json:"other,omitempty"`
+}
+
+func changesOf(c *dil.Changes) *changesView {
+	if c == nil {
+		return nil
+	}
+	out := &changesView{FlowsAdded: idents(c.FlowsAdded), FlowsRemoved: idents(c.FlowsRemoved), FlowsChanged: idents(c.FlowsChanged), Steps: []stepChangeView{}}
+	for _, s := range c.Steps {
+		if len(out.Steps) == maxDiffLines {
+			break
+		}
+		v := stepChangeView{Flow: ident(s.Flow), Step: ident(s.Step), Change: s.Change, Other: s.Other}
+		if len(s.Options) > 0 {
+			v.Options = idents(s.Options)
+		}
+		out.Steps = append(out.Steps, v)
+	}
+	return out
 }
 
 // maxResultBytes bounds the answer of one tool call.
