@@ -1,0 +1,23 @@
+# DIF's own .dockerignore, and what its checkout holds besides: worktrees of
+# agents (.claude), build output and local logs.
+.git
+.idea
+.codex
+.agents
+.claude
+security
+logs
+dif.exe*
+dif
+**/*_test.go
+**/testdata
+**/*.p12
+**/*.pfx
+**/*.key
+**/*.pem
+**/.env*
+steps/designer
+# Embedded in the binary (go:embed in internal/sanitize): dummy values, not
+# secrets. Without them the build fails.
+!internal/sanitize/dummy-identity.p12
+!internal/sanitize/sftp-dummy.key

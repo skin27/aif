@@ -1,0 +1,22 @@
+# What the image of the Factory does not need: version control, local state,
+# dependencies and build output that the build makes itself, editor files.
+.git
+.claude
+.idea
+.vscode
+**/node_modules
+**/build
+**/data
+web/.svelte-kit
+web/test-results
+web/playwright-report
+bin
+*.exe
+*.test
+*.out
+**/.env*
+# Not needed to build the image.
+docs
+e2e
+deploy
+scripts
