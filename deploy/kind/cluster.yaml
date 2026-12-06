@@ -1,0 +1,20 @@
+# The local cluster of AIF: one control plane and two workers, so that the
+# pods of a scaled integration can land on different nodes and an instance's
+# `node` means something. scripts/cluster-up creates it:
+#
+#   kind create cluster --config deploy/kind/cluster.yaml
+#
+# Images are not pulled from a registry: cluster-up builds aif:dev and dif:dev
+# and loads them into every node with `kind load docker-image`.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: aif
+nodes:
+  # The API server, etcd and the scheduler. Workloads go to the workers: with
+  # workers in the cluster, kind keeps the control plane's NoSchedule taint.
+  - role: control-plane
+  - role: worker
+  - role: worker
+# kind's default network plugin (kindnet) and storage (local-path, the default
+# StorageClass, for the Factory's volume). kindnet enforces NetworkPolicies
+# from kind v0.24.0 on; see deploy/README.md.

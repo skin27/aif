@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: aif
+  labels:
+    # Pod Security Admission: every pod in the namespace, the Factory's and
+    # the integrations' runtime pods alike, must meet the restricted profile
+    # (non-root, no privilege escalation, all capabilities dropped, the
+    # runtime's default seccomp profile). A pod that does not is refused when
+    # it is created, and its Deployment's events say why.
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted

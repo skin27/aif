@@ -1,0 +1,19 @@
+# DIF's own .dockerignore, and what its checkout holds besides: worktrees of
+# agents (.claude), build output and local logs.
+.git
+.idea
+.codex
+.agents
+.claude
+security
+logs
+dif.exe*
+dif
+**/*_test.go
+**/testdata
+**/*.p12
+**/*.pfx
+**/*.key
+**/*.pem
+**/.env*
+steps/designer

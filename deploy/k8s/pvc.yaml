@@ -1,0 +1,15 @@
+# The Factory's data directory (/data): its SQLite database, which holds the
+# integrations, their versions, counts, stats, conversations and audit. It
+# survives a restart of the Factory's pod; the runtime pods never need it.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: aif-data
+spec:
+  # One Factory, one writer: SQLite is not shared between pods.
+  accessModes: ["ReadWriteOnce"]
+  # No storageClassName: the cluster's default class (in kind, local-path,
+  # which binds when the pod is scheduled).
+  resources:
+    requests:
+      storage: 1Gi

@@ -1,0 +1,39 @@
+# No pod in the cluster may reach the Factory's pod, on any port.
+#
+# The Factory's API has no authentication yet, and --allow-remote lifts its
+# guard on the Host header, so whatever reaches port 8080 can deploy and run
+# integrations. Nothing in the cluster may: not the integrations' runtime
+# pods, which run documents written by users and the assistant, nor any
+# other pod. What still reaches it is not pod traffic:
+#
+# - a port-forward (how people and the acceptance test reach the UI and the
+#   API) goes through the kubelet into the pod, not over the pod network;
+# - the kubelet's probes come from the node, and a NetworkPolicy always lets
+#   a pod's own node reach it.
+#
+# This also covers the workbench's MCP port 8090. That is bound to 127.0.0.1,
+# so nothing outside the pod reaches it today, and the Factory reaches it
+# over loopback, which a NetworkPolicy never filters. Should the workbench
+# ever listen on the pod's IP, other pods still cannot reach it.
+#
+# An Ingress controller, when there is one, needs a rule here that admits it,
+# and the API needs authentication first.
+#
+# Each integration has a NetworkPolicy of its own, made by the Factory: its
+# monitor port 9090 from pods labelled app.kubernetes.io/name: aif-factory
+# only.
+#
+# A NetworkPolicy needs a network plugin that enforces it. kind's own
+# (kindnet) does from kind v0.24.0 on; with an older kind it is stored and
+# not enforced.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aif-factory
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: aif-factory
+  policyTypes: [Ingress]
+  # No rules: no ingress from any pod.
+  ingress: []

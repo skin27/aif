@@ -1,0 +1,57 @@
+# The Factory's identity in the cluster, and what it may do: in its own
+# namespace only (a Role, not a ClusterRole), and only what the kubernetes
+# orchestrator needs to run integrations.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: aif-factory
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: aif-factory
+rules:
+  # One Deployment per integration: created, scaled, rolled to a new version
+  # (a new Secret name in its template), stopped (replicas 0) and deleted.
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # The runtime pods: found by label, watched for readiness, restarts and node.
+  # Never deleted: the acceptance test deletes pods with the developer's
+  # kubeconfig, not with this account.
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+  # A runtime pod's monitor port through the API server, for a Factory that
+  # runs outside the cluster (--monitor-access proxy).
+  - apiGroups: [""]
+    resources: ["pods/proxy"]
+    verbs: ["get"]
+  # One immutable Secret per version: the DIL document and service.json.
+  # Immutable, so never updated: a new version is a new Secret.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "create", "delete"]
+  # One NetworkPolicy per integration: its monitor port from the Factory only.
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["get", "list", "create", "update", "delete"]
+  # Why a pod does not start (image, scheduling, probes), for rollout reasons.
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: aif-factory
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: aif-factory
+subjects:
+  - kind: ServiceAccount
+    name: aif-factory
+    # kustomize sets the namespace of a subject that names a ServiceAccount
+    # of this kustomization; it is written out for a reader.
+    namespace: aif
