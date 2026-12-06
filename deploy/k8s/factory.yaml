@@ -58,14 +58,23 @@ spec:
           # The entrypoint is `aif serve`; these are its options.
           args:
             # All interfaces of the pod, so that a port-forward and the
-            # kubelet's probes reach it. The API has no authentication, so
-            # --allow-remote says that this is meant: no Ingress, and the
-            # NetworkPolicy aif-factory admits no pod, so only a port-forward
-            # reaches it.
+            # kubelet's probes reach it; --allow-remote says that this is
+            # meant. The Factory refuses remote access without authentication,
+            # so it runs in oidc mode: users sign in with the issuer of the
+            # ConfigMap aif-oidc (below), and scripts send personal access
+            # tokens. The NetworkPolicy aif-factory still admits no pod.
             - --addr=0.0.0.0:8080
             - --allow-remote
             - --data=/data
             - --web-dir=/app/web
+            # Which groups of the issuer's groups claim give which role. Each
+            # role includes those before it (viewer, operator, approver,
+            # admin). Change the groups to those of your issuer; a user in
+            # none of them signs in and can read nothing.
+            - --oidc-role=viewer=aif-viewers
+            - --oidc-role=operator=aif-operators
+            - --oidc-role=approver=aif-approvers
+            - --oidc-role=admin=aif-admins
           env:
             - name: AIF_ORCHESTRATOR
               value: kubernetes
@@ -94,6 +103,36 @@ spec:
                 secretKeyRef:
                   name: aif-workbench-token
                   key: token
+            # OpenID Connect, from the ConfigMap aif-oidc, which is not in
+            # these manifests (see deploy/README.md): the issuer's URL, the
+            # Factory's client id there, and the URL browsers reach the
+            # Factory at, whose /auth/callback is the redirect URI to
+            # register with the issuer. Optional, so that the overlay of kind
+            # (deploy/kind/open) runs without them; with --allow-remote and no
+            # issuer the Factory refuses to start.
+            - name: AIF_OIDC_ISSUER
+              valueFrom:
+                configMapKeyRef:
+                  name: aif-oidc
+                  key: issuer
+                  optional: true
+            - name: AIF_OIDC_CLIENT_ID
+              valueFrom:
+                configMapKeyRef:
+                  name: aif-oidc
+                  key: client-id
+                  optional: true
+            - name: AIF_PUBLIC_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: aif-oidc
+                  key: public-url
+                  optional: true
+            # The client's secret, from the Secret aif-oidc-client, as a file:
+            # never a flag or a plain environment value. A public client has
+            # none: leave the Secret out (or its client-secret empty).
+            - name: AIF_OIDC_CLIENT_SECRET_FILE
+              value: /etc/aif/oidc/client-secret
             # Leave room outside Go's heap within the memory limit.
             - name: GOMEMLIMIT
               value: 400MiB
@@ -151,6 +190,9 @@ spec:
             # temporary directory.
             - name: aif-tmp
               mountPath: /tmp
+            - name: oidc-client
+              mountPath: /etc/aif/oidc
+              readOnly: true
 
         # A plain second container, not a native sidecar (an init container
         # with restartPolicy Always), which needs Kubernetes 1.29 or later.
@@ -224,6 +266,16 @@ spec:
         - name: aif-tmp
           emptyDir:
             sizeLimit: 64Mi
+        # The OIDC client's secret, key client-secret; optional, for a public
+        # client. Readable by the pod's group (fsGroup), not by others.
+        - name: oidc-client
+          secret:
+            secretName: aif-oidc-client
+            optional: true
+            defaultMode: 0440
+            items:
+              - key: client-secret
+                path: client-secret
         - name: workbench-flows
           emptyDir:
             sizeLimit: 16Mi

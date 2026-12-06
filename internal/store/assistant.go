@@ -17,9 +17,27 @@ type Session struct {
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
 	TokensUsed int64
-	// Sentinel says that it is a run of the sentinel, owned by no user.
-	// Read only: a run marks its conversation (see Runtime).
-	Sentinel bool
+	// Kind is SessionUser or SessionSentinel; "" reads as SessionUser.
+	// OwnerID and OwnerName are the user whose conversation it is ("" reads
+	// as LocalUser), none for a run of the sentinel. The store keeps them as
+	// they are given; rows from before they were kept hold LocalUser.
+	Kind      string
+	OwnerID   string
+	OwnerName string
+}
+
+// The kinds of a Session.
+const (
+	SessionUser     = "user"
+	SessionSentinel = "sentinel"
+)
+
+// SessionFilter selects conversations: of a kind ("" for every kind) and an
+// owner ("" for every owner), at most Limit.
+type SessionFilter struct {
+	Kind    string
+	OwnerID string
+	Limit   int
 }
 
 // The roles of a ChatMessage.
@@ -88,6 +106,16 @@ type Change struct {
 	CreatedAt       time.Time
 	DecidedAt       time.Time
 	Outcome         string
+	// RequestedByKind is assistant, sentinel or mcp ("" reads as
+	// assistant), with the user it was proposed for (none for the sentinel).
+	// DecidedByID and DecidedByName are who decided it, "" while it is
+	// pending. The store keeps them as they are given; rows from before they
+	// were kept hold LocalUser.
+	RequestedByKind string
+	RequestedByID   string
+	RequestedByName string
+	DecidedByID     string
+	DecidedByName   string
 }
 
 // ChangeFilter selects change requests; an empty field selects all.
@@ -107,6 +135,10 @@ type AuditEntry struct {
 	ChangeID   string
 	Outcome    string
 	DurationMs int64
+	// UserID is who the line is for, TokenID the token the call carried;
+	// "" when none.
+	UserID  string
+	TokenID string
 }
 
 // Assistant is what the Factory keeps of the assistant: conversations,
@@ -119,6 +151,8 @@ type Assistant interface {
 	Sessions(ctx context.Context, limit int) ([]Session, error)
 	// Session returns one conversation, or ErrNotFound.
 	Session(ctx context.Context, id string) (Session, error)
+	// SessionsBy returns the newest conversations first that f selects.
+	SessionsBy(ctx context.Context, f SessionFilter) ([]Session, error)
 	// DeleteSession deletes a conversation with its messages and
 	// transcript, or returns ErrNotFound.
 	DeleteSession(ctx context.Context, id string) error
@@ -152,6 +186,8 @@ type Assistant interface {
 	// pending change request. It returns ErrDecided when it is not pending,
 	// ErrNotFound when it does not exist.
 	DecideChange(ctx context.Context, id, status, outcome string, at time.Time) error
+	// DecideChangeBy is DecideChange by a user, whose id and name it keeps.
+	DecideChangeBy(ctx context.Context, id, status, outcome string, at time.Time, byID, byName string) error
 
 	// Audit appends a line to the audit log.
 	Audit(ctx context.Context, e AuditEntry) error

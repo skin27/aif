@@ -9,14 +9,18 @@ import (
 // sends them, and a ping event every ping interval, whatever else was sent,
 // so that a client can tell a dead stream from a quiet fleet. It ends when
 // the client goes, when the client is too slow for the hub, and when the
-// hub shuts down.
+// hub shuts down. The stream is its user's: it ends when the session or the
+// token it was opened with ends.
 func (s *server) streamEvents(w http.ResponseWriter, r *http.Request) {
-	c, ok := s.cfg.Hub.subscribe()
+	id := caller(r)
+	c, ok := s.cfg.Hub.subscribeAs(id)
 	if !ok {
 		s.problem(w, http.StatusServiceUnavailable, "the Factory is shutting down")
 		return
 	}
 	defer s.cfg.Hub.unsubscribe(c)
+	ended, stopWatching := s.cfg.Auth.Watch(id)
+	defer stopWatching()
 
 	control := http.NewResponseController(w)
 	send := func(frame []byte) bool {
@@ -39,6 +43,8 @@ func (s *server) streamEvents(w http.ResponseWriter, r *http.Request) {
 	for {
 		select {
 		case <-r.Context().Done():
+			return
+		case <-ended:
 			return
 		case frame, open := <-c.events:
 			if !open || !send(frame) {

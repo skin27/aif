@@ -235,7 +235,7 @@ func TestTriageWritesANoteAndProposes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.Kind != agent.KindSentinel || d.TokenBudget != agent.SentinelBudget || !strings.HasPrefix(d.Title, "Sentinel 2026-12-06 08:00") {
+	if d.Kind != store.SessionSentinel || d.TokenBudget != agent.SentinelBudget || !strings.HasPrefix(d.Title, "Sentinel 2026-12-06 08:00") {
 		t.Errorf("session = %+v", d.Session)
 	}
 	if len(d.Messages) != 2 || d.Messages[0].Role != store.RoleNote || !strings.Contains(d.Messages[0].Text, "orders: failing") ||

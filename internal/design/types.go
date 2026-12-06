@@ -39,6 +39,9 @@ type Version struct {
 	FlowCount int
 	SHA256    string
 	Deployed  bool
+	// ByID and ByName are the user on whose behalf it was made.
+	ByID   string
+	ByName string
 
 	Source    string
 	Canonical string
@@ -82,6 +85,8 @@ type Note struct {
 	Markdown  string
 	Author    string
 	UpdatedAt time.Time
+	// By is the name of the user it was written for, or sentinel.
+	By string
 }
 
 // NewIntegration is what Create needs.

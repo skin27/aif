@@ -142,7 +142,7 @@ func TestTheFlowOfSlice2(t *testing.T) {
 
 	// Version 1 has the golden graph.
 	v := wantJSON(t, do(t, env.h, http.MethodGet, "/api/integrations/orders/versions/1", ""), http.StatusOK)
-	wantKeys(t, "version", v, "number", "createdAt", "author", "flowCount", "sha256", "deployed", "source", "canonical", "graph", "capabilities", "ungrantable")
+	wantKeys(t, "version", v, "number", "createdAt", "author", "by", "flowCount", "sha256", "deployed", "source", "canonical", "graph", "capabilities", "ungrantable")
 	if !sameValue(t, v["graph"], fixture(t, "factory-graph-orders.json")) {
 		t.Errorf("graph = %s", jsonOf(t, v["graph"]))
 	}
@@ -158,7 +158,7 @@ func TestTheFlowOfSlice2(t *testing.T) {
 	if versions := list["versions"].([]any); len(versions) != 1 {
 		t.Errorf("versions = %v", list)
 	} else {
-		wantKeys(t, "version summary", versions[0].(map[string]any), "number", "createdAt", "author", "flowCount", "sha256", "deployed")
+		wantKeys(t, "version summary", versions[0].(map[string]any), "number", "createdAt", "author", "by", "flowCount", "sha256", "deployed")
 	}
 
 	// No draft yet; an edit makes one.

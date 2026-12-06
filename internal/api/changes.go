@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"unicode/utf8"
 
+	"github.com/skin27/aif/internal/auth"
 	changereq "github.com/skin27/aif/internal/changes"
 )
 
@@ -51,6 +52,10 @@ func (s *server) getChange(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) approveChange(w http.ResponseWriter, r *http.Request) {
+	if caller(r).ByToken() {
+		auth.Forbidden(w, decisionNeedsSession, "")
+		return
+	}
 	var req struct {
 		PayloadHash *string `json:"payloadHash"`
 	}
@@ -70,7 +75,36 @@ func (s *server) approveChange(w http.ResponseWriter, r *http.Request) {
 	s.ok(w, http.StatusOK, changeView(c))
 }
 
+// decisionNeedsSession is why a decision by a token is refused.
+const decisionNeedsSession = "a decision needs a signed-in session, not a token: an agent that holds a token cannot decide what it proposed"
+
+// mayReject reports whether the caller may reject a change request: an
+// approver any; an operator one proposed by the assistant in a conversation
+// of their own, which withdraws it.
+func mayReject(id auth.Identity, c changereq.Change) bool {
+	if id.Has(auth.Approver) {
+		return true
+	}
+	return c.RequestedBy.Kind == changereq.ByAssistant && c.RequestedBy.User.ID == id.User.ID
+}
+
 func (s *server) rejectChange(w http.ResponseWriter, r *http.Request) {
+	id := caller(r)
+	if id.ByToken() {
+		auth.Forbidden(w, decisionNeedsSession, "")
+		return
+	}
+	if !id.Has(auth.Approver) {
+		c, err := s.cfg.Changes.Get(r.Context(), r.PathValue("changeId"))
+		if err != nil {
+			s.changeError(w, r, err)
+			return
+		}
+		if !mayReject(id, c) {
+			auth.Forbidden(w, "needs the role approver: an operator withdraws only what the assistant proposed in a conversation of their own", "")
+			return
+		}
+	}
 	var req struct {
 		Reason *string `json:"reason"`
 	}

@@ -8,7 +8,8 @@ Idempotent: run it again to rebuild the images and roll the Factory onto them.
 Steps: create the kind cluster (unless it exists); build dif:dev from a DIF
 checkout and aif:dev from this repository; load both into kind; make the
 Secret aif-workbench-token with a random value (unless it exists); apply
-deploy/k8s; wait until the Factory is ready; port-forward its Service in the
+deploy/kind/open (deploy/k8s with the Factory in open mode on its pod's
+loopback); wait until the Factory is ready; port-forward its Service in the
 background, restarting the forward when the Factory's pod is replaced.
 
 Needs Docker (running), kind and kubectl on the PATH.
@@ -105,7 +106,7 @@ try {
     # 4. The Factory. A Deployment that existed is restarted, so that its pod
     # runs the image just loaded (the tag dev does not change).
     $existed = Test-Native { kubectl --context $KubeContext -n $Namespace get deployment aif-factory }
-    Invoke-Checked 'kubectl apply -k deploy/k8s' { kubectl --context $KubeContext apply -k (Join-Path $RepoRoot 'deploy\k8s') }
+    Invoke-Checked 'kubectl apply -k deploy/kind/open' { kubectl --context $KubeContext apply -k (Join-Path $RepoRoot 'deploy\kind\open') }
     if ($existed -and -not $SkipBuild) {
         Invoke-Checked 'kubectl rollout restart' { kubectl --context $KubeContext -n $Namespace rollout restart deployment/aif-factory }
     }

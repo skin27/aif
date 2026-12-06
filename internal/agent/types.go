@@ -4,6 +4,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/skin27/aif/internal/auth"
 	"github.com/skin27/aif/internal/changes"
 )
 
@@ -103,24 +104,19 @@ type Event struct {
 	Usage      *Usage          // turn.end
 }
 
-// The kinds of a Session, as api/openapi.yaml's ChatSession names them.
-const (
-	KindUser     = "user"
-	KindSentinel = "sentinel"
-)
-
 // Session is a conversation.
 type Session struct {
-	ID string
-	// Kind is KindUser, a conversation with a person, or KindSentinel, a
-	// run of the sentinel.
-	Kind        string
+	ID          string
 	Title       string
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 	Running     bool
 	TokensUsed  int64
 	TokenBudget int64
+	// Kind is store.SessionUser, a conversation of Owner, or
+	// store.SessionSentinel, a run of the sentinel, owned by no one.
+	Kind  string
+	Owner auth.User
 }
 
 // ChatMessage is a message of a conversation as people see it.

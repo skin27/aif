@@ -11,15 +11,21 @@ import (
 	"unicode/utf8"
 
 	"github.com/skin27/aif/internal/agent"
+	"github.com/skin27/aif/internal/auth"
 	changereq "github.com/skin27/aif/internal/changes"
+	"github.com/skin27/aif/internal/store"
 )
 
 // Assistant is what the routes need of the assistant.
 type Assistant interface {
 	Status(ctx context.Context) agent.Status
-	Sessions(ctx context.Context) ([]agent.Session, error)
+	// SessionsOf returns the conversations of a kind and, for conversations
+	// of users, of an owner (agent.EveryOwner for everyone's).
+	SessionsOf(ctx context.Context, kind, ownerID string) ([]agent.Session, error)
+	// CreateSession starts a conversation of the user ctx acts for.
 	CreateSession(ctx context.Context) (agent.Session, error)
 	Session(ctx context.Context, id string) (agent.SessionDetail, error)
+	SessionInfo(ctx context.Context, id string) (agent.Session, error)
 	DeleteSession(ctx context.Context, id string) error
 	Send(ctx context.Context, id, text string, page *agent.Context) (*agent.Turn, error)
 }
@@ -45,7 +51,26 @@ func (s *server) getAssistant(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) listSessions(w http.ResponseWriter, r *http.Request) {
-	list, err := s.cfg.Assistant.Sessions(r.Context())
+	kind := store.SessionUser
+	if values, given := r.URL.Query()["kind"]; given {
+		if len(values) != 1 || (values[0] != store.SessionUser && values[0] != store.SessionSentinel) {
+			s.problem(w, http.StatusBadRequest, "kind must be user or sentinel")
+			return
+		}
+		kind = values[0]
+	}
+	owner := ""
+	if kind == store.SessionUser {
+		var ok bool
+		var all bool
+		if owner, all, ok = s.whose(w, r, "the conversations"); !ok {
+			return
+		}
+		if all {
+			owner = agent.EveryOwner
+		}
+	}
+	list, err := s.cfg.Assistant.SessionsOf(r.Context(), kind, owner)
 	if err != nil {
 		s.internal(w, r, err)
 		return
@@ -69,6 +94,9 @@ func (s *server) createSession(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) getSession(w http.ResponseWriter, r *http.Request) {
 	d, err := s.cfg.Assistant.Session(r.Context(), r.PathValue("sessionId"))
+	if err == nil && !mayRead(caller(r), d.Session) {
+		err = agent.ErrNotFound
+	}
 	if err != nil {
 		s.sessionError(w, r, err)
 		return
@@ -81,11 +109,50 @@ func (s *server) getSession(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) deleteSession(w http.ResponseWriter, r *http.Request) {
+	id := caller(r)
+	sess, err := s.cfg.Assistant.SessionInfo(r.Context(), r.PathValue("sessionId"))
+	switch {
+	case err != nil:
+		s.sessionError(w, r, err)
+		return
+	case sess.Kind == store.SessionSentinel && !id.Has(auth.Admin):
+		auth.Forbidden(w, "only an admin deletes a run of the sentinel", "")
+		return
+	case sess.Kind != store.SessionSentinel && sess.Owner.ID != id.User.ID:
+		if !id.Has(auth.Admin) {
+			s.sessionError(w, r, agent.ErrNotFound)
+			return
+		}
+		auth.Forbidden(w, "only its owner deletes a conversation", "")
+		return
+	}
 	if err := s.cfg.Assistant.DeleteSession(r.Context(), r.PathValue("sessionId")); err != nil {
 		s.sessionError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// mayRead reports whether the caller may read a conversation: their own, a
+// run of the sentinel, or for an admin anyone's.
+func mayRead(id auth.Identity, sess agent.Session) bool {
+	return sess.Kind == store.SessionSentinel || sess.Owner.ID == id.User.ID || id.Has(auth.Admin)
+}
+
+// mayWrite says whether the caller may write to a conversation: only its
+// owner does. Another user's conversation is not there for anyone but an
+// admin (found false); an admin, and anyone for a run of the sentinel, is
+// refused with the rule.
+func mayWrite(id auth.Identity, sess agent.Session) (found bool, refusal string) {
+	switch {
+	case sess.Kind == store.SessionSentinel:
+		return true, "nobody writes to a run of the sentinel"
+	case sess.Owner.ID == id.User.ID:
+		return true, ""
+	case id.Has(auth.Admin):
+		return true, "only its owner writes to a conversation"
+	}
+	return false, ""
 }
 
 // sessionError answers for an error of the assistant.
@@ -165,6 +232,19 @@ func readContext(raw json.RawMessage) (*agent.Context, string) {
 // turn runs on the Factory: when the client goes, the stream ends and the
 // turn goes on.
 func (s *server) sendMessage(w http.ResponseWriter, r *http.Request) {
+	sess, err := s.cfg.Assistant.SessionInfo(r.Context(), r.PathValue("sessionId"))
+	if err != nil {
+		s.sessionError(w, r, err)
+		return
+	}
+	switch found, refusal := mayWrite(caller(r), sess); {
+	case !found:
+		s.sessionError(w, r, agent.ErrNotFound)
+		return
+	case refusal != "":
+		auth.Forbidden(w, refusal, "")
+		return
+	}
 	var req struct {
 		Text    *string         `json:"text"`
 		Context json.RawMessage `json:"context"`

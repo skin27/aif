@@ -31,6 +31,7 @@ const usage = `Usage: aif <command> [options]
 
 Commands:
   serve     Run the Factory
+  probe     GET a URL and exit 0 when it answers 2xx (an exec probe)
   version   Print the version
 
 Run "aif serve --help" for the options of serve.
@@ -66,6 +67,8 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 			return exitFailure
 		}
 		return exitOK
+	case "probe":
+		return probe(ctx, args[1:], stderr)
 	case "version", "--version":
 		fmt.Fprintln(stdout, versionLine())
 		return exitOK

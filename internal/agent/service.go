@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/skin27/aif/internal/auth"
 	"github.com/skin27/aif/internal/orchestrator"
 	"github.com/skin27/aif/internal/runtime"
 	"github.com/skin27/aif/internal/store"
@@ -194,12 +195,13 @@ func (s *Service) sessionOf(sess store.Session) Session {
 	s.mu.Lock()
 	_, running := s.running[sess.ID]
 	s.mu.Unlock()
+	kind, owner := ownerOf(sess)
 	out := Session{
-		ID: sess.ID, Kind: KindUser, Title: sess.Title, CreatedAt: sess.CreatedAt, UpdatedAt: sess.UpdatedAt,
-		Running: running, TokensUsed: sess.TokensUsed, TokenBudget: s.cfg.Budget,
+		ID: sess.ID, Title: sess.Title, CreatedAt: sess.CreatedAt, UpdatedAt: sess.UpdatedAt,
+		Running: running, TokensUsed: sess.TokensUsed, TokenBudget: s.cfg.Budget, Kind: kind, Owner: owner,
 	}
-	if sess.Sentinel {
-		out.Kind, out.TokenBudget = KindSentinel, s.sentinel.budget
+	if kind == store.SessionSentinel {
+		out.TokenBudget = s.sentinel.budget
 	}
 	return out
 }
@@ -220,7 +222,8 @@ func (s *Service) Sessions(ctx context.Context) ([]Session, error) {
 // CreateSession starts a conversation with no messages.
 func (s *Service) CreateSession(ctx context.Context) (Session, error) {
 	now := s.now()
-	sess := store.Session{ID: newID("cs-"), CreatedAt: now, UpdatedAt: now}
+	owner := auth.Actor(ctx)
+	sess := store.Session{ID: newID("cs-"), CreatedAt: now, UpdatedAt: now, Kind: store.SessionUser, OwnerID: owner.ID, OwnerName: owner.Name}
 	if err := s.cfg.Store.CreateSession(ctx, sess); err != nil {
 		return Session{}, err
 	}
@@ -323,7 +326,7 @@ func (s *Service) Send(ctx context.Context, sessionID, text string, page *Contex
 	if err != nil {
 		return nil, err
 	}
-	if sess.Sentinel {
+	if sess.Kind == store.SessionSentinel {
 		// Written to by no one.
 		return nil, ErrSentinelRun
 	}
@@ -523,7 +526,10 @@ func errorResult(toolUseID string, te *toolError) Block {
 // run runs a turn until the model ends it, or it hits a limit, and stores
 // what it produced.
 func (s *Service) run(t *Turn, sess store.Session, history []Message, p *profile) {
-	ctx := s.ctx
+	// The tools act as the owner of the conversation: a note it writes is
+	// by the owner, a change it proposes is proposed for the owner; in a
+	// run of the sentinel, as the sentinel.
+	ctx := auth.WithActor(s.ctx, actorOf(sess))
 	log := s.log.With("session", sess.ID, "message", t.MessageID)
 	t.emit(Event{Kind: EventTurnStart, At: s.now(), MessageID: t.MessageID})
 
@@ -795,7 +801,7 @@ func (s *Service) runTool(ctx context.Context, t *Turn, sessionID string, u Bloc
 		"duration_ms", int64(tc.DurationMs), "session", sessionID)
 	if aerr := s.cfg.Store.Audit(context.WithoutCancel(ctx), store.AuditEntry{
 		At: s.now(), Kind: "tool", SessionID: sessionID, Tool: u.Name, Tier: string(tc.Tier), ChangeID: tc.ChangeID,
-		Outcome: outcome, DurationMs: int64(tc.DurationMs),
+		Outcome: outcome, DurationMs: int64(tc.DurationMs), UserID: auth.Actor(ctx).ID,
 	}); aerr != nil {
 		s.log.Error("audit line not written", "tool", u.Name, "error", aerr)
 	}

@@ -1,0 +1,324 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  labels:
+    app.kubernetes.io/part-of: aif
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/warn: restricted
+  name: aif
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  labels:
+    app.kubernetes.io/part-of: aif
+  name: aif-factory
+  namespace: aif
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  labels:
+    app.kubernetes.io/part-of: aif
+  name: aif-factory
+  namespace: aif
+rules:
+- apiGroups:
+  - apps
+  resources:
+  - deployments
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - update
+  - patch
+  - delete
+- apiGroups:
+  - ""
+  resources:
+  - pods
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - ""
+  resources:
+  - pods/proxy
+  verbs:
+  - get
+- apiGroups:
+  - ""
+  resources:
+  - secrets
+  verbs:
+  - get
+  - list
+  - create
+  - delete
+- apiGroups:
+  - networking.k8s.io
+  resources:
+  - networkpolicies
+  verbs:
+  - get
+  - list
+  - create
+  - update
+  - delete
+- apiGroups:
+  - ""
+  resources:
+  - events
+  verbs:
+  - list
+  - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  labels:
+    app.kubernetes.io/part-of: aif
+  name: aif-factory
+  namespace: aif
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: aif-factory
+subjects:
+- kind: ServiceAccount
+  name: aif-factory
+  namespace: aif
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/name: aif-factory
+    app.kubernetes.io/part-of: aif
+  name: aif-factory
+  namespace: aif
+spec:
+  ports:
+  - name: http
+    port: 8080
+    targetPort: http
+  selector:
+    app.kubernetes.io/name: aif-factory
+  type: ClusterIP
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  labels:
+    app.kubernetes.io/part-of: aif
+  name: aif-data
+  namespace: aif
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/name: aif-factory
+    app.kubernetes.io/part-of: aif
+  name: aif-factory
+  namespace: aif
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: aif-factory
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: aif-factory
+    spec:
+      automountServiceAccountToken: true
+      containers:
+      - args:
+        - --addr=127.0.0.1:8080
+        - --data=/data
+        - --web-dir=/app/web
+        env:
+        - name: AIF_ORCHESTRATOR
+          value: kubernetes
+        - name: AIF_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        - name: AIF_RUNTIME_IMAGE
+          value: dif:dev
+        - name: AIF_MONITOR_ACCESS
+          value: direct
+        - name: AIF_ROLLOUT_DEADLINE
+          value: 2m
+        - name: AIF_WORKBENCH_URL
+          value: http://127.0.0.1:8090/mcp
+        - name: AIF_WORKBENCH_TOKEN
+          valueFrom:
+            secretKeyRef:
+              key: token
+              name: aif-workbench-token
+        - name: GOMEMLIMIT
+          value: 400MiB
+        image: aif:dev
+        imagePullPolicy: IfNotPresent
+        livenessProbe:
+          exec:
+            command:
+            - /app/aif
+            - probe
+            - http://127.0.0.1:8080/api/health
+          failureThreshold: 3
+          periodSeconds: 10
+          timeoutSeconds: 3
+        name: aif
+        ports:
+        - containerPort: 8080
+          name: http
+        readinessProbe:
+          exec:
+            command:
+            - /app/aif
+            - probe
+            - http://127.0.0.1:8080/api/health
+          periodSeconds: 5
+          timeoutSeconds: 3
+        resources:
+          limits:
+            cpu: "1"
+            memory: 512Mi
+          requests:
+            cpu: 100m
+            memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+        startupProbe:
+          exec:
+            command:
+            - /app/aif
+            - probe
+            - http://127.0.0.1:8080/api/health
+          failureThreshold: 60
+          periodSeconds: 2
+          timeoutSeconds: 3
+        volumeMounts:
+        - mountPath: /data
+          name: data
+        - mountPath: /tmp
+          name: aif-tmp
+        - mountPath: /etc/aif/oidc
+          name: oidc-client
+          readOnly: true
+      - args:
+        - run
+        - --dir
+        - /workbench/flows
+        - --watch
+        - --mcp-address
+        - 127.0.0.1:8090
+        - --sandbox
+        - --max-bytes
+        - "67108864"
+        env:
+        - name: DIF_MCP_TOKEN
+          valueFrom:
+            secretKeyRef:
+              key: token
+              name: aif-workbench-token
+        - name: GOMEMLIMIT
+          value: 800MiB
+        image: dif:dev
+        imagePullPolicy: IfNotPresent
+        name: workbench
+        resources:
+          limits:
+            cpu: "2"
+            memory: 1Gi
+          requests:
+            cpu: 100m
+            memory: 128Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+        volumeMounts:
+        - mountPath: /workbench/flows
+          name: workbench-flows
+        - mountPath: /data
+          name: workbench-data
+        - mountPath: /tmp
+          name: workbench-tmp
+        - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+          name: no-api-token
+          readOnly: true
+      securityContext:
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 65532
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      serviceAccountName: aif-factory
+      terminationGracePeriodSeconds: 30
+      volumes:
+      - name: data
+        persistentVolumeClaim:
+          claimName: aif-data
+      - emptyDir:
+          sizeLimit: 64Mi
+        name: aif-tmp
+      - name: oidc-client
+        secret:
+          defaultMode: 288
+          items:
+          - key: client-secret
+            path: client-secret
+          optional: true
+          secretName: aif-oidc-client
+      - emptyDir:
+          sizeLimit: 16Mi
+        name: workbench-flows
+      - emptyDir:
+          sizeLimit: 256Mi
+        name: workbench-data
+      - emptyDir:
+          sizeLimit: 256Mi
+        name: workbench-tmp
+      - emptyDir:
+          sizeLimit: 1Mi
+        name: no-api-token
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/part-of: aif
+  name: aif-factory
+  namespace: aif
+spec:
+  ingress: []
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: aif-factory
+  policyTypes:
+  - Ingress

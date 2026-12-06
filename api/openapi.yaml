@@ -1569,7 +1569,9 @@ paths:
         counts anywhere, clears the cookie, and closes the session's streams
         on `/api/events`. It does not sign the user out at the issuer.
         Without a session (in `open` mode, or with a token) it changes
-        nothing. Always 204.
+        nothing. 204, unless the Factory cannot forget the session: then it
+        answers 503, keeps the cookie and the streams, and the user may try
+        again.
       security: []
       responses:
         "204":
@@ -1579,6 +1581,8 @@ paths:
               description: Clears `aif_session`.
               schema:
                 type: string
+        "503":
+          $ref: "#/components/responses/Problem"
 
   /mcp:
     post:

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/skin27/aif/internal/auth"
 	"github.com/skin27/aif/internal/dil"
 	"github.com/skin27/aif/internal/runtime"
 	"github.com/skin27/aif/internal/store"
@@ -305,6 +306,7 @@ func (s *Service) SaveDraftBy(ctx context.Context, id, message, author string) (
 	}
 	number, err := s.cfg.Store.AddVersion(ctx, id, d.BaseVersion, store.NewVersion{
 		Source: d.Source, Author: author, Message: message, CreatedAt: s.now(), Derived: &a.derived,
+		ByID: auth.Actor(ctx).ID, ByName: auth.Actor(ctx).Name,
 	})
 	if errors.Is(err, store.ErrStale) {
 		return Version{}, &ConflictError{Title: TitleStale, Code: CodeStale, Detail: "another version was saved since the draft was made"}

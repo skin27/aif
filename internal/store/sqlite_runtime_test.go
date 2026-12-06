@@ -147,14 +147,14 @@ func TestSentinelRuns(t *testing.T) {
 		t.Errorf("last run = %+v, %v", last, err)
 	}
 	users, _ := s.Sessions(ctx, 10)
-	if len(users) != 1 || users[0].ID != "cs-user" || users[0].Sentinel {
+	if len(users) != 1 || users[0].ID != "cs-user" || users[0].Kind == SessionSentinel {
 		t.Errorf("conversations of people = %+v", users)
 	}
 	runs, _ := s.SentinelSessions(ctx, 10)
-	if len(runs) != 2 || runs[0].ID != "cs-sr-new" || !runs[0].Sentinel {
+	if len(runs) != 2 || runs[0].ID != "cs-sr-new" || runs[0].Kind != SessionSentinel {
 		t.Errorf("sentinel conversations = %+v", runs)
 	}
-	if one, _ := s.Session(ctx, "cs-sr-old"); !one.Sentinel {
+	if one, _ := s.Session(ctx, "cs-sr-old"); one.Kind != SessionSentinel {
 		t.Error("a sentinel run does not read as one")
 	}
 

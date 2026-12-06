@@ -80,7 +80,7 @@ func (s *SQLite) DeleteDraft(ctx context.Context, id string) (bool, error) {
 
 // Notes implements Store.
 func (s *SQLite) Notes(ctx context.Context, id string) ([]Note, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT flow_id, step_id, markdown, author, updated_at FROM note
+	rows, err := s.db.QueryContext(ctx, `SELECT flow_id, step_id, markdown, author, updated_at, by_id, by_name FROM note
 		WHERE integration_id = ? ORDER BY flow_id, step_id`, id)
 	if err != nil {
 		return nil, fmt.Errorf("list notes: %w", err)
@@ -90,7 +90,7 @@ func (s *SQLite) Notes(ctx context.Context, id string) ([]Note, error) {
 	for rows.Next() {
 		n := Note{IntegrationID: id}
 		var updated int64
-		if err := rows.Scan(&n.Flow, &n.Step, &n.Markdown, &n.Author, &updated); err != nil {
+		if err := rows.Scan(&n.Flow, &n.Step, &n.Markdown, &n.Author, &updated, &n.ByID, &n.By); err != nil {
 			return nil, fmt.Errorf("list notes: %w", err)
 		}
 		n.UpdatedAt = fromMillis(updated)
@@ -104,24 +104,52 @@ func (s *SQLite) Notes(ctx context.Context, id string) ([]Note, error) {
 
 // PutNote implements Store.
 func (s *SQLite) PutNote(ctx context.Context, n Note) error {
+	_, err := s.putNote(ctx, n, "")
+	return err
+}
+
+// PutAgentNote stores the note of its target, written by an agent, unless
+// the target has a note written by a person (author human), or, when onlyBy
+// (a user's id) is not empty, one whose ByID is not onlyBy: then it changes nothing and
+// returns ErrNoteProtected. The check and the write are one statement.
+func (s *SQLite) PutAgentNote(ctx context.Context, n Note, onlyBy string) error {
+	n.Author = "ai"
+	written, err := s.putNote(ctx, n, `WHERE note.author <> 'human' AND (? = '' OR note.by_id = ?)`, onlyBy, onlyBy)
+	if err != nil {
+		return err
+	}
+	if !written {
+		return fmt.Errorf("note of %q: %w", n.IntegrationID, ErrNoteProtected)
+	}
+	return nil
+}
+
+// putNote upserts a note; an update happens only when where (a WHERE clause
+// on the note there, with its args) holds. It reports whether it wrote.
+func (s *SQLite) putNote(ctx context.Context, n Note, where string, args ...any) (bool, error) {
 	if n.Step != "" && n.Flow == "" {
-		return errors.New("store note: a step needs its flow")
+		return false, errors.New("store note: a step needs its flow")
 	}
 	ok, err := exists(ctx, s.db, n.IntegrationID)
 	if err != nil {
-		return fmt.Errorf("store note: %w", err)
+		return false, fmt.Errorf("store note: %w", err)
 	}
 	if !ok {
-		return fmt.Errorf("integration %q: %w", n.IntegrationID, ErrNotFound)
+		return false, fmt.Errorf("integration %q: %w", n.IntegrationID, ErrNotFound)
 	}
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO note (integration_id, flow_id, step_id, markdown, author, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?)
+	res, err := s.db.ExecContext(ctx, `INSERT INTO note (integration_id, flow_id, step_id, markdown, author, updated_at, by_id, by_name)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (integration_id, flow_id, step_id) DO UPDATE SET markdown = excluded.markdown,
-			author = excluded.author, updated_at = excluded.updated_at`,
-		n.IntegrationID, n.Flow, n.Step, n.Markdown, n.Author, toMillis(n.UpdatedAt)); err != nil {
-		return fmt.Errorf("store note: %w", err)
+			author = excluded.author, updated_at = excluded.updated_at, by_id = excluded.by_id, by_name = excluded.by_name `+where,
+		append([]any{n.IntegrationID, n.Flow, n.Step, n.Markdown, n.Author, toMillis(n.UpdatedAt), n.ByID, n.By}, args...)...)
+	if err != nil {
+		return false, fmt.Errorf("store note: %w", err)
 	}
-	return nil
+	written, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("store note: %w", err)
+	}
+	return written > 0, nil
 }
 
 // DeleteNote implements Store.

@@ -259,14 +259,13 @@ func (s *Service) RunSentinel(ctx context.Context, title string, findings []Find
 		return SentinelOutcome{}, ErrStopping
 	}
 	now := s.now()
-	sess := store.Session{ID: newID("cs-"), Title: title, CreatedAt: now, UpdatedAt: now}
+	sess := store.Session{ID: newID("cs-"), Kind: store.SessionSentinel, Title: title, CreatedAt: now, UpdatedAt: now}
 	if err := s.cfg.Store.CreateSession(ctx, sess); err != nil {
 		return SentinelOutcome{}, err
 	}
 	if err := mark(ctx, sess.ID); err != nil {
 		return SentinelOutcome{}, errors.Join(err, s.cfg.Store.DeleteSession(context.WithoutCancel(ctx), sess.ID))
 	}
-	sess.Sentinel = true
 	out := SentinelOutcome{SessionID: sess.ID}
 	if err := s.cfg.Store.AppendMessage(ctx, sess.ID, store.ChatMessage{
 		ID: newID("msg-"), Role: store.RoleNote, CreatedAt: now, Text: findingsNote(findings), Delivered: true,

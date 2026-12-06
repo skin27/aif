@@ -9,8 +9,10 @@ import (
 	"time"
 
 	"github.com/skin27/aif/internal/agent"
+	"github.com/skin27/aif/internal/auth"
 	changereq "github.com/skin27/aif/internal/changes"
 	"github.com/skin27/aif/internal/fleet"
+	"github.com/skin27/aif/internal/store"
 )
 
 // HubConfig configures a Hub. A zero value selects its default.
@@ -46,6 +48,16 @@ type Hub struct {
 // client is too slow and when the hub shuts down.
 type client struct {
 	events chan []byte
+	// userID is the user who opened the stream, and admin whether they read
+	// every user's conversations.
+	userID string
+	admin  bool
+}
+
+// reads reports whether the client may read a conversation: its user's
+// own, a run of the sentinel, and for an admin every conversation.
+func (c *client) reads(s agent.Session) bool {
+	return c.admin || s.Kind == store.SessionSentinel || s.Owner.ID == c.userID
 }
 
 var (
@@ -158,16 +170,23 @@ func (h *Hub) PublishChange(c changereq.Change) {
 }
 
 // PublishSession implements agent.SessionPublisher: a chat.updated event
-// goes to every open stream at once. It never blocks.
+// goes at once to every open stream whose user may read the conversation.
+// It never blocks.
 func (h *Hub) PublishSession(s agent.Session, deleted bool) {
 	view := sessionView(s)
 	view.Deleted = deleted
-	h.broadcast("chat.updated", view)
+	h.broadcastTo("chat.updated", view, func(c *client) bool { return c.reads(s) })
 }
 
 // broadcast sends an event to every open stream at once; a client too slow
 // to take it is disconnected.
 func (h *Hub) broadcast(event string, data any) {
+	h.broadcastTo(event, data, nil)
+}
+
+// broadcastTo sends an event at once to every open stream that to selects
+// (every stream for nil).
+func (h *Hub) broadcastTo(event string, data any, to func(*client) bool) {
 	frame, err := eventFrame(event, data)
 	if err != nil {
 		h.cfg.Logger.Error("event not encoded", "event", event, "error", err)
@@ -176,6 +195,9 @@ func (h *Hub) broadcast(event string, data any) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for cl := range h.clients {
+		if to != nil && !to(cl) {
+			continue
+		}
 		select {
 		case cl.events <- frame:
 		default:
@@ -185,9 +207,14 @@ func (h *Hub) broadcast(event string, data any) {
 	}
 }
 
-// subscribe adds a client whose first event is the snapshot. It returns
-// false when the hub has shut down.
+// subscribe adds a client of open mode's user, who reads everything.
 func (h *Hub) subscribe() (*client, bool) {
+	return h.subscribeAs(auth.Identity{User: auth.Local, Role: auth.Admin, Via: auth.ViaOpen})
+}
+
+// subscribeAs adds a client of a user whose first event is the snapshot. It
+// returns false when the hub has shut down.
+func (h *Hub) subscribeAs(id auth.Identity) (*client, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed {
@@ -203,7 +230,7 @@ func (h *Hub) subscribe() (*client, bool) {
 		h.cfg.Logger.Error("snapshot not encoded", "error", err)
 		return nil, false
 	}
-	c := &client{events: make(chan []byte, h.cfg.Buffer)}
+	c := &client{events: make(chan []byte, h.cfg.Buffer), userID: id.User.ID, admin: id.Has(auth.Admin)}
 	c.events <- frame
 	h.clients[c] = struct{}{}
 	return c, true

@@ -16,9 +16,11 @@ import (
 	"github.com/skin27/aif/internal/agent"
 	"github.com/skin27/aif/internal/agent/claude"
 	"github.com/skin27/aif/internal/api"
+	"github.com/skin27/aif/internal/auth"
 	"github.com/skin27/aif/internal/changes"
 	"github.com/skin27/aif/internal/design"
 	"github.com/skin27/aif/internal/fleet"
+	"github.com/skin27/aif/internal/mcpserver"
 	"github.com/skin27/aif/internal/orchestrator"
 	"github.com/skin27/aif/internal/orchestrator/process"
 	"github.com/skin27/aif/internal/runtime"
@@ -179,7 +181,7 @@ func serve(ctx context.Context, opts options, stderr io.Writer) (err error) {
 		Store: db, Fleet: fl, Assistant: assistant, Publisher: hub, Tick: opts.sentinelTick, Logger: log,
 		Expired: func(ids []string) {
 			for _, id := range ids {
-				hub.PublishSession(agent.Session{ID: id, Kind: agent.KindSentinel, TokenBudget: agent.SentinelBudget}, true)
+				hub.PublishSession(agent.Session{ID: id, Kind: store.SessionSentinel, TokenBudget: agent.SentinelBudget}, true)
 			}
 		},
 	})
@@ -204,6 +206,14 @@ func serve(ctx context.Context, opts options, stderr io.Writer) (err error) {
 			log.Warn("assistant turns did not end in time", "error", closeErr)
 		}
 	}()
+	access, err := startAuth(ctx, opts, db, log)
+	if err != nil {
+		return err
+	}
+	mcp, err := mcpserver.New(mcpserver.Config{Tools: assistant, Auth: access, Version: version, MaxBodyBytes: api.MaxBodyBytes, Logger: log})
+	if err != nil {
+		return err
+	}
 	handler, err := api.NewHandler(api.Config{
 		Fleet:       fl,
 		Design:      ds,
@@ -212,6 +222,8 @@ func serve(ctx context.Context, opts options, stderr io.Writer) (err error) {
 		Changes:     chg,
 		Sentinel:    sen,
 		UI:          ui,
+		Auth:        access,
+		MCP:         mcp,
 		Version:     version,
 		AllowRemote: opts.allowRemote,
 		Logger:      log,
@@ -315,6 +327,41 @@ func serve(ctx context.Context, opts options, stderr io.Writer) (err error) {
 		log.Info("factory stopped")
 	}
 	return err
+}
+
+// issuerTimeout bounds the first read of the issuer's configuration.
+const issuerTimeout = 10 * time.Second
+
+// startAuth makes the service of authentication: oidc mode with an issuer,
+// open mode without. An issuer that cannot be reached now is a warning, not
+// a failure: it is tried again at the next sign-in.
+func startAuth(ctx context.Context, opts options, db *store.SQLite, log *slog.Logger) (*auth.Service, error) {
+	cfg := auth.Config{Store: db, Logger: log}
+	if opts.oidcIssuer != "" {
+		cfg.OIDC = &auth.OIDC{
+			Issuer: opts.oidcIssuer, ClientID: opts.oidcClientID, ClientSecret: opts.oidcClientSecret,
+			PublicURL: opts.publicURL, RolesClaim: opts.oidcRolesClaim, Groups: opts.oidcRoles,
+		}
+	}
+	access, err := auth.New(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if access.Mode() == auth.ModeOpen {
+		log.Info("authentication: open mode, every request without a token is the user local with every role")
+		return access, nil
+	}
+	log.Info("authentication: oidc mode", "issuer", opts.oidcIssuer, "public_url", opts.publicURL,
+		"roles_claim", opts.oidcRolesClaim, "role_mappings", len(opts.oidcRoles))
+	if len(opts.oidcRoles) == 0 {
+		log.Warn("no --oidc-role is given: users who sign in have no role and can read nothing")
+	}
+	prepCtx, cancel := context.WithTimeout(ctx, issuerTimeout)
+	defer cancel()
+	if err := access.Prepare(prepCtx); err != nil {
+		log.Warn("the issuer cannot be reached now; sign-ins try again", "issuer", opts.oidcIssuer, "error", err)
+	}
+	return access, nil
 }
 
 // startWorkbench starts the local workbench, or connects to the one at

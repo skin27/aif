@@ -7,8 +7,9 @@ import (
 	"time"
 )
 
-// guard is what stands in for authentication in slice 1, and bounds every
-// answer. The API changes what runs on this machine and has no login, so:
+// guard is the rule of slice 1 that keeps other sites out, kept beside the
+// authentication of slice 6, and bounds every answer. The API changes what
+// runs, and in open mode it has no login, so:
 //
 //   - a request must name a loopback host, unless remote access was allowed.
 //     A web page elsewhere can point a name of its own at 127.0.0.1; its
@@ -34,6 +35,19 @@ func (s *server) guard(next http.Handler) http.Handler {
 			return
 		}
 		next.ServeHTTP(w, r)
+	})
+}
+
+// hostGuard is the first rule of guard alone, for /mcp: that endpoint
+// refuses every request with an Origin itself, with a Problem of the
+// contract, and its clients are not browsers.
+func (s *server) hostGuard(next http.HandlerFunc) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.cfg.AllowRemote && !loopbackHost(r.Host) {
+			s.problem(w, http.StatusForbidden, "the Factory only answers requests to a loopback host; start it with --allow-remote to lift that")
+			return
+		}
+		next(w, r)
 	})
 }
 

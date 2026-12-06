@@ -32,11 +32,11 @@ func insertVersion(ctx context.Context, tx *sql.Tx, id string, number int, v New
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO version (integration_id, number, source, sha256, created_at,
 			author, message, derived, parsed, canonical_text, canonical_json, graph, flow_count, entry_flows, counts_all,
-			scaling, scaling_reason, capabilities)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			scaling, scaling_reason, by_id, by_name, capabilities)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, number, v.Source, hex.EncodeToString(sum[:]), toMillis(v.CreatedAt),
 		author, v.Message, derived, d.Parsed, d.CanonicalText, d.CanonicalJSON, d.Graph, d.FlowCount, string(entries), d.CountsAll,
-		d.Scaling, d.ScalingReason, caps); err != nil {
+		d.Scaling, d.ScalingReason, v.ByID, v.ByName, caps); err != nil {
 		return fmt.Errorf("create version: %w", err)
 	}
 	return nil
@@ -69,7 +69,7 @@ func (s *SQLite) Versions(ctx context.Context, id string) ([]VersionHead, error)
 	if !ok {
 		return nil, fmt.Errorf("integration %q: %w", id, ErrNotFound)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT number, sha256, author, message, created_at, derived, parsed, flow_count
+	rows, err := s.db.QueryContext(ctx, `SELECT number, sha256, author, message, created_at, derived, parsed, flow_count, by_id, by_name
 		FROM version WHERE integration_id = ? ORDER BY number DESC`, id)
 	if err != nil {
 		return nil, fmt.Errorf("list versions: %w", err)
@@ -79,7 +79,7 @@ func (s *SQLite) Versions(ctx context.Context, id string) ([]VersionHead, error)
 	for rows.Next() {
 		var h VersionHead
 		var created int64
-		if err := rows.Scan(&h.Number, &h.SHA256, &h.Author, &h.Message, &created, &h.IsDerived, &h.Parsed, &h.FlowCount); err != nil {
+		if err := rows.Scan(&h.Number, &h.SHA256, &h.Author, &h.Message, &created, &h.IsDerived, &h.Parsed, &h.FlowCount, &h.ByID, &h.ByName); err != nil {
 			return nil, fmt.Errorf("list versions: %w", err)
 		}
 		h.CreatedAt = fromMillis(created)
@@ -97,10 +97,10 @@ func (s *SQLite) Version(ctx context.Context, id string, number int) (Version, e
 	var created int64
 	var d Derived
 	var entries, caps string
-	err := s.db.QueryRowContext(ctx, `SELECT number, sha256, author, message, created_at, derived, parsed, flow_count,
+	err := s.db.QueryRowContext(ctx, `SELECT number, sha256, author, message, created_at, derived, parsed, flow_count, by_id, by_name,
 			source, canonical_text, canonical_json, graph, entry_flows, counts_all, scaling, scaling_reason, capabilities
 		FROM version WHERE integration_id = ? AND number = ?`, id, number).Scan(
-		&v.Number, &v.SHA256, &v.Author, &v.Message, &created, &v.IsDerived, &v.Parsed, &v.FlowCount,
+		&v.Number, &v.SHA256, &v.Author, &v.Message, &created, &v.IsDerived, &v.Parsed, &v.FlowCount, &v.ByID, &v.ByName,
 		&v.Source, &d.CanonicalText, &d.CanonicalJSON, &d.Graph, &entries, &d.CountsAll, &d.Scaling, &d.ScalingReason, &caps)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Version{}, fmt.Errorf("version %d of integration %q: %w", number, id, ErrNotFound)

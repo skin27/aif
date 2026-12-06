@@ -1,9 +1,12 @@
 package api
 
 import (
+	"cmp"
+
 	"github.com/skin27/aif/internal/agent"
 	changereq "github.com/skin27/aif/internal/changes"
 	"github.com/skin27/aif/internal/design"
+	"github.com/skin27/aif/internal/store"
 )
 
 // The schemas of slice 3 of api/openapi.yaml, field for field, and how the
@@ -16,14 +19,16 @@ type assistantStatus struct {
 }
 
 type chatSession struct {
-	ID          string `json:"id"`
-	Title       string `json:"title"`
-	CreatedAt   utc    `json:"createdAt"`
-	UpdatedAt   utc    `json:"updatedAt"`
-	Running     bool   `json:"running"`
-	TokensUsed  int64  `json:"tokensUsed"`
-	TokenBudget int64  `json:"tokenBudget"`
-	Deleted     bool   `json:"deleted,omitempty"` // only in chat.updated
+	ID          string   `json:"id"`
+	Title       string   `json:"title"`
+	CreatedAt   utc      `json:"createdAt"`
+	UpdatedAt   utc      `json:"updatedAt"`
+	Running     bool     `json:"running"`
+	TokensUsed  int64    `json:"tokensUsed"`
+	TokenBudget int64    `json:"tokenBudget"`
+	Kind        string   `json:"kind"`
+	Owner       *userRef `json:"owner,omitempty"`   // none for a sentinel run
+	Deleted     bool     `json:"deleted,omitempty"` // only in chat.updated
 }
 
 type chatSessionList struct {
@@ -131,20 +136,22 @@ type changeReview struct {
 }
 
 type changeRequest struct {
-	ID          string       `json:"id"`
-	Integration string       `json:"integration"`
-	Kind        string       `json:"kind"`
-	Version     int          `json:"version,omitempty"`
-	Replicas    int          `json:"replicas,omitempty"`
-	Status      string       `json:"status"`
-	Title       string       `json:"title"`
-	Rationale   string       `json:"rationale,omitempty"`
-	PayloadHash string       `json:"payloadHash"`
-	Review      changeReview `json:"review"`
-	SessionID   string       `json:"sessionId,omitempty"`
-	CreatedAt   utc          `json:"createdAt"`
-	DecidedAt   utc          `json:"decidedAt,omitzero"`
-	Outcome     string       `json:"outcome,omitempty"`
+	ID          string          `json:"id"`
+	Integration string          `json:"integration"`
+	Kind        string          `json:"kind"`
+	Version     int             `json:"version,omitempty"`
+	Replicas    int             `json:"replicas,omitempty"`
+	Status      string          `json:"status"`
+	Title       string          `json:"title"`
+	Rationale   string          `json:"rationale,omitempty"`
+	PayloadHash string          `json:"payloadHash"`
+	Review      changeReview    `json:"review"`
+	SessionID   string          `json:"sessionId,omitempty"`
+	RequestedBy changeRequester `json:"requestedBy"`
+	CreatedAt   utc             `json:"createdAt"`
+	DecidedAt   utc             `json:"decidedAt,omitzero"`
+	DecidedBy   *userRef        `json:"decidedBy,omitempty"`
+	Outcome     string          `json:"outcome,omitempty"`
 }
 
 type changeRequestList struct {
@@ -160,10 +167,15 @@ func statusView(st agent.Status) assistantStatus {
 }
 
 func sessionView(s agent.Session) chatSession {
-	return chatSession{
+	out := chatSession{
 		ID: s.ID, Title: s.Title, CreatedAt: utc(s.CreatedAt), UpdatedAt: utc(s.UpdatedAt),
-		Running: s.Running, TokensUsed: s.TokensUsed, TokenBudget: s.TokenBudget,
+		Running: s.Running, TokensUsed: s.TokensUsed, TokenBudget: s.TokenBudget, Kind: cmp.Or(s.Kind, store.SessionUser),
 	}
+	if out.Kind != store.SessionSentinel {
+		owner := userRefOf(s.Owner.ID, s.Owner.Name)
+		out.Owner = &owner
+	}
+	return out
 }
 
 func toolCallView(tc agent.ToolCall) toolCall {
@@ -278,6 +290,7 @@ func changeViewOf(c changereq.Change, withDiff bool) changeRequest {
 	return changeRequest{
 		ID: c.ID, Integration: c.Integration, Kind: c.Kind, Version: c.Version, Replicas: c.Replicas, Status: c.Status, Title: c.Title,
 		Rationale: c.Rationale, PayloadHash: c.PayloadHash, Review: review, SessionID: c.SessionID,
-		CreatedAt: utc(c.CreatedAt), DecidedAt: utc(c.DecidedAt), Outcome: c.Outcome,
+		RequestedBy: requesterView(c.RequestedBy), CreatedAt: utc(c.CreatedAt), DecidedAt: utc(c.DecidedAt),
+		DecidedBy: decidedByView(c), Outcome: c.Outcome,
 	}
 }

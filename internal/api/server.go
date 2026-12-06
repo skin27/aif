@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/skin27/aif/internal/auth"
 	"github.com/skin27/aif/internal/design"
 	"github.com/skin27/aif/internal/dil"
 	"github.com/skin27/aif/internal/fleet"
@@ -65,8 +66,13 @@ type Config struct {
 	Changes   Changes
 	// Sentinel serves /api/sentinel; without it those routes answer 503.
 	Sentinel Sentinel
-	// UI serves every path that is not under /api/.
+	// UI serves every path that is not under /api/, /auth/ or /mcp.
 	UI http.Handler
+	// Auth authenticates requests and keeps sessions and tokens; nil is
+	// open mode without tokens.
+	Auth *auth.Service
+	// MCP serves /mcp, the Factory's MCP endpoint; nil leaves it out.
+	MCP http.Handler
 	// Version is what /api/health reports.
 	Version string
 	// AllowRemote lifts the rule that a request must name a loopback host.
@@ -102,6 +108,9 @@ const (
 	maxMessageRunes = 500
 )
 
+// MaxBodyBytes is the largest request body, which /mcp takes too.
+const MaxBodyBytes = maxBodyBytes
+
 // NewHandler returns the handler of the Factory: the API under /api/ and the
 // UI everywhere else.
 func NewHandler(cfg Config) (http.Handler, error) {
@@ -120,62 +129,86 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
+	if cfg.Auth == nil {
+		// Without a service of its own the Factory is in open mode, without
+		// tokens: every request is the user local with every role.
+		open, err := auth.New(auth.Config{Logger: cfg.Logger})
+		if err != nil {
+			return nil, err
+		}
+		cfg.Auth = open
+	}
+	if cfg.AllowRemote && cfg.Auth.Mode() == auth.ModeOpen {
+		return nil, errors.New("api: remote access needs authentication: open mode answers on loopback only")
+	}
 	s := &server{cfg: cfg, log: cfg.Logger}
+
+	// Each operation names the least role it needs, as its x-aif-role in
+	// api/openapi.yaml; auth.Require answers 401 and 403.
+	viewer := func(h http.HandlerFunc) http.HandlerFunc { return auth.RequireFunc(auth.Viewer, h) }
+	operator := func(h http.HandlerFunc) http.HandlerFunc { return auth.RequireFunc(auth.Operator, h) }
+	approver := func(h http.HandlerFunc) http.HandlerFunc { return auth.RequireFunc(auth.Approver, h) }
 
 	api := http.NewServeMux()
 	api.Handle("/api/health", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.getHealth}))
+	api.Handle("/api/session", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.getSessionInfo}))
 	api.Handle("/api/integrations", s.methods(map[string]http.HandlerFunc{
-		http.MethodGet:  s.listIntegrations,
-		http.MethodPost: s.slow(s.createIntegration),
+		http.MethodGet:  viewer(s.listIntegrations),
+		http.MethodPost: operator(s.slow(s.createIntegration)),
 	}))
-	api.Handle("/api/integrations/{id}", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.getIntegration}))
-	api.Handle("/api/integrations/{id}/play", s.methods(map[string]http.HandlerFunc{http.MethodPost: s.playIntegration}))
-	api.Handle("/api/integrations/{id}/stop", s.methods(map[string]http.HandlerFunc{http.MethodPost: s.stopIntegration}))
-	api.Handle("/api/integrations/{id}/stats", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.getStats}))
-	api.Handle("/api/integrations/{id}/scale", s.methods(map[string]http.HandlerFunc{http.MethodPost: s.scaleIntegration}))
-	api.Handle("/api/integrations/{id}/scaling", s.methods(map[string]http.HandlerFunc{http.MethodPut: s.setScaling}))
-	api.Handle("/api/integrations/{id}/versions", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.slow(s.listVersions)}))
-	api.Handle("/api/integrations/{id}/versions/{version}", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.slow(s.getVersion)}))
+	api.Handle("/api/integrations/{id}", s.methods(map[string]http.HandlerFunc{http.MethodGet: viewer(s.getIntegration)}))
+	api.Handle("/api/integrations/{id}/play", s.methods(map[string]http.HandlerFunc{http.MethodPost: operator(s.playIntegration)}))
+	api.Handle("/api/integrations/{id}/stop", s.methods(map[string]http.HandlerFunc{http.MethodPost: operator(s.stopIntegration)}))
+	api.Handle("/api/integrations/{id}/stats", s.methods(map[string]http.HandlerFunc{http.MethodGet: viewer(s.getStats)}))
+	api.Handle("/api/integrations/{id}/scale", s.methods(map[string]http.HandlerFunc{http.MethodPost: operator(s.scaleIntegration)}))
+	api.Handle("/api/integrations/{id}/scaling", s.methods(map[string]http.HandlerFunc{http.MethodPut: operator(s.setScaling)}))
+	api.Handle("/api/integrations/{id}/versions", s.methods(map[string]http.HandlerFunc{http.MethodGet: viewer(s.slow(s.listVersions))}))
+	api.Handle("/api/integrations/{id}/versions/{version}", s.methods(map[string]http.HandlerFunc{http.MethodGet: viewer(s.slow(s.getVersion))}))
 	api.Handle("/api/integrations/{id}/draft", s.methods(map[string]http.HandlerFunc{
-		http.MethodGet:    s.slow(s.getDraft),
-		http.MethodPut:    s.slow(s.putDraft),
-		http.MethodDelete: s.discardDraft,
+		http.MethodGet:    viewer(s.slow(s.getDraft)),
+		http.MethodPut:    operator(s.slow(s.putDraft)),
+		http.MethodDelete: operator(s.discardDraft),
 	}))
-	api.Handle("/api/integrations/{id}/draft/edits", s.methods(map[string]http.HandlerFunc{http.MethodPost: s.slow(s.editDraft)}))
-	api.Handle("/api/integrations/{id}/draft/save", s.methods(map[string]http.HandlerFunc{http.MethodPost: s.slow(s.saveDraft)}))
-	api.Handle("/api/integrations/{id}/deploy", s.methods(map[string]http.HandlerFunc{http.MethodPost: s.slow(s.deployVersion)}))
-	api.Handle("/api/integrations/{id}/diff", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.slow(s.getDiff)}))
+	api.Handle("/api/integrations/{id}/draft/edits", s.methods(map[string]http.HandlerFunc{http.MethodPost: operator(s.slow(s.editDraft))}))
+	api.Handle("/api/integrations/{id}/draft/save", s.methods(map[string]http.HandlerFunc{http.MethodPost: operator(s.slow(s.saveDraft))}))
+	api.Handle("/api/integrations/{id}/deploy", s.methods(map[string]http.HandlerFunc{http.MethodPost: operator(s.slow(s.deployVersion))}))
+	api.Handle("/api/integrations/{id}/diff", s.methods(map[string]http.HandlerFunc{http.MethodGet: viewer(s.slow(s.getDiff))}))
 	api.Handle("/api/integrations/{id}/notes", s.methods(map[string]http.HandlerFunc{
-		http.MethodGet:    s.listNotes,
-		http.MethodPut:    s.putNote,
-		http.MethodDelete: s.deleteNote,
+		http.MethodGet:    viewer(s.listNotes),
+		http.MethodPut:    operator(s.putNote),
+		http.MethodDelete: operator(s.deleteNote),
 	}))
-	api.Handle("/api/catalog", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.slow(s.listCatalog)}))
-	api.Handle("/api/catalog/{name}", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.slow(s.getCatalogEntry)}))
-	api.Handle("/api/events", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.streamEvents}))
+	api.Handle("/api/catalog", s.methods(map[string]http.HandlerFunc{http.MethodGet: viewer(s.slow(s.listCatalog))}))
+	api.Handle("/api/catalog/{name}", s.methods(map[string]http.HandlerFunc{http.MethodGet: viewer(s.slow(s.getCatalogEntry))}))
+	api.Handle("/api/events", s.methods(map[string]http.HandlerFunc{http.MethodGet: viewer(s.streamEvents)}))
+	api.Handle("/api/tokens", s.methods(map[string]http.HandlerFunc{
+		http.MethodGet:  viewer(s.listTokens),
+		http.MethodPost: viewer(s.createToken),
+	}))
+	api.Handle("/api/tokens/{tokenId}", s.methods(map[string]http.HandlerFunc{http.MethodDelete: viewer(s.deleteToken)}))
 	if cfg.Assistant != nil && cfg.Changes != nil {
-		api.Handle("/api/assistant", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.getAssistant}))
+		api.Handle("/api/assistant", s.methods(map[string]http.HandlerFunc{http.MethodGet: viewer(s.getAssistant)}))
 		api.Handle("/api/chat/sessions", s.methods(map[string]http.HandlerFunc{
-			http.MethodGet:  s.listSessions,
-			http.MethodPost: s.createSession,
+			http.MethodGet:  viewer(s.listSessions),
+			http.MethodPost: operator(s.createSession),
 		}))
 		api.Handle("/api/chat/sessions/{sessionId}", s.methods(map[string]http.HandlerFunc{
-			http.MethodGet:    s.getSession,
-			http.MethodDelete: s.deleteSession,
+			http.MethodGet:    viewer(s.getSession),
+			http.MethodDelete: operator(s.deleteSession),
 		}))
-		api.Handle("/api/chat/sessions/{sessionId}/messages", s.methods(map[string]http.HandlerFunc{http.MethodPost: s.sendMessage}))
-		api.Handle("/api/changes", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.listChanges}))
-		api.Handle("/api/changes/{changeId}", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.getChange}))
-		api.Handle("/api/changes/{changeId}/approve", s.methods(map[string]http.HandlerFunc{http.MethodPost: s.slow(s.approveChange)}))
-		api.Handle("/api/changes/{changeId}/reject", s.methods(map[string]http.HandlerFunc{http.MethodPost: s.rejectChange}))
+		api.Handle("/api/chat/sessions/{sessionId}/messages", s.methods(map[string]http.HandlerFunc{http.MethodPost: operator(s.sendMessage)}))
+		api.Handle("/api/changes", s.methods(map[string]http.HandlerFunc{http.MethodGet: viewer(s.listChanges)}))
+		api.Handle("/api/changes/{changeId}", s.methods(map[string]http.HandlerFunc{http.MethodGet: viewer(s.getChange)}))
+		api.Handle("/api/changes/{changeId}/approve", s.methods(map[string]http.HandlerFunc{http.MethodPost: approver(s.slow(s.approveChange))}))
+		api.Handle("/api/changes/{changeId}/reject", s.methods(map[string]http.HandlerFunc{http.MethodPost: operator(s.rejectChange)}))
 	} else {
-		api.HandleFunc("/api/assistant", func(w http.ResponseWriter, _ *http.Request) {
+		api.HandleFunc("/api/assistant", viewer(func(w http.ResponseWriter, _ *http.Request) {
 			s.ok(w, http.StatusOK, assistantStatus{Available: false, Reason: "the Factory runs without the assistant"})
-		})
+		}))
 		for _, path := range []string{"/api/chat/", "/api/changes"} {
-			api.HandleFunc(path, func(w http.ResponseWriter, _ *http.Request) {
+			api.HandleFunc(path, viewer(func(w http.ResponseWriter, _ *http.Request) {
 				s.problem(w, http.StatusServiceUnavailable, "the Factory runs without the assistant")
-			})
+			}))
 		}
 	}
 	s.sentinelRoutes(api)
@@ -183,8 +216,20 @@ func NewHandler(cfg Config) (http.Handler, error) {
 		s.problem(w, http.StatusNotFound, "the API has no such route")
 	})
 
+	signin := http.NewServeMux()
+	signin.Handle("/auth/login", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.login}))
+	signin.Handle("/auth/callback", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.loginCallback}))
+	signin.Handle("/auth/logout", s.methods(map[string]http.HandlerFunc{http.MethodPost: s.logout}))
+	signin.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+		s.problem(w, http.StatusNotFound, "there is no such route")
+	})
+
 	root := http.NewServeMux()
-	root.Handle("/api/", s.guard(api))
+	root.Handle("/api/", s.guard(cfg.Auth.Middleware(api)))
+	root.Handle("/auth/", s.guard(cfg.Auth.Middleware(signin)))
+	if cfg.MCP != nil {
+		root.Handle("/mcp", s.hostGuard(s.slow(cfg.MCP.ServeHTTP)))
+	}
 	root.Handle("/", cfg.UI)
 	return noStore(root), nil
 }
