@@ -207,14 +207,25 @@ func (m *Model) Stream(ctx context.Context, req agent.Request, onText func(strin
 			}
 		}
 	}
-	usage := agent.Usage{
-		Input:  msg.Usage.InputTokens + msg.Usage.CacheCreationInputTokens + msg.Usage.CacheReadInputTokens,
-		Output: msg.Usage.OutputTokens,
-	}
+	usage := usageOf(msg.Usage)
 	if err := stream.Err(); err != nil {
 		return agent.Response{Usage: usage}, streamError(err)
 	}
 	return agent.Response{Content: contentOf(msg, inputs), StopReason: string(msg.StopReason), Usage: usage}, nil
+}
+
+// usageOf is what a message used. After a fallback the top-level usage
+// covers only the attempt that answered; every attempt is in iterations.
+func usageOf(u anthropic.BetaUsage) agent.Usage {
+	if len(u.Iterations) > 0 {
+		var out agent.Usage
+		for _, it := range u.Iterations {
+			out.Input += it.InputTokens + it.CacheCreationInputTokens + it.CacheReadInputTokens
+			out.Output += it.OutputTokens
+		}
+		return out
+	}
+	return agent.Usage{Input: u.InputTokens + u.CacheCreationInputTokens + u.CacheReadInputTokens, Output: u.OutputTokens}
 }
 
 // streamError is the agent's error of a failed stream.
@@ -327,14 +338,22 @@ func (m *Model) params(req agent.Request) (anthropic.BetaMessageNewParams, error
 		}},
 		Tools:    tools,
 		Messages: messages,
-		Thinking: anthropic.BetaThinkingConfigParamUnion{OfAdaptive: &anthropic.BetaThinkingConfigAdaptiveParam{}},
+		// The history goes back as it was, appended to only; a thinking
+		// block that does not fit it any more (a conversation the Factory
+		// could not keep intact) is dropped rather than failing the turn.
+		Thinking: anthropic.BetaThinkingConfigParamUnion{OfAdaptive: &anthropic.BetaThinkingConfigAdaptiveParam{
+			BlockBinding: anthropic.BetaThinkingBlockBindingParam{PrefixMismatchBehavior: anthropic.BetaThinkingPrefixMismatchBehavior("drop_block")},
+		}},
 		OutputConfig: anthropic.BetaOutputConfigParam{
 			Effort: anthropic.BetaOutputConfigEffort(m.cfg.Effort),
 		},
 		// The conversation's tail, cached as it grows.
 		CacheControl: anthropic.NewBetaCacheControlEphemeralParam(),
 		Fallbacks:    anthropic.BetaFallbacksParamOfDefault(),
-		Betas:        []anthropic.AnthropicBeta{anthropic.AnthropicBetaServerSideFallback2026_07_01},
+		Betas: []anthropic.AnthropicBeta{
+			anthropic.AnthropicBetaServerSideFallback2026_07_01,
+			anthropic.AnthropicBetaThinkingBindingControls2026_08_01,
+		},
 	}, nil
 }
 

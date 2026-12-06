@@ -180,8 +180,12 @@ func TestStreamSendsTheSettingsAndReadsTheStream(t *testing.T) {
 	if body["model"] != "claude-opus-5-5" || body["max_tokens"] != float64(64000) || body["stream"] != true {
 		t.Errorf("model, max_tokens, stream: %v %v %v", body["model"], body["max_tokens"], body["stream"])
 	}
-	if th, _ := body["thinking"].(map[string]any); th["type"] != "adaptive" {
+	if th, _ := body["thinking"].(map[string]any); th["type"] != "adaptive" ||
+		th["block_binding"].(map[string]any)["prefix_mismatch_behavior"] != "drop_block" {
 		t.Errorf("thinking = %v", body["thinking"])
+	}
+	if !strings.Contains(beta, "thinking-binding-controls-2026-08-01") {
+		t.Errorf("beta = %q", beta)
 	}
 	if oc, _ := body["output_config"].(map[string]any); oc["effort"] != "high" {
 		t.Errorf("output_config = %v", body["output_config"])
@@ -253,7 +257,7 @@ func TestStreamReportsARefusalAndAnError(t *testing.T) {
 		switch mode {
 		case "refusal":
 			sse(w, start,
-				`{"type":"message_delta","delta":{"stop_reason":"refusal","stop_sequence":null,"stop_details":{"type":"refusal","category":"cyber","explanation":null}},"usage":{"output_tokens":0}}`,
+				`{"type":"message_delta","delta":{"stop_reason":"refusal","stop_sequence":null,"stop_details":{"type":"refusal","category":"cyber","explanation":null}},"usage":{"output_tokens":0,"iterations":[{"type":"message","input_tokens":10,"cache_read_input_tokens":5,"output_tokens":0},{"type":"fallback_message","input_tokens":12,"output_tokens":3}]}}`,
 				`{"type":"message_stop"}`)
 		case "error":
 			sse(w, start,
@@ -271,6 +275,10 @@ func TestStreamReportsARefusalAndAnError(t *testing.T) {
 	resp, err := m.Stream(context.Background(), req, func(string) {})
 	if err != nil || resp.StopReason != agent.StopRefusal {
 		t.Errorf("refusal: %+v, %v", resp, err)
+	}
+	// Every attempt of a fallback chain counts.
+	if resp.Usage.Input != 27 || resp.Usage.Output != 3 {
+		t.Errorf("usage over the iterations = %+v", resp.Usage)
 	}
 	mode = "error"
 	_, err = m.Stream(context.Background(), req, func(string) {})
