@@ -1,8 +1,9 @@
 # Plan: AIF, the Agentic Integration Factory
 
-Status: slice 1 done 2026-12-05, with the recommended decisions of section 9
-(see [Slice 1: what was decided](#slice-1-what-was-decided)). Slices 2 to 6
-are not started.
+Status: slices 1 and 2 done (2026-12-05 and 2026-12-06), with the recommended
+decisions of section 9; each slice's "what was decided" records where it
+differs from this plan. Slice 3 is in progress. For slice 5 the changes in the
+DIF repository are approved: a plan there first, then the build.
 
 AIF is a control plane (the Factory: web UI, AI agent, Kubernetes lifecycle,
 aggregation) over a data plane of Go integration runtimes. The runtime already
@@ -470,6 +471,64 @@ diagnostic on the node and cannot be deployed.
 - **Acceptance:** the demo; a round trip test (text to JSON to graph to JSON
   to text) over every DIF example that builds; the graph of a known program
   matches a golden file.
+
+#### Slice 2: what was decided
+
+Done 2026-12-06: `aif/2-backend`, `aif/2-web` and `aif/2-limit` merged into
+`main`. On `main`, all of these pass:
+- `gofmt`, `go vet`, and `go test` with a real `dif`, including the large-document
+  test (512 KiB in about 30 s per create, edit or save);
+- the round trip over DIF's examples: 148 tried, 144 passed, 4 skipped because
+  they do not validate on their own, 0 failed;
+- the race detector in WSL, and both end-to-end demos;
+- `npm run check`, 223 Vitest tests, and 71 Playwright specs against the mock;
+- the two core specs and the design spec, against the real Factory and a real
+  `dif`.
+
+A manual check through the API and the browser pane confirmed the rest. An
+invalid draft shows its diagnostics on the right steps; save answers 422 with
+`invalid-document`; discard leaves `no-draft`.
+
+The demo is `examples/orders.dil`, written for it: four flows, a router, two
+queues, a flow link and an error handler, needing no outside system. DIF's own
+examples have at most three small flows.
+
+Where slice 2 differs from what is written above, or adds to it:
+
+- **Documents are at most 512 KiB** (not 4 MiB). Canonical DIL JSON is about
+  ten times the text, and DIF's validation and description grow faster than
+  the number of flows. At 1 MiB `dif_validate` alone took a minute. The
+  workbench runs with `--max-bytes` 64 MiB and 60 s per call; a timeout answers
+  503 with `code: workbench-timeout`. A request body may be up to
+  6 × 512 KiB + 64 KiB, so that an escaped document fits.
+- **Counting per version.** An integration's count is, for each version that
+  ran, what that version's entry flows counted (all its flows when it has
+  none), summed. Each minute of the stats is stored by the same rule when it
+  is counted, so history never changes after a deploy. How a version counts is
+  fixed once. A version made in slice 1 that ran keeps counting all its flows.
+- **Problem codes.** `no-draft`, `stale-base`, `no-change`, `invalid-document`,
+  `workbench-unavailable` and `workbench-timeout` tell apart answers that share
+  a status.
+- **Options may be any JSON value** in a graph (`OptionValue`). A few valid DIF
+  documents write a list or an object. The form shows such a value as
+  read-only JSON; it is changed in the source.
+- **Edits keep the canonical JSON byte for byte** apart from the value edited,
+  so one edit of a single-line value changes one line of the canonical text.
+  Strings are escaped as DIF escapes them. A value with line breaks is printed
+  over several lines by DIF.
+- **A no-op edit without a draft** answers the draft the base would make and
+  stores nothing.
+- **Visual edits rewrite the document in DIF's layout, without comments.** The
+  source tab says so.
+- **Known limits.**
+  - The workbench is not restarted when it hangs without exiting; calls time
+    out and answer 503.
+  - A document with several integrations reusing a flow id takes the first.
+  - The integration canvas fits four layers at about 0.55 zoom, so node text is
+    small until you zoom in, and it does not refit on a window resize.
+  - In a narrow window the header's breadcrumb overlaps the version picker's
+    label.
+  - Diagnostics are shown only for the draft: a stored version keeps none.
 
 ### Slice 3: the agent, with approvals
 
