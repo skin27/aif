@@ -694,7 +694,7 @@ func (s *Service) State(ctx context.Context, integration, traceID, stateID strin
 		out.State = stateID
 	}
 	if st.Parent != nil {
-		side := &Side{State: st.Parent.State, Error: st.Parent.Error}
+		side := &Side{State: st.Parent.State, Error: sideError(st.Parent.Error)}
 		if st.Parent.Transition != nil {
 			tr := transitionOf(*st.Parent.Transition)
 			side.Transition = &tr
@@ -706,6 +706,17 @@ func (s *Service) State(ctx context.Context, integration, traceID, stateID strin
 		out.Parent = side
 	}
 	return out, nil
+}
+
+// sideError is why a parent could not be read, as the contract names it:
+// expired, or not-found for anything else (DIF also says read, for a read
+// error of its history files).
+func sideError(e string) string {
+	switch e {
+	case "", CodeExpired:
+		return e
+	}
+	return "not-found"
 }
 
 // ofTrace reports whether a state belongs to a trace: of its message when

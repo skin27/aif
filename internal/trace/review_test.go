@@ -181,3 +181,13 @@ func TestATraceIDWithoutItsMessage(t *testing.T) {
 	}
 	_ = time.Second
 }
+
+// TestAParentThatCannotBeRead: DIF's read error of a parent is not-found
+// in the contract's words; expired stays.
+func TestAParentThatCannotBeRead(t *testing.T) {
+	for in, want := range map[string]string{"": "", "expired": "expired", "not-found": "not-found", "read": "not-found"} {
+		if got := sideError(in); got != want {
+			t.Errorf("sideError(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
