@@ -32,6 +32,9 @@ function Assert-DockerRunning {
         } else {
             $p = Start-Process -FilePath $docker -ArgumentList $arguments -PassThru @quiet
         }
+        # Read the handle now: without it, Windows PowerShell's process object
+        # forgets the exit code, and ExitCode reads as empty after the exit.
+        $null = $p.Handle
         if (-not $p.WaitForExit(20000)) {
             Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
             throw 'Docker does not answer within 20 seconds: start Docker Desktop (or the Docker engine) and try again.'

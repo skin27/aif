@@ -2,8 +2,8 @@
 
 Status: all six slices are merged (2026-12-05 and 2026-12-06), with the
 recommended decisions of section 9; each slice's "what was decided" records
-where it differs from this plan. Slice 4's cluster acceptance waits for
-Docker. Slice 6 was merged before slice 5. Slice 5 needed DIF's R1 and R2,
+where it differs from this plan. Slice 4's cluster acceptance passed on
+2026-12-06, once Docker ran (see slice 4). Slice 6 was merged before slice 5. Slice 5 needed DIF's R1 and R2,
 built in DIF under its own approved plan (`docs/plan-aif-trace.md` in DIF)
 and merged into DIF's local `main`, not pushed.
 
@@ -655,13 +655,27 @@ all of these pass:
 - `npm run check`, 374 Vitest tests, 116 Playwright specs against the mock;
 - the five specs for a real backend, against the real Factory and a real `dif`.
 
-**Not verified: the cluster.** Docker Desktop does not start on this machine:
-its backend fails on a stale socket file in `%LOCALAPPDATA%\Docker\run`. So the
-images have not been built, no kind cluster has run, and the cluster
-acceptance test (`e2e/cluster`, `scripts/cluster-up`) has not been run. To run
-it:
+**The cluster, verified later the same day.** At the merge Docker Desktop did
+not start on this machine: its backend failed on stale socket files that
+Windows cannot delete (`%LOCALAPPDATA%\Docker\run\dockerInference`, then
+`%LOCALAPPDATA%\docker-secrets-engine\engine.sock`); a factory reset keeps
+them. Moving those two folders aside let it start. Then, on kind v0.20.0 with
+Docker Desktop 4.82:
+- `scripts\cluster-up.ps1` built both images, made the cluster and deployed
+  the Factory, after one fix: `Assert-DockerRunning` read the exit code of a
+  `Start-Process` object without its handle, which Windows PowerShell leaves
+  empty, so it always said Docker was not running;
+- `scripts\cluster-seed.ps1` made the three demo integrations, three
+  Deployments, counting in the UI;
+- the cluster acceptance test passed, all seven steps (90 s).
+
+To run it again:
 1. `powershell -ExecutionPolicy Bypass -File scripts\cluster-up.ps1`
 2. `$env:AIF_CLUSTER_URL='http://127.0.0.1:18080'; go test -tags cluster -count=1 -v -timeout 30m ./e2e/cluster/`
+
+A second local setup was added beside it: `compose.yaml` at the root runs
+the Factory with the process orchestrator in one container on Docker Desktop
+(`docker compose up --build`); see the README.
 
 Where slice 4 differs from what is written above, or adds to it:
 
@@ -845,7 +859,8 @@ Merged 2026-12-06, before slice 5 (which waits for its DIF plan):
 
 **Not verified:**
 - **A real issuer:** sign-in is tested against a fake issuer in the tests.
-- **A real cluster:** Docker still does not start (see slice 4).
+- **A real cluster** for slice 6's own features (the autoscaler, egress
+  policies): slice 4's acceptance has since run on kind, slice 6's has not.
 - **The sentinel with the real model:** there are no credentials here; its
   tests use the scripted model.
 

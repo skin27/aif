@@ -1,0 +1,101 @@
+# AIF on Docker Desktop, in one command, from the repository root:
+#
+#   docker compose up --build
+#
+# then open http://localhost:8080. Needs a DIF checkout at ../dif (or set
+# AIF_DIF_DIR). The first build takes several minutes.
+#
+# What runs: one container with the Factory (API, UI, assistant, fleet) and
+# the process orchestrator, which runs the workbench and one `dif run` per
+# integration inside that same container. It is the quickest way to try AIF;
+# for one Deployment per integration, use the kind cluster (deploy/README.md).
+#
+# Open mode: nobody signs in and every request is the user `local` with every
+# role. The Factory therefore listens on its container's loopback only, and
+# the small `forward` container (nginx, passing TCP through) shares that
+# network and makes it reachable on 127.0.0.1 of this machine only, the way
+# `kubectl port-forward` does in the cluster. Do not publish it further.
+#
+# Environment (all optional):
+#   AIF_DIF_DIR        the DIF checkout (default ../dif)
+#   AIF_PORT           the local port (default 8080)
+#   ANTHROPIC_API_KEY  the assistant's credentials; without them it says it
+#                      is unavailable and the rest works
+
+name: aif
+
+services:
+  # The image aif:dev of the Dockerfile at the root. Built, never started:
+  # the image `aif` below is made from it.
+  factory-image:
+    image: aif:dev
+    build:
+      context: .
+    scale: 0
+
+  aif:
+    image: aif-standalone:dev
+    build:
+      context: .
+      dockerfile: deploy/compose/Dockerfile
+      additional_contexts:
+        factory: service:factory-image
+        dif-src: ${AIF_DIF_DIR:-../dif}
+    command:
+      # Loopback only: in open mode the Factory refuses any other address.
+      - --addr=127.0.0.1:8080
+      - --data=/data
+      - --web-dir=/app/web
+      # Two demo integrations, made and played on the first start only.
+      - --seed=ticker=/seed/ticker.dil
+      - --seed=orders=/seed/orders.dil
+    environment:
+      - ANTHROPIC_API_KEY
+    volumes:
+      - aif-data:/data
+      - ./deploy/seed/ticker.dil:/seed/ticker.dil:ro
+      - ./examples/orders.dil:/seed/orders.dil:ro
+    # The port of the forward, which shares this container's network.
+    ports:
+      - "127.0.0.1:${AIF_PORT:-8080}:8081"
+    healthcheck:
+      test: ["CMD", "/app/aif", "probe", "http://127.0.0.1:8080/api/health"]
+      interval: 5s
+      timeout: 3s
+      start_period: 60s
+      retries: 3
+    # Longer than the Factory's own orderly stop, which drains the runtimes.
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+  forward:
+    image: nginx:1.29-alpine
+    network_mode: service:aif
+    configs:
+      - source: forward
+        target: /etc/nginx/nginx.conf
+    depends_on:
+      aif:
+        condition: service_healthy
+        restart: true
+    restart: unless-stopped
+
+configs:
+  # A plain TCP pass-through from the container's port 8081 to the Factory on
+  # its loopback. TCP, not HTTP: the Host header, the event streams and the
+  # chat streams arrive as the browser sent them.
+  forward:
+    content: |
+      worker_processes 1;
+      error_log /dev/stderr warn;
+      events {}
+      stream {
+        server {
+          listen 8081;
+          proxy_pass 127.0.0.1:8080;
+          proxy_timeout 1h;
+        }
+      }
+
+volumes:
+  aif-data:
