@@ -243,8 +243,8 @@ test.describe('editing, saving and deploying', () => {
 		// Deploy version 2, confirmed; the tile shows it.
 		await versions.first().getByTestId('deploy-version').click();
 		const confirm = page.getByTestId('confirm-deploy-version');
-		// Orders is scalable: its instances are replaced one at a time.
-		await expect(confirm).toContainText('The instances are replaced one at a time with version 2');
+		// Orders starts with a timer, a singleton: the old instance stops before the new one starts.
+		await expect(confirm).toContainText('The running instance is replaced: the old one drains and stops');
 		await confirm.getByTestId('confirm').click();
 		await expect(versions.first().getByTestId('deployed-mark')).toBeVisible();
 

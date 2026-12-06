@@ -9,7 +9,7 @@ import { openFleet, tile } from './tiles.ts';
 type Summary = {
 	id: string;
 	desiredState: string;
-	replicas: { desired: number; ready: number };
+	replicas: { desired: number; ready: number; wanted?: number };
 	scaling?: { class: string; reason?: string; minReplicas: number; maxReplicas: number };
 };
 
@@ -40,9 +40,11 @@ test('each tile shows the scaling the Factory says, and nothing when it says non
 		if (summary.scaling.class === 'singleton') {
 			await expect(value).toHaveAttribute('aria-disabled', 'true');
 			if (summary.scaling.reason) await expect(control).toHaveAttribute('title', new RegExp(summary.scaling.reason.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
-		} else if (summary.desiredState === 'running') {
-			await expect(value).toHaveText(String(summary.replicas.desired));
-			await expect(value).toHaveAttribute('aria-valuemax', String(summary.scaling.maxReplicas));
+		} else {
+			// What it runs when it runs, kept across Stop and Play.
+			const wanted = summary.replicas.wanted ?? (summary.desiredState === 'running' ? summary.replicas.desired : undefined);
+			if (wanted !== undefined) await expect(value).toHaveText(String(wanted));
+			await expect(value).toHaveAttribute('aria-valuemax', String(Math.min(100, summary.scaling.maxReplicas)));
 		}
 	}
 
