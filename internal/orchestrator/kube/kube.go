@@ -111,6 +111,9 @@ type Orchestrator struct {
 	// integration, its spec hash and replicas: the informer's cache can lag
 	// behind it, and must not make an apply be skipped.
 	lastApplied map[string]string
+	// appliedTracing is the trace profile last applied to the Deployment of
+	// an integration.
+	appliedTracing map[string]string
 	// turns serialise the work on one integration: an apply, and the
 	// clean-up of its Secrets.
 	turns map[string]*sync.Mutex
@@ -185,8 +188,9 @@ func New(ctx context.Context, cfg Config) (*Orchestrator, error) {
 		learned:    make(map[string]*networkingv1.NetworkPolicy),
 		grantPorts: make(map[string]map[int][]int32),
 
-		lastApplied: make(map[string]string),
-		turns:       make(map[string]*sync.Mutex),
+		lastApplied:    make(map[string]string),
+		appliedTracing: make(map[string]string),
+		turns:          make(map[string]*sync.Mutex),
 	}
 	o.notifier = orchestrator.NewNotifier(o.instances)
 	o.cleaner = newCleaner(o)
@@ -410,8 +414,14 @@ func (o *Orchestrator) Restarts(spec orchestrator.Spec) string {
 	}
 	o.mu.Lock()
 	_, applied := o.lastApplied[spec.IntegrationID]
+	tracing, known := o.appliedTracing[spec.IntegrationID]
 	o.mu.Unlock()
 	if applied {
+		// A change of the trace profile rolls the pods, as a rollout of the
+		// version onto itself.
+		if known && tracing != orchestrator.ProfileOf(spec.Tracing) {
+			return "the runtime's trace profile changed"
+		}
 		return ""
 	}
 	live, err := o.deploys.Deployments(o.cfg.Namespace).Get(DeploymentName(spec.IntegrationID))
@@ -683,6 +693,7 @@ func (o *Orchestrator) applyDeployment(ctx context.Context, spec orchestrator.Sp
 	}
 	o.mu.Lock()
 	o.lastApplied[spec.IntegrationID] = key
+	o.appliedTracing[spec.IntegrationID] = orchestrator.ProfileOf(spec.Tracing)
 	o.mu.Unlock()
 	o.log.Info("deployment applied", "integration", spec.IntegrationID, "version", spec.Version, "replicas", spec.Replicas, "singleton", spec.Singleton)
 	return nil
@@ -765,6 +776,7 @@ func (o *Orchestrator) Delete(ctx context.Context, id string) error {
 	delete(o.grantPorts, id)
 	delete(o.applied, id)
 	delete(o.lastApplied, id)
+	delete(o.appliedTracing, id)
 	delete(o.tokens, id)
 	for name := range o.secrets {
 		if secretOf(name, id) {

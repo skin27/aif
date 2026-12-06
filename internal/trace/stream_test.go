@@ -90,6 +90,15 @@ func TestStreamAppends(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Once the follower reads every transition (a look without a status).
+	waitFor(t, "a look at every transition", func() bool {
+		for _, q := range r.asked() {
+			if strings.Contains(q, "after=") && !strings.Contains(q, "status=") {
+				return true
+			}
+		}
+		return false
+	})
 	r.add(execution("x.3", "m3", "intake", "completed", t0.Add(3*time.Second))...)
 	r.add(difTransition{ID: "y", Exec: "y", MessageID: "m4", Flow: "intake", Step: "other", Status: "completed", Time: t0},
 		difTransition{ID: "y-e", Exec: "y", MessageID: "m4", Flow: "intake", Status: "exchange.completed", Time: t0})

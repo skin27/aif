@@ -187,6 +187,13 @@ func TestProfileChangeRolls(t *testing.T) {
 		t.Errorf("Restarts of a deployment made before slice 5 = %q", r)
 	}
 
+	// The Factory that applied it says so too, before it applies the change.
+	if r := f.o.Restarts(changed); !strings.Contains(r, "trace profile") {
+		t.Errorf("Restarts after an apply = %q", r)
+	}
+	if r := f.o.Restarts(s); r != "" {
+		t.Errorf("Restarts of the applied profile = %q", r)
+	}
 	f.apply(changed)
 	if got := f.deployment("orders").Spec.Template.Annotations[TracingAnnotation]; got != "off" {
 		t.Errorf("annotation after the change = %q", got)
