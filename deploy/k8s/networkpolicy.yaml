@@ -1,0 +1,34 @@
+# Ingress to the Factory's pod: port 8080 (UI and API), and nothing else.
+#
+# What this covers. The workbench's MCP port 8090 is bound to 127.0.0.1, so
+# nothing outside the pod reaches it today, policy or not, and the Factory
+# reaches it over loopback, which a NetworkPolicy never filters. This policy
+# is the second wall: should the workbench ever listen on the pod's IP (a
+# changed argument, a later split into a pod of its own), other pods still
+# cannot reach 8090, or any port of this pod but 8080. A port-forward goes
+# through the kubelet, not the pod network, and is not affected.
+#
+# What it does not cover: who may call 8080. The API has no authentication
+# yet; any pod in the cluster that can reach the Service can use it.
+#
+# Each integration has a NetworkPolicy of its own, made by the Factory: its
+# monitor port 9090 from pods labelled app.kubernetes.io/name: aif-factory
+# only.
+#
+# A NetworkPolicy needs a network plugin that enforces it. kind's own
+# (kindnet) does from kind v0.24.0 on; with an older kind it is stored and
+# not enforced.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aif-factory
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: aif-factory
+  policyTypes: [Ingress]
+  ingress:
+    # From anywhere the cluster routes, to the UI and API only.
+    - ports:
+        - protocol: TCP
+          port: 8080

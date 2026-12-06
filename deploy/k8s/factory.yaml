@@ -1,0 +1,223 @@
+# The Factory: one pod with two containers.
+#
+# - aif: the Factory (API, UI, fleet, assistant) with the kubernetes
+#   orchestrator, which runs every integration as a Deployment in this
+#   namespace.
+# - workbench: a DIF runtime without flows, sandboxed, that validates, tests,
+#   traces and describes DIL documents for the Factory over MCP. It listens on
+#   127.0.0.1 only: only the containers of this pod can reach it.
+#
+# The runtime pods of the integrations never need this pod: they boot from
+# what Kubernetes holds. When it is down the fleet keeps running; the UI and
+# the API are away until it returns.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aif-factory
+  labels:
+    app.kubernetes.io/name: aif-factory
+spec:
+  # One Factory: SQLite on a ReadWriteOnce volume has one writer.
+  replicas: 1
+  # The old pod is gone before the new one starts, so that two Factories never
+  # share the database or both drive the fleet.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: aif-factory
+  template:
+    metadata:
+      labels:
+        # The integrations' NetworkPolicies let pods with this label, and no
+        # others, reach their monitor port 9090.
+        app.kubernetes.io/name: aif-factory
+    spec:
+      serviceAccountName: aif-factory
+      # The Factory talks to the Kubernetes API with this account's token.
+      automountServiceAccountToken: true
+      # Longer than the Factory's own orderly stop (HTTP 5 s, the assistant's
+      # turns 3 s, a last poll and flush).
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        # The data volume is made writable for this group.
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: aif
+          image: aif:dev
+          # The image is loaded into the cluster (kind load), never pulled.
+          imagePullPolicy: IfNotPresent
+          # The entrypoint is `aif serve`; these are its options.
+          args:
+            # All interfaces of the pod: it is reached through the Service.
+            # The API has no authentication, so --allow-remote says that this
+            # is meant; nothing outside the cluster reaches the Service (no
+            # Ingress), only a port-forward.
+            - --addr=0.0.0.0:8080
+            - --allow-remote
+            - --data=/data
+            - --web-dir=/app/web
+          env:
+            - name: AIF_ORCHESTRATOR
+              value: kubernetes
+            # Where the integrations go: this pod's namespace (also the default
+            # in a pod; written out so that it is plain).
+            - name: AIF_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            # The image of every runtime pod, loaded into kind like this one.
+            - name: AIF_RUNTIME_IMAGE
+              value: dif:dev
+            # Runtime pods are reached by their pod IP on port 9090 (the
+            # default in a pod).
+            - name: AIF_MONITOR_ACCESS
+              value: direct
+            # How long a deployed version may take to become ready before the
+            # Factory deploys the previous one again.
+            - name: AIF_ROLLOUT_DEADLINE
+              value: 2m
+            # The workbench in the container next to this one.
+            - name: AIF_WORKBENCH_URL
+              value: http://127.0.0.1:8090/mcp
+            - name: AIF_WORKBENCH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: aif-workbench-token
+                  key: token
+            # Leave room outside Go's heap within the memory limit.
+            - name: GOMEMLIMIT
+              value: 400MiB
+            # The assistant needs credentials for the Claude API; without them
+            # it reports itself unavailable and everything else works. To give
+            # them, add a Secret and uncomment:
+            # - name: ANTHROPIC_API_KEY
+            #   valueFrom:
+            #     secretKeyRef:
+            #       name: aif-anthropic
+            #       key: api-key
+          ports:
+            - name: http
+              containerPort: 8080
+          # /api/health answers once the Factory serves. Its start waits for
+          # the workbench (up to a minute) and loads the fleet, hence the
+          # long startup budget: 2 s x 60.
+          startupProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            periodSeconds: 2
+            failureThreshold: 60
+          # Out of the Service while it does not answer.
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 2
+          # Restarted when it stops answering for 30 s.
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            # The root file system is read-only; SQLite and Go may need a
+            # temporary directory.
+            - name: aif-tmp
+              mountPath: /tmp
+
+        # A plain second container, not a native sidecar (an init container
+        # with restartPolicy Always), which needs Kubernetes 1.29 or later.
+        - name: workbench
+          image: dif:dev
+          imagePullPolicy: IfNotPresent
+          args:
+            - run
+            # An empty directory of flows, watched: the workbench runs none
+            # and validates what it is sent.
+            - --dir
+            - /workbench/flows
+            - --watch
+            # MCP on loopback: reachable from this pod only.
+            - --mcp-address
+            - 127.0.0.1:8090
+            # Test, trace and the like run without access outside the process.
+            - --sandbox
+            # 64 MiB per MCP request: a document of 512 KiB as canonical JSON,
+            # escaped, fits.
+            - --max-bytes
+            - "67108864"
+          env:
+            # The bearer token of the MCP endpoint; the Factory sends the same.
+            - name: DIF_MCP_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: aif-workbench-token
+                  key: token
+            - name: GOMEMLIMIT
+              value: 800MiB
+          # No probes: the workbench listens on loopback only, and the kubelet
+          # probes the pod's IP. Its image has no shell for an exec probe.
+          # The Factory checks it: it waits for it when it starts, and reports
+          # the workbench unavailable (503) when it does not answer.
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            # Validating a large document takes CPU and memory for seconds.
+            limits:
+              cpu: "2"
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: workbench-flows
+              mountPath: /workbench/flows
+            # DIF's working directory: flow logs (logs/<flow>.log) and other
+            # relative paths land here.
+            - name: workbench-data
+              mountPath: /data
+            - name: workbench-tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: aif-data
+        - name: aif-tmp
+          emptyDir:
+            sizeLimit: 64Mi
+        - name: workbench-flows
+          emptyDir:
+            sizeLimit: 16Mi
+        - name: workbench-data
+          emptyDir:
+            sizeLimit: 256Mi
+        - name: workbench-tmp
+          emptyDir:
+            sizeLimit: 256Mi

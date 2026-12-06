@@ -1,0 +1,30 @@
+# The Factory in a cluster: apply with `kubectl apply -k deploy/k8s`.
+#
+# Not in here: the Secret aif-workbench-token. scripts/cluster-up makes it with
+# a random value, before this is applied, and never writes it to a file in the
+# repository. Elsewhere, make it yourself:
+#
+#   kubectl -n aif create secret generic aif-workbench-token --from-file=token=<file of 32+ random bytes>
+#
+# Nor what the Factory makes for each integration (a Deployment, Secrets, a
+# NetworkPolicy): the Factory finds those by their labels.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Everything below goes into this namespace; the Factory works in it only.
+namespace: aif
+
+# On every object, but not in selectors: a selector of the Deployment cannot
+# change once it exists.
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: aif
+    includeSelectors: false
+
+resources:
+  - namespace.yaml
+  - rbac.yaml
+  - pvc.yaml
+  - factory.yaml
+  - service.yaml
+  - networkpolicy.yaml

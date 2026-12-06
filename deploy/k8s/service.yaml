@@ -1,0 +1,17 @@
+# The Factory's UI and API inside the cluster. ClusterIP only: from outside,
+# `kubectl port-forward svc/aif-factory 18080:8080` (scripts/cluster-up does
+# that). No Ingress and no TLS in this slice.
+apiVersion: v1
+kind: Service
+metadata:
+  name: aif-factory
+  labels:
+    app.kubernetes.io/name: aif-factory
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: aif-factory
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

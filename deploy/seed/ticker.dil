@@ -1,0 +1,9 @@
+# Ticker: a timer that fires twice a second and logs what it makes. A timer
+# fires by itself, so the Factory classes this integration a singleton: a
+# second replica would fire every tick twice.
+
+flow ticker(name: "Ticker") {
+  timer:ticker(period: 500) as tick
+    -> setbody(language: "simple", expression: "tick ${body}") as make
+    -> log(showBody: true, showHeaders: false) as done
+}

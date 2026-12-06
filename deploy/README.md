@@ -1,0 +1,146 @@
+# AIF in Kubernetes
+
+The Factory in a local kind cluster, with every integration as a Deployment
+of its own: the setup of slice 4 and its demo.
+
+## From a clean machine
+
+You need:
+
+- **Docker**, running: Docker Desktop on Windows and macOS. Give it about
+  6 GB of memory; the cluster has three nodes.
+- **kind** v0.24.0 or later (`kind version`). Older releases create the
+  cluster too, but do not enforce NetworkPolicies, and may fail to load
+  images from Docker Desktop's containerd image store.
+- **kubectl**, of about the cluster's Kubernetes version.
+- **A checkout of DIF** next to this repository, at `../dif` (or anywhere,
+  with `AIF_DIF_DIR`): the runtime image is built from it.
+- **PowerShell** 5.1 or later on Windows, or a POSIX shell with **curl**
+  elsewhere. Every script comes in both: `scripts/<name>.ps1` and
+  `scripts/<name>.sh`.
+- **Go** and network access to the Go module proxy, only for the acceptance
+  test. The images are built inside Docker; they need network access to
+  Docker Hub, gcr.io, the npm registry and the Go module proxy.
+
+Then, from the repository root:
+
+```powershell
+scripts\cluster-up.ps1      # cluster, images, Factory; forwards http://127.0.0.1:18080
+scripts\cluster-seed.ps1    # the three demo integrations, running
+start http://127.0.0.1:18080
+```
+
+```sh
+scripts/cluster-up.sh
+scripts/cluster-seed.sh
+```
+
+The first `cluster-up` takes several minutes (images and nodes); later runs
+rebuild the images and roll the Factory onto them. To remove everything:
+`scripts/cluster-down` (the cluster, its volumes and every integration in
+it; the images stay in Docker).
+
+### The acceptance test
+
+With the cluster up and seeded or not (the test seeds what is missing):
+
+```sh
+AIF_CLUSTER_URL=http://127.0.0.1:18080 go test -tags cluster -count=1 -v -timeout 30m ./e2e/cluster/
+```
+
+```powershell
+$env:AIF_CLUSTER_URL = 'http://127.0.0.1:18080'; go test -tags cluster -count=1 -v -timeout 30m ./e2e/cluster/
+```
+
+It plays the demo against the cluster: three integrations are three
+Deployments; the receiver scaled to three pods, messages sent to each pod
+directly, and the tile's count rising by exactly their sum; a pod deleted,
+replaced, with no count going down; a version that cannot start, reverted,
+with the reason; the Factory's pod deleted while the runtimes count on, and
+the Factory back with the same fleet and totals; the timer refusing a second
+replica (409, `singleton`). It uses kubectl, with the context
+`AIF_CLUSTER_CONTEXT` (default `kind-aif`, never the current one: it deletes
+pods) and the namespace `AIF_NAMESPACE` (default `aif`). It needs the
+restarting forward of `cluster-up`, since it deletes the pod a plain
+`kubectl port-forward` would be bound to.
+
+## The pieces
+
+| Piece | What it is |
+|---|---|
+| `../Dockerfile` | `aif:dev`: the web UI built with Node, the Factory built as a static Go binary, in distroless static as UID 65532, the UI at `/app/web`. Entrypoint `aif serve`; the manifest gives the options. |
+| `dif/Dockerfile` | `dif:dev`, the DIF runtime, built from the DIF checkout as context. DIF's own Dockerfile does not build at its commit 7a8e705 (the comment in the file says why); this is it with that fixed. `AIF_DIF_DOCKERFILE=../dif/Dockerfile` selects DIF's own once it builds. |
+| `kind/cluster.yaml` | The cluster `aif`: one control plane, two workers, so that the pods of a scaled integration can land on different nodes. |
+| `k8s/` | The Factory, applied with `kubectl apply -k deploy/k8s`. |
+| `k8s/namespace.yaml` | The namespace `aif`, with Pod Security Admission at `restricted`: the Factory's pod and every runtime pod must run as non-root, without privilege escalation, with all capabilities dropped. |
+| `k8s/rbac.yaml` | The ServiceAccount `aif-factory` and its Role, in the namespace only: Deployments, pods (read; delete for the acceptance test), the pod proxy, Secrets, NetworkPolicies, events. |
+| `k8s/pvc.yaml` | 1 GiB for the Factory's SQLite database at `/data`. |
+| `k8s/factory.yaml` | The Factory's Deployment: one replica, `Recreate`; the container `aif` (the kubernetes orchestrator, the runtime image `dif:dev`, the workbench at `http://127.0.0.1:8090/mcp`) and the container `workbench` (DIF, sandboxed, MCP on loopback). Both read the token from the Secret `aif-workbench-token`. |
+| `k8s/service.yaml` | The ClusterIP Service `aif-factory`, port 8080. |
+| `k8s/networkpolicy.yaml` | Ingress to the Factory's pod on 8080 only. The comment says what it covers: the workbench is on loopback anyway. |
+| `seed/` | Two of the three demo integrations; the third is `examples/orders.dil`. |
+| `../scripts/cluster-up` | Creates the cluster, builds and loads both images, makes the workbench token, applies `k8s/`, waits for the Factory, starts the forward. |
+| `../scripts/cluster-forward` | The forward to `127.0.0.1:18080`, which starts `kubectl port-forward` again whenever the Factory's pod is replaced. `cluster-up` runs it in the background and keeps its process id in `aif-cluster-forward.pid` in the temporary directory; its log is next to it. |
+| `../scripts/cluster-seed` | Creates and plays the demo integrations through the API. |
+| `../scripts/cluster-down` | Stops the forward, deletes the cluster. |
+| `../e2e/cluster/` | The acceptance test (build tag `cluster`). |
+
+The demo integrations:
+
+| Id | Source | Class |
+|---|---|---|
+| `ticker` | `seed/ticker.dil`: a timer, twice a second | singleton |
+| `receiver` | `seed/receiver.dil`: an AS2 listener on plain HTTP, port 9002 | scalable; it idles, since nothing reaches it but a port-forward |
+| `orders` | `examples/orders.dil`: four flows fed by a timer | singleton |
+
+What the Factory makes for each integration (a Deployment `aif-<id>`, an
+immutable Secret `aif-<id>-v<version>` per version, a NetworkPolicy
+`aif-<id>`) is not in these manifests: the Factory renders and applies it,
+and finds it again by its labels (`aif.dev/managed-by: aif`).
+
+## Living with it
+
+- **Logs:** `kubectl -n aif logs deploy/aif-factory -c aif` (or `-c
+  workbench`); a runtime: `kubectl -n aif logs deploy/aif-<id>`. Why a pod
+  does not start: `kubectl -n aif get events --sort-by=.lastTimestamp`.
+- **A new DIF:** `cluster-up` rebuilds and loads `dif:dev`, but runtime pods
+  that run keep the image they started with (the tag does not change) until
+  they are replaced: by a deploy, a scale up, or `kubectl -n aif rollout
+  restart deploy/aif-<id>`. The workbench is in the Factory's pod and is
+  restarted with it.
+- **The workbench token** is made once and kept. To change it: `kubectl -n
+  aif delete secret aif-workbench-token`, then `cluster-up` again.
+- **The assistant** needs credentials for the Claude API. Without them it
+  says it is unavailable and the rest works. To give them, make a Secret
+  (`kubectl -n aif create secret generic aif-anthropic --from-file=api-key=<file>`)
+  and uncomment `ANTHROPIC_API_KEY` in `k8s/factory.yaml`.
+- **The forward** stops by itself when the cluster is deleted. Another port:
+  `cluster-up -Port 18081` (PowerShell) or `AIF_PORT=18081` (sh).
+
+## Known limits
+
+- **No Ingress and no TLS.** The Factory is reached through a port-forward
+  only. Its API has no authentication: any pod in the cluster that reaches
+  the Service can use it.
+- **No inbound Services for integrations yet.** A listener in an integration
+  (`https`, `rest`, `as2`, ...) is reachable only through a port-forward to
+  one of its pods.
+- **No HTTPS listeners in integrations yet.** DIF's `https` and `rest`
+  sources need a server identity (a PKCS#12 keystore and its password), and
+  an integration's Secret holds only its document and `service.json`. A
+  runtime with such a source exits at startup (which the acceptance test uses
+  for its version that cannot start). That is why the demo's listener is an
+  AS2 source, which serves plain HTTP without an identity.
+- **NetworkPolicies need a plugin that enforces them** (kindnet from kind
+  v0.24.0, Calico, Cilium, ...). Where one is enforced, each integration's
+  monitor port admits the Factory's pods only, which also shuts out the API
+  server's pod proxy: a Factory that runs outside the cluster with
+  `--monitor-access proxy` cannot poll runtimes whose policy is enforced.
+- **One Factory.** SQLite on a ReadWriteOnce volume: one replica, replaced
+  with `Recreate`. While it is away the integrations run and count on, and
+  the UI and API are away.
+- **Base images are pinned by tag, not by digest.** Pin them before
+  production (the Dockerfiles say where).
+- **The workbench is a plain second container**, not a native sidecar, so
+  that the manifest works on Kubernetes older than 1.29; it has no probes,
+  since it listens on loopback only.

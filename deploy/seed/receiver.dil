@@ -1,0 +1,17 @@
+# Receiver: a listener for documents posted over HTTP (AS2, plain, on port
+# 9002). Its only source waits to be called, so the Factory classes it
+# scalable: any number of replicas may take requests side by side.
+#
+# It is AS2 and not the https source because DIF's https and rest sources need
+# a server identity (a PKCS#12 keystore), which an integration cannot carry in
+# this slice. The as2 source serves plain HTTP when it has none. An unsigned,
+# unencrypted AS2 message is an HTTP POST with the headers AS2-From and AS2-To.
+#
+# No Service exposes it in this slice: it idles until something reaches a pod
+# directly, as the cluster acceptance test does through a port-forward.
+
+flow receiver(name: "Document receiver") {
+  as2(serverPortNumber: 9002, requestUriPattern: "/receive") as receive
+    -> setheader(name: "received", language: "constant", value: "true") as mark
+    -> log(showBody: false, showHeaders: false) as done
+}
