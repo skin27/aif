@@ -41,6 +41,11 @@ type Spec struct {
 	// sorted by kind and target (see SortGrants). Empty grants nothing. Like
 	// Source, they never change for a version.
 	Grants []Grant
+	// Tracing is the integration's trace profile: TraceOff, TraceMarked or
+	// TraceAll ("" is TraceAll). A runtime records DIF's message history as
+	// it says, in a directory of its own instance. A change of it replaces
+	// the instances, as a change of grants does.
+	Tracing string
 }
 
 // Restarting is implemented by an orchestrator that replaces the running

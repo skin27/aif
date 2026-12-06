@@ -29,18 +29,20 @@ func writeArtefact(dir string, version int, source string) (string, error) {
 	return path, nil
 }
 
-// serviceConfig is the runtime's service.json: its document, and the
-// grants of DIF's sandbox. The monitor listener, the log format and the
-// drain budget are given as flags.
+// serviceConfig is the runtime's service.json: its document, the grants of
+// DIF's sandbox, and its channels: the directory of its channel journal and
+// message history, and the history as the trace profile says. The monitor
+// listener, the log format and the drain budget are given as flags.
 type serviceConfig struct {
-	Files       []string            `json:"files"`
-	Permissions map[string][]string `json:"permissions"`
+	Files       []string                     `json:"files"`
+	Permissions map[string][]string          `json:"permissions"`
+	Channels    *orchestrator.ChannelsConfig `json:"channels,omitempty"`
 }
 
 // renderConfig renders the service.json of a runtime of the document at
-// path, granted grants and nothing more.
-func renderConfig(path string, grants []orchestrator.Grant) ([]byte, error) {
-	raw, err := json.MarshalIndent(serviceConfig{Files: []string{path}, Permissions: orchestrator.Permissions(grants)}, "", "  ")
+// path, granted grants and nothing more, with its channels (nil: none).
+func renderConfig(path string, grants []orchestrator.Grant, channels *orchestrator.ChannelsConfig) ([]byte, error) {
+	raw, err := json.MarshalIndent(serviceConfig{Files: []string{path}, Permissions: orchestrator.Permissions(grants), Channels: channels}, "", "  ")
 	if err != nil {
 		return nil, fmt.Errorf("render service.json: %w", err)
 	}
@@ -48,13 +50,14 @@ func renderConfig(path string, grants []orchestrator.Grant) ([]byte, error) {
 }
 
 // writeConfig puts the service.json of a version next to its document, at
-// <dir>/v<N>/service.json, and returns its absolute path.
-func writeConfig(dir string, version int, document string, grants []orchestrator.Grant) (string, error) {
+// <dir>/v<N>/service.json, and returns its absolute path. It holds the trace
+// profile too, so that it is written again when the profile changes.
+func writeConfig(dir string, version int, document string, grants []orchestrator.Grant, channels *orchestrator.ChannelsConfig) (string, error) {
 	path, err := versionFile(dir, version, "service.json")
 	if err != nil {
 		return "", err
 	}
-	raw, err := renderConfig(document, grants)
+	raw, err := renderConfig(document, grants, channels)
 	if err != nil {
 		return "", err
 	}

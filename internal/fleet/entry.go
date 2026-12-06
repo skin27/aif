@@ -47,6 +47,8 @@ type entry struct {
 	// auto is the autoscaling of the integration and what the autoscaler
 	// needs to decide (see autoscale.go).
 	auto autoState
+	// tracing is the integration's trace profile.
+	tracing string
 }
 
 // instance is one run of a runtime instance: what the orchestrator says of
@@ -56,6 +58,9 @@ type instance struct {
 	probe probe
 	flows map[string]runtime.Flow // its last answer by flow id; nil while it does not answer
 	last  map[string]*counts      // the last counts seen per flow, in this run
+	// history is the state of its message history in its last answer; nil
+	// when it keeps none or did not answer.
+	history *runtime.HistoryStatus
 	// turn is held by the one poll that asks the instance now; see poll.
 	turn chan struct{}
 }
@@ -69,6 +74,7 @@ func newEntry(in store.Integration) *entry {
 		caps:      make(map[int]manifest),
 		instances: make(map[string]*instance),
 		auto:      autoState{settings: store.DefaultAutoscale()},
+		tracing:   store.DefaultTraceProfile,
 		rollout:   rolloutOf(in.Rollout),
 		// A rollout that progressed when the Factory stopped is judged anew.
 		resumed:     in.Rollout != nil && in.Rollout.Phase == store.RolloutProgressing,
@@ -288,6 +294,7 @@ func (f *Fleet) detail(e *entry, now time.Time) Detail {
 	if m, ok := e.manifestOf(e.in.Version); ok {
 		d.Grants = slices.Clone(m.grants)
 	}
+	d.Tracing = e.tracingView()
 	instances := e.sortedInstances()
 	for k := range e.totals {
 		if k.version != e.in.Version {

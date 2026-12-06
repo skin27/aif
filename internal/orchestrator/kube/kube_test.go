@@ -546,14 +546,14 @@ func TestSecretCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.o.cleaner.mark("orders")
-	want := "aif-orders-v1 aif-orders-v4 aif-orders-v5 orders-tls"
+	want := "aif-orders-tokens aif-orders-v1 aif-orders-v4 aif-orders-v5 orders-tls"
 	f.waitFor("old secrets deleted", func() bool { return strings.Join(secretNames(t, f), " ") == want })
 
 	// When the old pod is gone, its version's Secret goes too.
 	if err := f.client.CoreV1().Pods(ns).Delete(ctx, "aif-orders-old", metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	want = "aif-orders-v4 aif-orders-v5 orders-tls"
+	want = "aif-orders-tokens aif-orders-v4 aif-orders-v5 orders-tls"
 	f.waitFor("the secret of the replaced version deleted", func() bool { return strings.Join(secretNames(t, f), " ") == want })
 
 	// Going back to version 2 makes its Secret again.
@@ -578,7 +578,7 @@ func TestDeleteLeavesNothing(t *testing.T) {
 	if _, err := f.client.NetworkingV1().NetworkPolicies(ns).Get(ctx, "aif-orders", metav1.GetOptions{}); err == nil {
 		t.Error("the network policy is still there")
 	}
-	if got := strings.Join(secretNames(t, f), " "); got != "aif-billing-v1" {
+	if got := strings.Join(secretNames(t, f), " "); got != "aif-billing-tokens aif-billing-v1" {
 		t.Errorf("secrets after delete = %s", got)
 	}
 	// Deleting what is gone is no error, and applying again makes it anew.

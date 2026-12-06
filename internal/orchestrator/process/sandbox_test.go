@@ -46,7 +46,7 @@ var wantPermissions = map[string][]string{
 }
 
 func TestRenderConfig(t *testing.T) {
-	raw, err := renderConfig("/data/v3/integration.dil", fixtureGrants(t))
+	raw, err := renderConfig("/data/v3/integration.dil", fixtureGrants(t), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func TestRenderConfig(t *testing.T) {
 	}
 
 	// Nothing granted is a sandbox that grants nothing, never no policy.
-	raw, err = renderConfig("/d/integration.dil", nil)
+	raw, err = renderConfig("/d/integration.dil", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

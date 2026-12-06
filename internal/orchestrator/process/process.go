@@ -97,6 +97,10 @@ type Orchestrator struct {
 	ctx    context.Context // the supervisors' context
 	closed bool
 	units  map[string]*unit
+	// tokens are the runtime tokens of each integration, made when first
+	// needed and kept in memory only: a runtime gets them in its
+	// environment, the trace router from RuntimeTokens.
+	tokens map[string]orchestrator.Tokens
 }
 
 var _ orchestrator.Orchestrator = (*Orchestrator)(nil)
@@ -153,6 +157,7 @@ func New(cfg Config) (*Orchestrator, error) {
 		notifierCancel: notifierCancel,
 		notifierDone:   make(chan struct{}),
 		units:          make(map[string]*unit),
+		tokens:         make(map[string]orchestrator.Tokens),
 	}
 	o.notifier = orchestrator.NewNotifier(o.instances)
 	go func() {
@@ -194,6 +199,25 @@ func (o *Orchestrator) Apply(ctx context.Context, spec orchestrator.Spec) error 
 	}
 	u.want(spec)
 	return nil
+}
+
+var _ orchestrator.TokenSource = (*Orchestrator)(nil)
+
+// RuntimeTokens implements orchestrator.TokenSource: the tokens of an
+// integration's runtime, made when first needed, kept in memory.
+func (o *Orchestrator) RuntimeTokens(_ context.Context, integrationID string) (orchestrator.Tokens, error) {
+	return o.tokensOf(integrationID), nil
+}
+
+func (o *Orchestrator) tokensOf(id string) orchestrator.Tokens {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	t, ok := o.tokens[id]
+	if !ok {
+		t = orchestrator.NewTokens()
+		o.tokens[id] = t
+	}
+	return t
 }
 
 // unitDir is the name of the directory of an integration under Config.Dir.

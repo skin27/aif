@@ -1,0 +1,28 @@
+{
+  "files": [
+    "/data/runtimes/i-orders/v3/integration.dil"
+  ],
+  "permissions": {
+    "env": [
+      "DIF_TRUSTSTORE_PASSWORD"
+    ],
+    "fs.read": [
+      "security/outbound-truststore.p12"
+    ],
+    "fs.write": [
+      "out/rates"
+    ],
+    "net.connect": [
+      "api.example.com:443"
+    ]
+  },
+  "channels": {
+    "directory": "/data/runtimes/i-orders/channels",
+    "history": {
+      "record": "all",
+      "maxBytes": 536870912,
+      "retention": 86400000,
+      "maxValueBytes": 262144
+    }
+  }
+}

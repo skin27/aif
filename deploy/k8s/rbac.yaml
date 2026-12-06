@@ -27,8 +27,13 @@ rules:
   - apiGroups: [""]
     resources: ["pods/proxy"]
     verbs: ["get"]
-  # One immutable Secret per version: the DIL document and service.json.
-  # Immutable, so never updated: a new version is a new Secret.
+  # One immutable Secret per version: the DIL document and service.json
+  # (with the trace profile; made again when it changes). And one immutable
+  # Secret per integration, aif-<id>-tokens: the runtime's inspect and replay
+  # tokens, made once, read by the Factory to reach the runtime's message
+  # history and replay, referenced by the Deployment's environment, deleted
+  # with the integration. Immutable, so never updated: a new version is a new
+  # Secret.
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["get", "list", "create", "delete"]

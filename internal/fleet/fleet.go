@@ -213,6 +213,10 @@ func (f *Fleet) Load(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("load fleet: %w", err)
 	}
+	profiles, err := f.cfg.Runtime.TraceProfiles(ctx)
+	if err != nil {
+		return fmt.Errorf("load fleet: %w", err)
+	}
 	now := f.now()
 
 	f.mu.Lock()
@@ -223,6 +227,9 @@ func (f *Fleet) Load(ctx context.Context) error {
 			e.auto.settings = a
 			// The cooldown counts from the last step, also across a restart.
 			e.auto.wantedAt = a.StepAt
+		}
+		if p, ok := profiles[in.ID]; ok && store.ValidTraceProfile(p) {
+			e.tracing = p
 		}
 		f.entries[in.ID] = e
 	}
@@ -347,6 +354,9 @@ type Monitor struct {
 	Instance string
 	Version  int    // the version it runs
 	URL      string // the base URL of its monitor port
+	// StartedAt is when its current run started: another time is another
+	// run, whose counts and in-memory state started again.
+	StartedAt time.Time
 }
 
 // Monitors returns the monitor ports of the instances of an integration that
@@ -361,7 +371,7 @@ func (f *Fleet) Monitors(id string) ([]Monitor, error) {
 	out := []Monitor{}
 	for _, in := range e.sortedInstances() {
 		if pollable(in.orch) {
-			out = append(out, Monitor{Instance: in.orch.ID, Version: in.orch.Version, URL: in.orch.MonitorURL})
+			out = append(out, Monitor{Instance: in.orch.ID, Version: in.orch.Version, URL: in.orch.MonitorURL, StartedAt: in.orch.StartedAt})
 		}
 	}
 	return out, nil
@@ -658,7 +668,7 @@ func (f *Fleet) apply(ctx context.Context, id string) {
 	}
 	in := e.in
 	run := in.Desired == store.DesiredRunning && !f.draining
-	spec := orchestrator.Spec{IntegrationID: id, Version: in.Version, Singleton: e.scalingOf(in.Version).Class == ClassSingleton}
+	spec := orchestrator.Spec{IntegrationID: id, Version: in.Version, Singleton: e.scalingOf(in.Version).Class == ClassSingleton, Tracing: e.tracing}
 	// The runtime is granted the capabilities of its version's manifest, and
 	// a version that needs what cannot be granted does not run: one deployed
 	// before the sandbox, or created so, reads failed with the reason.

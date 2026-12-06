@@ -39,6 +39,9 @@ const (
 	// its version's Secret grants (see GrantsHash): pods are replaced when
 	// they change, as the Secret they mount is immutable.
 	GrantsAnnotation = "aif.dev/grants"
+	// TracingAnnotation on a pod template is the trace profile its
+	// version's Secret records: pods are replaced when it changes.
+	TracingAnnotation = "aif.dev/tracing"
 )
 
 // GrantsHash is the hash of the permissions grants render to.
@@ -76,9 +79,19 @@ var runArgs = []string{"run", "--config", configDir + "/service.json", sandboxFl
 // sandboxFlag is the flag that runs DIF in its sandbox.
 const sandboxFlag = "--sandbox"
 
+// channelsDir is the directory of the runtime's channels: its channel
+// journal and its message history, in the emptyDir at /data, so that the
+// history dies with the pod.
+const channelsDir = dataDir + "/channels"
+
+// journalRoom is the room the emptyDir leaves for the channel journal and
+// the rest of the working directory above the message history's maxBytes.
+const journalRoom = 512 << 20
+
 // dataLimit bounds the emptyDir at /data: the runtime's working directory,
-// where its history and channel journal go.
-var dataLimit = resource.MustParse("1Gi")
+// where its history and channel journal go. It stays above the history's
+// maxBytes plus the journal, or the kubelet evicts the pod.
+var dataLimit = *resource.NewQuantity(orchestrator.HistoryMaxBytes+journalRoom, resource.BinarySI)
 
 // idPattern is what an integration id must be to name the resources of it:
 // the ids of the API, which are DNS labels short enough for "aif-" and
@@ -91,6 +104,16 @@ func DeploymentName(id string) string { return "aif-" + id }
 
 // SecretName is the name of the Secret of a version.
 func SecretName(id string, version int) string { return fmt.Sprintf("aif-%s-v%d", id, version) }
+
+// TokenSecretName is the name of the Secret of an integration's runtime
+// tokens.
+func TokenSecretName(id string) string { return "aif-" + id + "-tokens" }
+
+// The keys of the token Secret.
+const (
+	tokenKeyInspect = "inspect"
+	tokenKeyReplay  = "replay"
+)
 
 // labels are the labels of the resources of a version of an integration.
 func labels(id string, version int) map[string]string {
@@ -106,10 +129,18 @@ func selector(id string) map[string]string {
 // of DIF's sandbox: exactly the capabilities of the version, never absent
 // (an empty map grants nothing).
 type serviceConfig struct {
-	Files           []string            `json:"files"`
-	MonitorAddress  string              `json:"monitorAddress"`
-	ShutdownTimeout string              `json:"shutdownTimeout"`
-	Permissions     map[string][]string `json:"permissions"`
+	Files           []string                     `json:"files"`
+	MonitorAddress  string                       `json:"monitorAddress"`
+	ShutdownTimeout string                       `json:"shutdownTimeout"`
+	Permissions     map[string][]string          `json:"permissions"`
+	Channels        *orchestrator.ChannelsConfig `json:"channels,omitempty"`
+}
+
+// ConfigKey is what the version's Secret is made of besides its document:
+// the hash of its grants and its trace profile. A Secret made with another
+// key is made again.
+func ConfigKey(grants []orchestrator.Grant, tracing string) string {
+	return GrantsHash(grants) + "/" + orchestrator.ProfileOf(tracing)
 }
 
 // documentName is the file name of a version's document: its extension
@@ -118,14 +149,17 @@ func documentName(source string) string { return "integration" + orchestrator.Ex
 
 // RenderSecret renders the immutable Secret of a version: its document and
 // the runtime's service.json, which grants the runtime the version's
-// capabilities in DIF's sandbox and nothing more.
+// capabilities in DIF's sandbox and nothing more, and records the message
+// history as the integration's trace profile says, in the pod's emptyDir.
 func RenderSecret(namespace string, spec orchestrator.Spec) (*corev1.Secret, error) {
 	doc := documentName(spec.Source)
+	channels := orchestrator.Channels(channelsDir, spec.Tracing)
 	config, err := json.MarshalIndent(serviceConfig{
 		Files:           []string{configDir + "/" + doc},
 		MonitorAddress:  "0.0.0.0:" + strconv.Itoa(MonitorPort),
 		ShutdownTimeout: shutdownTimeout,
 		Permissions:     orchestrator.Permissions(spec.Grants),
+		Channels:        &channels,
 	}, "", "  ")
 	if err != nil {
 		return nil, fmt.Errorf("render service.json: %w", err)
@@ -145,6 +179,31 @@ func RenderSecret(namespace string, spec orchestrator.Spec) (*corev1.Secret, err
 			"service.json": append(config, '\n'),
 		},
 	}, nil
+}
+
+// RenderTokenSecret renders the Secret of an integration's runtime tokens:
+// made once, read by the Factory, referenced by the Deployment's
+// environment, deleted with the integration. The tokens are in no database.
+func RenderTokenSecret(namespace, id string, t orchestrator.Tokens) *corev1.Secret {
+	immutable := true
+	return &corev1.Secret{
+		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      TokenSecretName(id),
+			Namespace: namespace,
+			Labels:    selector(id),
+		},
+		Immutable: &immutable,
+		Type:      corev1.SecretTypeOpaque,
+		Data:      map[string][]byte{tokenKeyInspect: []byte(t.Inspect), tokenKeyReplay: []byte(t.Replay)},
+	}
+}
+
+// tokenEnv is an environment variable of the runtime read from a key of the
+// token Secret.
+func tokenEnv(name, id, key string) *corev1ac.EnvVarApplyConfiguration {
+	return corev1ac.EnvVar().WithName(name).WithValueFrom(corev1ac.EnvVarSource().
+		WithSecretKeyRef(corev1ac.SecretKeySelector().WithName(TokenSecretName(id)).WithKey(key)))
 }
 
 // RenderDeployment renders the Deployment of an integration as it is
@@ -180,8 +239,11 @@ func RenderDeployment(namespace, image string, spec orchestrator.Spec) (*appsv1a
 		WithResources(corev1ac.ResourceRequirements().
 			WithRequests(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m"), corev1.ResourceMemory: resource.MustParse("64Mi")}).
 			WithLimits(corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("256Mi")})).
-		// Leave room outside Go's managed heap within the memory limit.
-		WithEnv(corev1ac.EnvVar().WithName("GOMEMLIMIT").WithValue("192MiB")).
+		// Leave room outside Go's managed heap within the memory limit. The
+		// runtime's tokens come from the integration's token Secret.
+		WithEnv(corev1ac.EnvVar().WithName("GOMEMLIMIT").WithValue("192MiB"),
+			tokenEnv(orchestrator.InspectTokenEnv, id, tokenKeyInspect),
+			tokenEnv(orchestrator.ReplayTokenEnv, id, tokenKeyReplay)).
 		WithSecurityContext(corev1ac.SecurityContext().
 			WithAllowPrivilegeEscalation(false).
 			WithReadOnlyRootFilesystem(true).
@@ -212,7 +274,7 @@ func RenderDeployment(namespace, image string, spec orchestrator.Spec) (*appsv1a
 			WithStrategy(strategy).
 			WithTemplate(corev1ac.PodTemplateSpec().
 				WithLabels(labels(id, version)).
-				WithAnnotations(map[string]string{GrantsAnnotation: GrantsHash(spec.Grants)}).
+				WithAnnotations(map[string]string{GrantsAnnotation: GrantsHash(spec.Grants), TracingAnnotation: orchestrator.ProfileOf(spec.Tracing)}).
 				WithSpec(pod)))
 	raw, err := json.Marshal(d)
 	if err != nil {
