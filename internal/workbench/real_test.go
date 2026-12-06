@@ -149,7 +149,12 @@ func TestRealEditChangesOneLine(t *testing.T) {
 		"string":     {Op: dil.OpSetOption, Flow: "review", Step: "approve", Option: "value", Value: dil.StringLiteral(`no "way" <&>`)},
 		"new option": {Op: dil.OpSetOption, Flow: "fulfil", Step: "done", Option: "level", Value: dil.StringLiteral("loud")},
 		"removed":    {Op: dil.OpRemoveOption, Flow: "fulfil", Step: "done", Option: "showHeaders"},
+		"line separators": {Op: dil.OpSetOption, Flow: "review", Step: "approve", Option: "value",
+			Value: dil.StringLiteral("a\u2028b\u2029\x01\\\"")},
+		"line breaks and controls": {Op: dil.OpSetOption, Flow: "review", Step: "approve", Option: "value",
+			Value: dil.StringLiteral("a\u2028b\x01\b\f\n\r\t\x1b\x7f\\\"")},
 	}
+	multiline := map[string]bool{"line breaks and controls": true}
 	for name, e := range edits {
 		t.Run(name, func(t *testing.T) {
 			edited, err := dil.Apply(doc, []dil.Edit{e})
@@ -160,6 +165,16 @@ func TestRealEditChangesOneLine(t *testing.T) {
 			text, err := l.Convert(ctx, string(json1), "dil")
 			if err != nil {
 				t.Fatal(err)
+			}
+			json2, err := l.Convert(ctx, text, "json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if json2 != string(json1) {
+				t.Errorf("the edited JSON is not canonical:\n%s\nDIF's:\n%s", json1, json2)
+			}
+			if multiline[name] {
+				return // DIF prints a value with line breaks over several lines
 			}
 			a, b := strings.Split(original, "\n"), strings.Split(text, "\n")
 			if len(a) != len(b) {
@@ -174,13 +189,6 @@ func TestRealEditChangesOneLine(t *testing.T) {
 			}
 			if changed != 1 {
 				t.Errorf("%d lines changed, want 1", changed)
-			}
-			json2, err := l.Convert(ctx, text, "json")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if json2 != string(json1) {
-				t.Errorf("the edited JSON is not canonical:\n%s\nDIF's:\n%s", json1, json2)
 			}
 		})
 	}

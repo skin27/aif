@@ -46,12 +46,15 @@ func TestDecodeRefuses(t *testing.T) {
 
 func TestStringLiteral(t *testing.T) {
 	tests := map[string]string{
-		`plain`:      `"plain"`,
-		`a"b\c`:      `"a\"b\\c"`,
-		"<&>":        `"<&>"`,
-		"line\nnext": `"line\nnext"`,
-		"\x01":       `"\u0001"`,
-		"\xff":       `"` + "�" + `"`,
+		`plain`:           `"plain"`,
+		`a"b\c`:           `"a\"b\\c"`,
+		"<&>":             `"<&>"`,
+		"line\nnext":      `"line\nnext"`,
+		"\x01":            `"\u0001"`,
+		"\x1b\b\f\r\t":    `"\u001b\u0008\u000c\r\t"`,
+		"a\u2028b\u2029c": "\"a\u2028b\u2029c\"",
+		"\x7f é ☃":        "\"\x7f é ☃\"",
+		"\xff":            `"` + "�" + `"`,
 	}
 	for in, want := range tests {
 		if got := string(StringLiteral(in)); got != want {

@@ -344,17 +344,33 @@ func (n *Node) Compact() json.RawMessage {
 	return b.Bytes()
 }
 
-// StringLiteral is the JSON literal of a string as DIF writes one: the
-// escapes of encoding/json, without escaping <, > and &.
+// StringLiteral is the JSON literal of a string as DIF writes one in
+// canonical DIL JSON: only what JSON requires is escaped, the quote, the
+// backslash and the control characters (\n, \r and \t short, the rest,
+// backspace and form feed too, as \u00XX); <, >, &, U+2028 and U+2029 are
+// written as they are. A real workbench checks this byte for byte.
+// Invalid UTF-8 becomes U+FFFD.
 func StringLiteral(s string) []byte {
-	var b bytes.Buffer
-	enc := json.NewEncoder(&b)
-	enc.SetEscapeHTML(false)
-	if !utf8.ValidString(s) {
-		s = string([]rune(s)) // invalid bytes become U+FFFD, as encoding/json does
+	const hex = "0123456789abcdef"
+	b := make([]byte, 0, len(s)+2)
+	b = append(b, '"')
+	for _, r := range s { // ranging decodes invalid bytes as U+FFFD
+		switch {
+		case r == '"' || r == '\\':
+			b = append(b, '\\', byte(r))
+		case r == '\n':
+			b = append(b, '\\', 'n')
+		case r == '\r':
+			b = append(b, '\\', 'r')
+		case r == '\t':
+			b = append(b, '\\', 't')
+		case r < 0x20:
+			b = append(b, '\\', 'u', '0', '0', hex[r>>4], hex[r&0xf])
+		default:
+			b = utf8.AppendRune(b, r)
+		}
 	}
-	_ = enc.Encode(s) // a string always encodes
-	return bytes.TrimSuffix(b.Bytes(), []byte("\n"))
+	return append(b, '"')
 }
 
 // newScalar returns a scalar node of a literal.
