@@ -11,8 +11,25 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Whether the Factory is up. */
+        /** Whether the Factory is up. Needs no credentials. */
         get: operations["getHealth"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Who the request is from: the Factory's mode, whether the request is authenticated, its user and its roles. It needs no credentials and never answers 401. Without a valid session or token (an invalid token included) it answers `authenticated: false`, without a user and with no roles; the web UI then offers `/auth/login`. In `open` mode a request without a token is the user `local` with every role. With a token, the roles are the token's. */
+        get: operations["getSession"];
         put?: never;
         post?: never;
         delete?: never;
@@ -31,7 +48,7 @@ export interface paths {
         /** Every integration, sorted by name. */
         get: operations["listIntegrations"];
         put?: never;
-        /** Creates an integration with version 1 from a DIL document. It is created stopped. The document is validated first: one that does not pass is refused with 422 and its diagnostics. A runtime can still refuse a valid document when it starts (a port in use, a system it cannot reach); the integration then reads `failed` with the reason. */
+        /** Creates an integration with version 1 from a DIL document. It is created stopped. The document is validated first: one that does not pass is refused with 422 and its diagnostics. A runtime can still refuse a valid document when it starts (a port in use, a system it cannot reach); the integration then reads `failed` with the reason. A document that needs a capability the sandbox cannot grant is still created, so that it can be fixed in a draft; Play refuses it (422, `code: ungrantable`) until a version that can be granted is deployed. */
         post: operations["createIntegration"];
         delete?: never;
         options?: never;
@@ -69,7 +86,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Sets the desired state to running. Answers at once with the state as it is then, usually `starting`; what follows arrives on /api/events. Play on an integration that already runs changes nothing. */
+        /** Sets the desired state to running. Answers at once with the state as it is then, usually `starting`; what follows arrives on /api/events. Play on an integration that already runs changes nothing. Play of an integration whose deployed version needs a capability the sandbox cannot grant is refused with 422 and `code: ungrantable` (a version made by create, or deployed before slice 6; after an upgrade to slice 6 a runtime of such a version is not started again, and its integration reads `failed` with the reason). */
         post: operations["playIntegration"];
         delete?: never;
         options?: never;
@@ -107,7 +124,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Sets how many instances of the integration should run. While it runs, instances are added or removed now; while it is stopped, the number is used at the next Play. The number must be within the integration's `scaling` bounds (400 with `code: out-of-bounds` otherwise); a `singleton` integration cannot run more than one (409 with `code: singleton`, whose `detail` names the source that makes it one). Scaling to the number it already has changes nothing. */
+        /** Sets how many instances of the integration should run. While it runs, instances are added or removed now; while it is stopped, the number is used at the next Play. The number must be within the integration's `scaling` bounds (400 with `code: out-of-bounds` otherwise); a `singleton` integration cannot run more than one (409 with `code: singleton`, whose `detail` names the source that makes it one). Scaling to the number it already has changes no instance. A scale by a person while autoscaling is on turns autoscaling off, also when the number is the one it has, so that the number stays: the answer's `scaling.autoscale` then has `enabled: false` and `disabled`, with `cause: scale` and the user. */
         post: operations["scaleIntegration"];
         delete?: never;
         options?: never;
@@ -125,7 +142,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Sets the bounds within which the integration may be scaled. For a `singleton`, `maxReplicas` above 1 is refused (409, `code: singleton`). When the replicas it should run fall outside the new bounds, they are brought within them. */
+        /** Sets the bounds within which the integration may be scaled and, when `autoscale` is given, its autoscaling (all of it; absent, autoscaling stays as it is). For a `singleton`, `maxReplicas` above 1 and `autoscale.enabled: true` are refused (409, `code: singleton`). When the replicas it should run fall outside the new bounds, they are brought within them; that does not turn autoscaling off. Enabling autoscaling clears `autoscale.disabled`. */
         put: operations["setScaling"];
         post?: never;
         delete?: never;
@@ -267,7 +284,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Makes a version the deployed one. It is validated again first. When the integration runs, its instances are replaced as its `scaling` class says (a singleton: the old one drains and stops, then the new one starts; a scalable one: one instance at a time), and the summary carries a `rollout`. When the new version does not become ready within the rollout deadline, the Factory deploys the version before it again (`rollout.phase: reverted`, with the reason). When it is stopped, only the deployed version changes. Deploying the version that is deployed changes nothing. Counts are kept across versions. */
+        /** Makes a version the deployed one. It is validated again first. When the integration runs, its instances are replaced as its `scaling` class says (a singleton: the old one drains and stops, then the new one starts; a scalable one: one instance at a time), and the summary carries a `rollout`. When the new version does not become ready within the rollout deadline, the Factory deploys the version before it again (`rollout.phase: reverted`, with the reason). When it is stopped, only the deployed version changes. Deploying the version that is deployed changes nothing. Counts are kept across versions. The new version's instances run with exactly the grants of its capabilities; a version that needs a capability the sandbox cannot grant is refused with 422 and `code: ungrantable`, and nothing changes. A deploy that makes the integration a singleton turns its autoscaling off (`scaling.autoscale.disabled.cause: singleton`). */
         post: operations["deployVersion"];
         delete?: never;
         options?: never;
@@ -310,10 +327,10 @@ export interface paths {
         };
         /** Every note of the integration, of the integration itself, its flows and its steps. */
         get: operations["listNotes"];
-        /** Sets the note of a target: the integration (no flow, no step), a flow (a flow, no step) or a step (both). A target has at most one note. Notes belong to the integration, not to a version: a note on a flow or step that a later version does not have stays, and is listed. */
+        /** Sets the note of a target: the integration (no flow, no step), a flow (a flow, no step) or a step (both). A target has at most one note. Notes belong to the integration, not to a version: a note on a flow or step that a later version does not have stays, and is listed. The note is stored with `author: human` and `by` the caller's name. A person may replace any note, a person's or an agent's. An agent may not: the assistant's, the sentinel's and the MCP endpoint's `set_note` never replaces a note whose `author` is `human`; such a call is a tool error for the agent, and the note stays. */
         put: operations["putNote"];
         post?: never;
-        /** Deletes the note of a target. Deleting a note that does not exist changes nothing. */
+        /** Deletes the note of a target. Deleting a note that does not exist changes nothing. A person may delete any note; no agent (the assistant, the sentinel, the MCP endpoint) ever deletes a note whose `author` is `human`. */
         delete: operations["deleteNote"];
         options?: never;
         head?: never;
@@ -381,10 +398,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The conversations, newest first, without their messages. At most 100. */
+        /** Conversations, newest first, without their messages. At most 100. With `kind: user` (the default), conversations with people: without `user`, the caller's own; an admin may ask for another user's or for everyone's. With `kind: sentinel`, the sentinel's runs, which every viewer may read; `user` is then ignored. */
         get: operations["listChatSessions"];
         put?: never;
-        /** Starts a conversation with no messages. */
+        /** Starts a conversation with no messages, owned by the caller. */
         post: operations["createChatSession"];
         delete?: never;
         options?: never;
@@ -401,11 +418,11 @@ export interface paths {
             };
             cookie?: never;
         };
-        /** A conversation with every message. */
+        /** A conversation with every message. One's own, a sentinel run (any viewer), or, for an admin, anyone's. Another user's conversation is 404 to anyone but an admin. */
         get: operations["getChatSession"];
         put?: never;
         post?: never;
-        /** Deletes a conversation and its messages. Its change requests stay (they are part of the audit), with `sessionId` kept as it was. */
+        /** Deletes a conversation and its messages. Its change requests stay (they are part of the audit), with `sessionId` kept as it was. Only its owner deletes a conversation; an admin also deletes sentinel runs. An admin asking to delete another user's conversation gets 403 `forbidden`; anyone else gets 404. */
         delete: operations["deleteChatSession"];
         options?: never;
         head?: never;
@@ -424,7 +441,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Sends a message of the user and answers the assistant's turn as a stream of server-sent events (read it with `fetch`, not `EventSource`, since this is a POST). The turn runs on the Factory: a client that disconnects does not stop it, and what it says is kept in the conversation either way. One turn at a time per conversation.
+         * Sends a message of the user and answers the assistant's turn as a stream of server-sent events (read it with `fetch`, not `EventSource`, since this is a POST). The turn runs on the Factory: a client that disconnects does not stop it, and what it says is kept in the conversation either way. One turn at a time per conversation. Only the owner writes to a conversation: an admin sending to another user's conversation, or anyone sending to a sentinel run, gets 403 `forbidden`; another user's conversation is 404 to anyone but an admin. The assistant's tools act as the owner: a note it writes has `by` the owner's name, and a change it proposes has `requestedBy` `{kind: assistant, user: <the owner>}`.
          * @description Events, each with a ChatEvent as data, in this order: one `turn.start`; then any number of `text.delta`, `tool.start`, `tool.end`, `ui.directive` and `change.created`, interleaved as the turn goes; then exactly one `turn.end` (also after an error, with `stopReason: error`). An event `ping` every 15 seconds while the turn runs.
          */
         post: operations["sendChatMessage"];
@@ -481,7 +498,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Approves a pending change request and executes it. `payloadHash` must be the hash of the change as the human saw it: when the change no longer matches (the integration moved on since it was proposed, so that executing it would do something else than what was shown), the approval is refused with 409 and the request becomes `stale`. Executing a deploy, play or stop does what the REST call of that name does. The outcome is told to the assistant in its conversation. */
+        /** Approves a pending change request and executes it. `payloadHash` must be the hash of the change as the human saw it: when the change no longer matches (the integration moved on since it was proposed, so that executing it would do something else than what was shown), the approval is refused with 409 and the request becomes `stale`. Executing a deploy, play or stop does what the REST call of that name does. The outcome is told to the assistant in its conversation (for `requestedBy.kind: mcp` there is none: the client reads the change request). Only an approver decides, and only with a session: a request authenticated by a token gets 403 `forbidden`. An approver may approve a change proposed in their own conversation. The approver is recorded as `decidedBy`. */
         post: operations["approveChangeRequest"];
         delete?: never;
         options?: never;
@@ -500,7 +517,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Rejects a pending change request. Nothing is executed. The assistant is told. */
+        /** Rejects a pending change request. Nothing is executed. The assistant is told, in the conversation that proposed it. An approver may reject any change request. An operator may reject only one proposed in a conversation of their own (`requestedBy.kind: assistant` and `requestedBy.user` is the caller), which withdraws it; any other change request gets 403 `forbidden`, whose `detail` names the role approver. Hence `x-aif-role: operator`, the least role that can reject anything. As for approval, a request authenticated by a token gets 403 `forbidden`. Whoever rejected it is recorded as `decidedBy`. */
         post: operations["rejectChangeRequest"];
         delete?: never;
         options?: never;
@@ -523,11 +540,164 @@ export interface paths {
          *     Event `fleet.delta`: data is a FleetDelta.
          *     Event `ping`: data is a Ping.
          *     Event `change.updated`: data is a ChangeRequest, whenever one is created or decided, so that every open page knows what waits for approval. For a decision, the `note` message with its outcome is stored in the proposing conversation before this event is sent.
-         *     Event `chat.updated`: data is a ChatSession (without messages), whenever a conversation is created, deleted (then with `deleted: true`), starts or ends a turn, or gets a message, so that a page showing it from another tab, or after its turn's stream dropped, knows to read it again.
+         *     Event `chat.updated`: data is a ChatSession (without messages), whenever a conversation is created, deleted (then with `deleted: true`), starts or ends a turn, or gets a message, so that a page showing it from another tab, or after its turn's stream dropped, knows to read it again. A stream gets it only for the conversations its user may read: their own and the sentinel's runs, and for an admin every conversation.
+         *     Event `sentinel.updated`: data is a SentinelStatus, whenever a run of the sentinel starts or ends, or its settings change.
+         *
+         *     The stream is the user's who opened it: it is closed when its session ends (logout, or 12 hours after the sign-in) or its token is deleted or expires, and the reconnect then gets 401.
          */
         get: operations["streamEvents"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Personal access tokens, without their values, newest first. Without `user`, the caller's own; an admin may ask for another user's or for everyone's. A token is listed until 30 days after it expired, then forgotten. */
+        get: operations["listTokens"];
+        put?: never;
+        /** Makes a personal access token of the caller. Its `roles` must be roles the caller has (403 `forbidden`, with `field: roles`, otherwise); they are completed with the roles they include. The answer carries the token's value, once: the Factory keeps only a hash of it and never shows it again. Needs a session (or `open` mode without a token): a request authenticated by a token gets 403 `forbidden`, so that a token cannot make tokens that outlive it. A user has at most 50 tokens, expired ones that are still listed included (409 beyond). */
+        post: operations["createToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tokens/{tokenId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tokenId: components["parameters"]["TokenId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Deletes a token at once: a request that carries it gets 401 from then on, and a stream on `/api/events` opened with it is closed. One's own token; an admin may delete anyone's. Another user's token is 404 to anyone but an admin. A token may delete itself. */
+        delete: operations["deleteToken"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sentinel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The sentinel: a scheduled run of the assistant that triages the fleet. Whether it is on, how often it runs, when it ran last and will run next, and what its last run did.
+         * @description A run first finds, without the model, the integrations that need a look. Failing: state `failed`. Degraded: state `degraded`. Backed up: in each of the last 5 minutes, the most messages in flight at once per ready instance was above a threshold (twice the autoscale target when autoscaling is on, 100 otherwise). When there are none, the run ends there, with `result: idle`, without a conversation and without calling the model.
+         *     Otherwise the run is a conversation of its own (`kind: sentinel`, owned by no user, readable by every viewer, deleted after 7 days with its messages; its change requests and notes stay). It starts with a `note` message from the Factory that lists what it found, followed by one turn of the assistant, with the conversation's token budget of 200,000 tokens. The sentinel has the `read` tools, `set_note` and the `mutate` tools; no `ui` tool, and no other `draft` tool, so that it never touches a person's draft. Its notes have `author: ai` and `by: sentinel`, and it writes a note only on a target that has none or has one of the sentinel's, never over a person's. Its change requests have `requestedBy.kind: sentinel`, and it does not propose a change of a kind that an integration already has pending. It never approves or rejects anything.
+         *     Without credentials for the model, or when the model's API cannot be reached, a run ends with `result: unavailable` and the integrations it found.
+         */
+        get: operations["getSentinel"];
+        /** Turns the sentinel on or off and sets how often it runs. Turning it on, or changing the interval, schedules the next run one interval from now; turning it off cancels the next run, not one that is running. Kept across restarts of the Factory. Off by default, every 15 minutes. */
+        put: operations["setSentinel"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sentinel/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Starts a run of the sentinel now, also when it is off; the schedule does not change. Answers at once; the run's end arrives as `sentinel.updated`. When a run is running already, nothing more starts and the answer says `running: true`. Without credentials for the model it is refused with 503 and no run is made. */
+        post: operations["runSentinel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Signs a browser in: redirects it to the issuer, for the authorization code flow with PKCE (S256), a `state` and a `nonce`, which the Factory keeps for 10 minutes in a cookie of its own (`aif_login`, HttpOnly, SameSite=Lax). A page navigates here; it does not fetch it. In `open` mode it answers 404. */
+        get: operations["login"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Where the issuer sends the browser back (`<public URL>/auth/callback` is the redirect URI to register with it). The Factory exchanges the code, verifies the ID token and its `nonce`, maps its claim to roles, starts a session (`Set-Cookie: aif_session`) and redirects to the path `/auth/login` was given. When the sign-in fails it redirects to `/?authError=<word>` without a session. `denied`: the issuer refused or the user cancelled. `expired`: the sign-in took longer than 10 minutes, or its `state` does not match. `failed`: the issuer's answer could not be had or verified. In `open` mode it answers 404. */
+        get: operations["loginCallback"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/logout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Ends the session: the Factory forgets it, so the cookie no longer counts anywhere, clears the cookie, and closes the session's streams on `/api/events`. It does not sign the user out at the issuer. Without a session (in `open` mode, or with a token) it changes nothing. Always 204. */
+        post: operations["logout"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/mcp": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The Factory's MCP endpoint: the assistant's tools, for agents outside the UI. One JSON-RPC message per request, answered as one JSON response.
+         * @description Streamable HTTP, in the stateless revision 2026-07-28, as DIF serves it (DIF's `docs/mcp.md`). Each request is answered on its own, without a session. The request carries its revision and client capabilities in `params._meta` (`io.modelcontextprotocol/protocolVersion`, `io.modelcontextprotocol/clientCapabilities`) and the headers `MCP-Protocol-Version`, `Mcp-Method` and, for `tools/call`, `Mcp-Name`, which must match the body (400 with JSON-RPC error -32020 otherwise; a revision the Factory does not serve, 400 with -32022 and the supported list). `server/discover` describes the server (name `aif`, the Factory's version); a result carries `resultType: complete`. As DIF does, `initialize` of the handshake revisions (2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05) is also answered, without minting a session: an `Mcp-Session-Id` is never sent and one that arrives is ignored.
+         *     The transport: `Content-Type: application/json` (415 otherwise); a batch is refused (400); a notification gets 202 without a body; any other method than POST gets 405 with `Allow: POST`. The token is checked before the body is read (401 with `WWW-Authenticate`). A request with an `Origin` header is refused with 403: no browser origin is allowed, and there are no CORS headers. A body is capped as a REST body is (413 above). At most 8 requests are served at once (503 with `Retry-After: 1` above that). A client that disconnects cancels its call. Not served: SSE responses and the GET stream, sessions, resources, prompts, progress, and OAuth (a client sends the token as a header).
+         *     `tools/list` lists the tools the token's roles allow: the assistant's `read` tools (a viewer), and its `draft` and `mutate` tools (an operator), never its `ui` tools. Each has the name, input schema and description it has for the assistant, a title, DIF's four annotations, and its tier in `_meta` as `aif.dev/tier`. A call answers what the assistant's tool answers, as `structuredContent` and as the same JSON in text; strings from runtimes and documents stay marked `{"untrusted": ...}`. A failing tool is a result with `isError: true` and a message. A tool that does not exist, or that the token's roles do not allow, is the JSON-RPC error -32602 `unknown tool: <name>`, the same for both. A `draft` tool acts as the token's user (a note has `author: ai` and `by` the user's name). A `mutate` tool executes nothing: it creates a change request with `requestedBy` `{kind: mcp, user: <the token's user>}` and no `sessionId`, and answers its id; the client follows it with `GET /api/changes/{changeId}` and the same token. Every call is audited with the user and the token's id, never the arguments.
+         */
+        post: operations["mcp"];
         delete?: never;
         options?: never;
         head?: never;
@@ -555,12 +725,14 @@ export interface components {
             /** @description The name of the request's field the problem is about, when one is (such as `maxReplicas`). */
             field?: string;
             /**
-             * @description A stable word for the cases a client tells apart, where one status has several meanings; absent elsewhere. `no-draft`: the 404 of a draft operation on an integration that exists but has no draft. `stale-base`: the 409 of a save whose draft is not based on the latest version. `no-change`: the 409 of a save whose draft does not differ from its base. `invalid-document`: every 422 that refuses a document (with `diagnostics`). `workbench-unavailable`: a 503 because the workbench cannot be reached. `workbench-timeout`: a 503 because the workbench did not answer in time (a large document; trying again later may work). `singleton`: a 409 because the integration may run only one instance. `out-of-bounds`: a 400 because a number of replicas is outside the scaling bounds.
+             * @description A stable word for the cases a client tells apart, where one status has several meanings; absent elsewhere. `no-draft`: the 404 of a draft operation on an integration that exists but has no draft. `stale-base`: the 409 of a save whose draft is not based on the latest version. `no-change`: the 409 of a save whose draft does not differ from its base. `invalid-document`: every 422 that refuses a document (with `diagnostics`). `workbench-unavailable`: a 503 because the workbench cannot be reached. `workbench-timeout`: a 503 because the workbench did not answer in time (a large document; trying again later may work). `singleton`: a 409 because the integration may run only one instance. `out-of-bounds`: a 400 because a number of replicas is outside the scaling bounds. `ungrantable`: a 422 because a version needs a capability the sandbox cannot grant (with `capabilities`). `unauthenticated`: every 401, there is no valid session or token. `forbidden`: a 403 because the caller lacks the role the operation needs, or a rule other than a role refuses it; `detail` says which.
              * @enum {string}
              */
-            code?: "no-draft" | "stale-base" | "no-change" | "invalid-document" | "workbench-unavailable" | "workbench-timeout" | "singleton" | "out-of-bounds";
+            code?: "no-draft" | "stale-base" | "no-change" | "invalid-document" | "workbench-unavailable" | "workbench-timeout" | "singleton" | "out-of-bounds" | "ungrantable" | "unauthenticated" | "forbidden";
             /** @description Only on a 422 that refuses a document; at most 200. */
             diagnostics?: components["schemas"]["Diagnostic"][];
+            /** @description Only with `code: ungrantable`: the capabilities of the version that the sandbox cannot grant. */
+            capabilities?: components["schemas"]["Capability"][];
         };
         /** @enum {string} */
         DesiredState: "running" | "stopped";
@@ -680,6 +852,13 @@ export interface components {
             instances: components["schemas"]["Instance"][];
             /** Format: date-time */
             createdAt: string;
+            /** @description What the deployed version's runtimes may touch: the capabilities of its manifest, one per kind and target, without `flow` and `step` (a grant holds for the whole runtime), sorted by kind, then target. Empty when it touches nothing outside its process. During a rollout, the instances of the version being replaced keep that version's grants. */
+            grants: components["schemas"]["Capability"][];
+            /**
+             * @description Always true: every runtime runs in DIF's sandbox with `grants` and nothing more. A field, so that a client can show it, and a later contract can tell apart a runtime that is not.
+             * @enum {boolean}
+             */
+            sandboxed: true;
         };
         IntegrationList: {
             integrations: components["schemas"]["IntegrationSummary"][];
@@ -833,8 +1012,13 @@ export interface components {
             number: number;
             /** Format: date-time */
             createdAt: string;
-            /** @description Who made it. `human` in this slice; later a user or an agent session. */
-            author: string;
+            /**
+             * @description What made it. `human`, a person through the API (create, save); `ai`, a tool: the assistant in a conversation, or a client of the MCP endpoint.
+             * @enum {string}
+             */
+            author: "human" | "ai";
+            /** @description On whose behalf it was made, as for notes. For `human`, the user who created or saved it; for `ai`, the owner of the assistant's conversation, or the user of the MCP client's token. Were the sentinel ever to make one (it has no tool that does), it would be `{id: sentinel, name: sentinel}`, as its notes have `by: sentinel`. `local` in `open` mode, and for every version made before slice 6. */
+            by: components["schemas"]["UserRef"];
             /** @description What the author said about it, when anything. */
             message?: string;
             flowCount: number;
@@ -849,6 +1033,10 @@ export interface components {
             /** @description The document printed as DIL text by DIF. Diffs compare this. */
             canonical: string;
             graph: components["schemas"]["Graph"];
+            /** @description The version's manifest, as DIF's validation reports it: per flow and step, what it may touch outside its process. What a deploy grants (deduplicated per kind and target, as `IntegrationDetail.grants`). Derived with the canonical forms and stored; for a version made before slice 6 it is derived when first read, which can answer 503 as the canonical forms can. */
+            capabilities: components["schemas"]["Capability"][];
+            /** @description Of `capabilities`, those the sandbox cannot grant (a target known only per message); empty when none. When it is not empty, deploy and Play of this version answer 422 with `code: ungrantable`, so a client can say so before either. */
+            ungrantable: components["schemas"]["Capability"][];
         };
         VersionList: {
             versions: components["schemas"]["VersionSummary"][];
@@ -887,6 +1075,10 @@ export interface components {
             graph?: components["schemas"]["Graph"];
             /** @description Against the base version; absent when there is no graph. */
             changes?: components["schemas"]["Changes"];
+            /** @description The draft's manifest, as for a version (`VersionDetail.capabilities`). Present when `validation.valid` is true, absent otherwise. */
+            capabilities?: components["schemas"]["Capability"][];
+            /** @description Of `capabilities`, those the sandbox cannot grant; empty when none. Present when `validation.valid` is true, absent otherwise. The draft can still be saved; its version cannot be deployed or played until they are gone. */
+            ungrantable?: components["schemas"]["Capability"][];
             /** Format: date-time */
             updatedAt: string;
         };
@@ -958,8 +1150,13 @@ export interface components {
             target: components["schemas"]["Target"];
             /** @description Markdown as written. A client shows it as text in this slice; it never renders it as HTML without sanitising. */
             markdown: string;
-            /** @enum {string} */
+            /**
+             * @description `human`, written by a person through the API; `ai`, written by a tool: the assistant in a conversation, a client of the MCP endpoint, or the sentinel.
+             * @enum {string}
+             */
             author: "human" | "ai";
+            /** @description On whose behalf, for people: the user's name (the owner of the assistant's conversation, the user of the MCP client's token), or `sentinel`. `local` in `open` mode, and for every note written before slice 6. Plain text. */
+            by: string;
             /** Format: date-time */
             updatedAt: string;
         };
@@ -1023,7 +1220,14 @@ export interface components {
         };
         ChatSession: {
             id: string;
-            /** @description The start of the first message of the user, at most 80 characters; empty before it. */
+            /**
+             * @description `user`: a conversation of its `owner` with the assistant; only the owner writes to it. `sentinel`: a run of the sentinel, owned by no user, readable by every viewer, written to by no one.
+             * @enum {string}
+             */
+            kind: "user" | "sentinel";
+            /** @description Whose conversation it is; absent for a sentinel run. Conversations made before slice 6 belong to `local`. */
+            owner?: components["schemas"]["UserRef"];
+            /** @description The start of the first message of the user, at most 80 characters; empty before it. For a sentinel run, "Sentinel" and the time it started. */
             title: string;
             /** Format: date-time */
             createdAt: string;
@@ -1074,7 +1278,7 @@ export interface components {
             query?: string;
             states?: components["schemas"]["IntegrationState"][];
         };
-        /** @description A message of the conversation. `user` is what the user sent; `assistant` is one turn of the assistant (its text and the tools it called); `note` is what the Factory told the conversation by itself, such as the outcome of a change request. */
+        /** @description A message of the conversation. `user` is what the user sent; `assistant` is one turn of the assistant (its text and the tools it called); `note` is what the Factory told the conversation by itself, such as the outcome of a change request, or, as the first message of a sentinel run, what the sentinel found. */
         ChatMessage: {
             id: string;
             /** @enum {string} */
@@ -1181,17 +1385,20 @@ export interface components {
             status: components["schemas"]["ChangeStatus"];
             /** @description One line, made by the Factory, such as "Deploy orders v3 (replaces v2)". */
             title: string;
-            /** @description Why the assistant proposes it, in its words. Plain text, at most 2000 characters. */
+            /** @description Why it is proposed, in the words of whoever proposed it (the assistant, the sentinel, or the MCP client). Plain text, at most 2000 characters. */
             rationale?: string;
             /** @description A hash of what would be executed and of what it assumes (kind, integration, version, the deployed version and desired state at the time it was proposed). An approval must send it back. */
             payloadHash: string;
             review: components["schemas"]["ChangeReview"];
-            /** @description The conversation that proposed it. */
+            /** @description The conversation that proposed it: the user's, or the sentinel run's. Absent for `requestedBy.kind: mcp`. */
             sessionId?: string;
+            requestedBy: components["schemas"]["ChangeRequester"];
             /** Format: date-time */
             createdAt: string;
             /** Format: date-time */
             decidedAt?: string;
+            /** @description The approver who approved or rejected it, or whose approval found it `stale`: present on every status but `pending`. `local` for decisions made before slice 6. */
+            decidedBy?: components["schemas"]["UserRef"];
             /** @description One line on what happened after the decision. Plain text. */
             outcome?: string;
         };
@@ -1214,6 +1421,9 @@ export interface components {
             minReplicas: number;
             /** @description Default 1 for a singleton, 5 for a scalable integration. */
             maxReplicas: number;
+            autoscale: components["schemas"]["Autoscale"];
+            /** @description The last step the autoscaler took; absent when it never took one. Kept when autoscaling is turned off. */
+            lastAutoscale?: components["schemas"]["AutoscaleStep"];
         };
         /** @description A deploy as it reaches the instances. `progressing`: instances of the new version are starting or replacing those of the old one. `complete`: every instance runs the new version and is ready. `reverted`: the new version did not become ready within the rollout deadline (or its instances kept failing), and the Factory deployed `fromVersion` again; `reason` says why. `failed`: it did not complete and there was nothing to go back to (a first version). While the integration is stopped, a `progressing` rollout waits, and its deadline starts again at Play. A version deployed while stopped gets its rollout at the next Play, from the version that ran last. `fromVersion` is always a version that was ready: a deploy made during a rollout keeps the `fromVersion` of the rollout it replaces. */
         Rollout: {
@@ -1241,6 +1451,182 @@ export interface components {
         ScalingRequest: {
             minReplicas: number;
             maxReplicas: number;
+            /** @description Optional. When absent, autoscaling stays as it is. */
+            autoscale?: components["schemas"]["AutoscaleSettings"];
+        };
+        /**
+         * @description What a user may do. Each role includes those before it in this list. `viewer` reads. `operator` changes integrations and talks with the assistant. `approver` decides change requests. `admin` reads other users' conversations, manages other users' tokens, and sets the sentinel's schedule.
+         * @enum {string}
+         */
+        Role: "viewer" | "operator" | "approver" | "admin";
+        /** @description A set of roles, always complete (with every role a listed role includes) and in the order of Role. Empty when there is none. */
+        Roles: components["schemas"]["Role"][];
+        /** @description A user, as other objects name one. */
+        UserRef: {
+            /**
+             * @description Stable. In `oidc` mode the issuer's `sub` claim; in `open` mode `local`.
+             * @example local
+             */
+            id: string;
+            /** @description For people. The issuer's `name` claim, else `preferred_username`, else `email`, else the id, as of the user's last sign-in. `local` in `open` mode. Plain text. */
+            name: string;
+        };
+        User: components["schemas"]["UserRef"] & {
+            /** @description The issuer's `email` claim, when it has one. */
+            email?: string;
+        };
+        /** @description The answer of `GET /api/session`. */
+        SessionInfo: {
+            /**
+             * @description `open`: nobody signs in (loopback only, no issuer). `oidc`: users sign in with the configured OpenID Connect issuer.
+             * @enum {string}
+             */
+            mode: "open" | "oidc";
+            /** @description Whether the request is a user's. In `open` mode, true (a request with an invalid token excepted). */
+            authenticated: boolean;
+            /** @description Absent when not authenticated. */
+            user?: components["schemas"]["User"];
+            /** @description The roles the request has: the session's, or with a token the token's (bounded by its user's). Empty when not authenticated. */
+            roles: components["schemas"]["Roles"];
+            /**
+             * Format: date-time
+             * @description When the session, or the token, ends; absent in `open` mode without a token.
+             */
+            expiresAt?: string;
+        };
+        /** @description A personal access token, without its value. */
+        Token: {
+            /** @description Names the token in URLs. Not a secret, and not the token. */
+            id: string;
+            /** @description What its user called it. Plain text. */
+            name: string;
+            user: components["schemas"]["UserRef"];
+            roles: components["schemas"]["Roles"];
+            /** Format: date-time */
+            createdAt: string;
+            /**
+             * Format: date-time
+             * @description After it, the token gets 401. It may be in the past for a token still listed.
+             */
+            expiresAt: string;
+            /**
+             * Format: date-time
+             * @description When a request last carried it, to the minute; absent when never.
+             */
+            lastUsedAt?: string;
+        };
+        TokenList: {
+            tokens: components["schemas"]["Token"][];
+        };
+        CreateToken: {
+            name: string;
+            /** @description Roles the caller has; the token gets them and every role they include. `[operator]` gives `[viewer, operator]`. */
+            roles: components["schemas"]["Role"][];
+            expiresInDays: number;
+        };
+        CreatedToken: components["schemas"]["Token"] & {
+            /** @description The token's value, shown this once. Opaque: `aif_pat_` followed by at most 64 visible ASCII characters, so that a secret scanner can recognise it. Send it as `Authorization: Bearer <token>`. */
+            token: string;
+        };
+        /** @description Who proposed a change. `assistant`: the assistant, in a conversation of `user`. `sentinel`: a run of the sentinel; no `user`. `mcp`: a client of the MCP endpoint, with a token of `user`. Change requests made before slice 6 read `{kind: assistant, user: local}`. */
+        ChangeRequester: {
+            /** @enum {string} */
+            kind: "assistant" | "sentinel" | "mcp";
+            user?: components["schemas"]["UserRef"];
+        };
+        /** @description Autoscaling of a scalable integration, between `minReplicas` and `maxReplicas`, to keep the messages in flight per ready instance near `targetInFlight`. While it is enabled, the integration's state is `running` and no rollout is progressing, the Factory looks every 15 seconds at the integration's messages in flight (the mean of its polls over the last 60 seconds) and computes the instances needed: in flight divided by the target, rounded up, within the bounds. When that is more than `replicas.wanted`, it scales up to it at once; when it is fewer, and has been fewer for a whole cooldown, it scales down to it. It takes at most one step per `cooldownSeconds`, counted from the last change of `wanted`, whoever made it. A step sets `wanted` as a scale does, without turning autoscaling off, and is recorded in `lastAutoscale`. A singleton cannot enable it (409 with `code: singleton`). */
+        AutoscaleSettings: {
+            /** @description Default false. */
+            enabled: boolean;
+            /** @description Messages in flight per ready instance to keep near. Default 10. */
+            targetInFlight: number;
+            /** @description The least time between two steps. Default 60. */
+            cooldownSeconds: number;
+        };
+        Autoscale: components["schemas"]["AutoscaleSettings"] & {
+            /** @description Present when the Factory turned autoscaling off, rather than a PUT of `/scaling`, until it is enabled again. */
+            disabled?: components["schemas"]["AutoscaleDisabled"];
+        };
+        /** @description Why autoscaling is off although nobody set it off. `scale`: a person scaled the integration while it was on (with `POST /scale`, or by approving a change request of kind `scale`), and `by` is that person; the number they chose stays. `singleton`: a deployed version made the integration a singleton. */
+        AutoscaleDisabled: {
+            /** Format: date-time */
+            at: string;
+            /** @enum {string} */
+            cause: "scale" | "singleton";
+            by?: components["schemas"]["UserRef"];
+        };
+        /** @description A step of the autoscaler. */
+        AutoscaleStep: {
+            /** Format: date-time */
+            at: string;
+            /** @description `replicas.wanted` before the step. */
+            from: number;
+            /** @description `replicas.wanted` after it. */
+            to: number;
+            /** @description One line, made by the Factory, such as "in flight 87 over 3 ready instances, target 10". Plain text. */
+            reason: string;
+        };
+        SentinelSettings: {
+            enabled: boolean;
+            intervalMinutes: number;
+        };
+        /** @description The sentinel's settings and what it did last. */
+        SentinelStatus: {
+            /** @description Whether it runs on its schedule. Default false. */
+            enabled: boolean;
+            /** @description Default 15. */
+            intervalMinutes: number;
+            /** @description Whether a run is running now. */
+            running: boolean;
+            /**
+             * Format: date-time
+             * @description When the last run started; absent before the first.
+             */
+            lastRunAt?: string;
+            /**
+             * Format: date-time
+             * @description When the next scheduled run starts; absent while it is off.
+             */
+            nextRunAt?: string;
+            /** @description What the last run that ended did; absent before the first. */
+            lastOutcome?: components["schemas"]["SentinelOutcome"];
+            /** @description The conversation of the latest run that made one (a run that is `idle` or `unavailable` makes none); absent when no run made one, or after it was deleted. */
+            sessionId?: string;
+        };
+        /** @description What a run did. `triaged`: it looked at the integrations it found, with the model. `idle`: it found none, and did not call the model. `unavailable`: it found some, but the assistant cannot answer (no credentials for the model, or its API cannot be reached); `detail` says which. `failed`: the run ended with an error, which `detail` names. */
+        SentinelOutcome: {
+            /** @enum {string} */
+            result: "triaged" | "idle" | "unavailable" | "failed";
+            /** @description One line, for `unavailable` and `failed`. Plain text. */
+            detail?: string;
+            /** @description The integrations it found failing, degraded or backed up. */
+            integrations: components["schemas"]["IntegrationId"][];
+            /** @description How many notes it wrote. */
+            notes: number;
+            /** @description The ids of the change requests it proposed. */
+            changes: string[];
+        };
+        /** @description One JSON-RPC 2.0 message of MCP: a request (`id`, `method`, `params`), a notification (`method`, `params`, no `id`), or a response (`id` and `result` or `error`). Not modelled further: the methods and their results are MCP's, in the revision 2026-07-28. */
+        McpMessage: {
+            /** @enum {string} */
+            jsonrpc: "2.0";
+            id?: string | number;
+            /** @example tools/call */
+            method?: string;
+            params?: {
+                [key: string]: unknown;
+            };
+            result?: {
+                [key: string]: unknown;
+            };
+            error?: {
+                /** @example -32602 */
+                code: number;
+                message: string;
+                data?: unknown;
+            };
+        } & {
+            [key: string]: unknown;
         };
     };
     responses: {
@@ -1262,15 +1648,49 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
+        /** @description No valid session or token (`code: unauthenticated`): in `oidc` mode a request without either, and in both modes a request whose bearer token is unknown, expired or deleted. */
+        Unauthenticated: {
+            headers: {
+                "WWW-Authenticate": components["headers"]["WWW-Authenticate"];
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description Authenticated, but not allowed (`code: forbidden`). `detail` names the role the operation needs, or the rule that refuses it (only the owner writes to a conversation; a decision or a new token needs a session, not a token). A 403 without a `code` is the guard of slice 1, which a client that follows the contract never meets. */
+        Forbidden: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description The version needs a capability the sandbox cannot grant (`code: ungrantable`). `capabilities` lists those, and `detail` names them. */
+        Ungrantable: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
     };
     parameters: {
         IntegrationId: components["schemas"]["IntegrationId"];
         SessionId: string;
         ChangeId: string;
         VersionNumber: number;
+        TokenId: string;
+        /** @description Whose. Absent, the caller's own. A user id, that user's: an admin only, unless it is the caller's own id. `*`, every user's: an admin only. Anyone else asking for another user's, or for everyone's, gets 403 `forbidden`. An id no user has gives an empty list. */
+        UserFilter: string;
     };
     requestBodies: never;
-    headers: never;
+    headers: {
+        /** @description `Bearer realm="aif"`, with `error="invalid_token"` when the request carried a token that is unknown, expired or deleted. */
+        "WWW-Authenticate": string;
+    };
     pathItems: never;
 }
 export type $defs = Record<string, never>;
@@ -1295,6 +1715,26 @@ export interface operations {
             };
         };
     };
+    getSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The session. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionInfo"];
+                };
+            };
+        };
+    };
     listIntegrations: {
         parameters: {
             query?: never;
@@ -1313,6 +1753,8 @@ export interface operations {
                     "application/json": components["schemas"]["IntegrationList"];
                 };
             };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
         };
     };
     createIntegration: {
@@ -1338,6 +1780,8 @@ export interface operations {
                 };
             };
             400: components["responses"]["Problem"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
             /** @description An integration with that id exists. */
             409: {
                 headers: {
@@ -1372,6 +1816,8 @@ export interface operations {
                     "application/json": components["schemas"]["IntegrationDetail"];
                 };
             };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["Problem"];
         };
     };
@@ -1395,7 +1841,10 @@ export interface operations {
                     "application/json": components["schemas"]["IntegrationSummary"];
                 };
             };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["Problem"];
+            422: components["responses"]["Ungrantable"];
         };
     };
     stopIntegration: {
@@ -1418,6 +1867,8 @@ export interface operations {
                     "application/json": components["schemas"]["IntegrationSummary"];
                 };
             };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["Problem"];
         };
     };
@@ -1446,6 +1897,8 @@ export interface operations {
                 };
             };
             400: components["responses"]["Problem"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["Problem"];
             /** @description The integration is a singleton. */
             409: {
@@ -1483,6 +1936,8 @@ export interface operations {
                 };
             };
             400: components["responses"]["Problem"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["Problem"];
             /** @description The integration is a singleton. */
             409: {
@@ -1521,6 +1976,8 @@ export interface operations {
                 };
             };
             400: components["responses"]["Problem"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["Problem"];
         };
     };
@@ -1544,6 +2001,8 @@ export interface operations {
                     "application/json": components["schemas"]["VersionList"];
                 };
             };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["Problem"];
         };
     };
@@ -1568,6 +2027,8 @@ export interface operations {
                     "application/json": components["schemas"]["VersionDetail"];
                 };
             };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["Problem"];
             /** @description The version's canonical forms are not derived yet (a version made before slice 2) and the workbench cannot derive them now. */
             503: {
@@ -1600,6 +2061,8 @@ export interface operations {
                     "application/json": components["schemas"]["Draft"];
                 };
             };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
             /** @description The integration does not exist, or has no draft (then with `code: no-draft`). */
             404: {
                 headers: {
@@ -1645,6 +2108,8 @@ export interface operations {
                 };
             };
             400: components["responses"]["Problem"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["Problem"];
             413: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
@@ -1668,6 +2133,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["Problem"];
         };
     };
@@ -1696,6 +2163,8 @@ export interface operations {
                 };
             };
             400: components["responses"]["Problem"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["Problem"];
             /** @description The draft does not parse, so there is no structure to edit. Fix its source with PUT first, or discard it. */
             409: {
@@ -1734,6 +2203,8 @@ export interface operations {
                     "application/json": components["schemas"]["VersionDetail"];
                 };
             };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
             /** @description The integration does not exist, or has no draft. */
             404: {
                 headers: {
@@ -1781,6 +2252,8 @@ export interface operations {
                 };
             };
             400: components["responses"]["Problem"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
             /** @description The integration or the version does not exist. */
             404: {
                 headers: {
@@ -1790,7 +2263,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            422: components["responses"]["Invalid"];
+            /** @description The version does not pass validation (`code: invalid-document`, with `diagnostics`), or it needs a capability the sandbox cannot grant (`code: ungrantable`, with `capabilities`). */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             503: components["responses"]["Problem"];
         };
     };
@@ -1820,6 +2301,8 @@ export interface operations {
                 };
             };
             400: components["responses"]["Problem"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
             /** @description The integration, a version, or the draft does not exist. */
             404: {
                 headers: {
@@ -1860,6 +2343,8 @@ export interface operations {
                     "application/json": components["schemas"]["NoteList"];
                 };
             };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["Problem"];
         };
     };
@@ -1888,6 +2373,8 @@ export interface operations {
                 };
             };
             400: components["responses"]["Problem"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["Problem"];
         };
     };
@@ -1914,6 +2401,8 @@ export interface operations {
                 content?: never;
             };
             400: components["responses"]["Problem"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["Problem"];
         };
     };
@@ -1935,6 +2424,8 @@ export interface operations {
                     "application/json": components["schemas"]["CatalogList"];
                 };
             };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
             503: components["responses"]["Problem"];
         };
     };
@@ -1959,6 +2450,8 @@ export interface operations {
                     "application/json": components["schemas"]["CatalogEntry"];
                 };
             };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
         };
@@ -1981,11 +2474,17 @@ export interface operations {
                     "application/json": components["schemas"]["AssistantStatus"];
                 };
             };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
         };
     };
     listChatSessions: {
         parameters: {
-            query?: never;
+            query?: {
+                kind?: "user" | "sentinel";
+                /** @description Whose. Absent, the caller's own. A user id, that user's: an admin only, unless it is the caller's own id. `*`, every user's: an admin only. Anyone else asking for another user's, or for everyone's, gets 403 `forbidden`. An id no user has gives an empty list. */
+                user?: components["parameters"]["UserFilter"];
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -2001,6 +2500,8 @@ export interface operations {
                     "application/json": components["schemas"]["ChatSessionList"];
                 };
             };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
         };
     };
     createChatSession: {
@@ -2021,6 +2522,8 @@ export interface operations {
                     "application/json": components["schemas"]["ChatSession"];
                 };
             };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
         };
     };
     getChatSession: {
@@ -2043,6 +2546,8 @@ export interface operations {
                     "application/json": components["schemas"]["ChatSessionDetail"];
                 };
             };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["Problem"];
         };
     };
@@ -2064,6 +2569,8 @@ export interface operations {
                 };
                 content?: never;
             };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["Problem"];
         };
     };
@@ -2092,6 +2599,8 @@ export interface operations {
                 };
             };
             400: components["responses"]["Problem"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["Problem"];
             /** @description A turn of this conversation is still running. */
             409: {
@@ -2143,6 +2652,8 @@ export interface operations {
                     "application/json": components["schemas"]["ChangeRequestList"];
                 };
             };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
         };
     };
     getChangeRequest: {
@@ -2165,6 +2676,8 @@ export interface operations {
                     "application/json": components["schemas"]["ChangeRequest"];
                 };
             };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["Problem"];
         };
     };
@@ -2192,6 +2705,8 @@ export interface operations {
                     "application/json": components["schemas"]["ChangeRequest"];
                 };
             };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["Problem"];
             /** @description Not pending any more, stale, or `payloadHash` does not match. */
             409: {
@@ -2228,6 +2743,8 @@ export interface operations {
                     "application/json": components["schemas"]["ChangeRequest"];
                 };
             };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["Problem"];
             /** @description Not pending any more. */
             409: {
@@ -2258,6 +2775,294 @@ export interface operations {
                     "text/event-stream": string;
                 };
             };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    listTokens: {
+        parameters: {
+            query?: {
+                /** @description Whose. Absent, the caller's own. A user id, that user's: an admin only, unless it is the caller's own id. `*`, every user's: an admin only. Anyone else asking for another user's, or for everyone's, gets 403 `forbidden`. An id no user has gives an empty list. */
+                user?: components["parameters"]["UserFilter"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The tokens. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokenList"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    createToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateToken"];
+            };
+        };
+        responses: {
+            /** @description Created. The only answer that carries the token's value. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedToken"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            /** @description The caller has 50 tokens already. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deleteToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tokenId: components["parameters"]["TokenId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["Problem"];
+        };
+    };
+    getSentinel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The sentinel. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SentinelStatus"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    setSentinel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SentinelSettings"];
+            };
+        };
+        responses: {
+            /** @description The sentinel as it is now. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SentinelStatus"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    runSentinel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accepted. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SentinelStatus"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            /** @description The assistant cannot answer (no credentials for the model). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    login: {
+        parameters: {
+            query?: {
+                /** @description Where the browser goes after signing in: a path of this app, starting with one `/` (not `//`, no scheme, no host, no backslash), with its query if any. Anything else is ignored, and `/` is used. Default `/`. */
+                redirect?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description To the issuer's authorization endpoint. */
+            302: {
+                headers: {
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: components["responses"]["Problem"];
+        };
+    };
+    loginCallback: {
+        parameters: {
+            query?: {
+                code?: string;
+                state?: string;
+                /** @description Set by the issuer when it refused. */
+                error?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description To the path of the sign-in, with a session; or to `/?authError=<word>`, without one. */
+            302: {
+                headers: {
+                    Location?: string;
+                    /** @description The session cookie, when the sign-in succeeded. */
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: components["responses"]["Problem"];
+        };
+    };
+    logout: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Signed out. */
+            204: {
+                headers: {
+                    /** @description Clears `aif_session`. */
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    mcp: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description In the stateless revision, `2026-07-28`; absent in the handshake revisions. */
+                "MCP-Protocol-Version"?: string;
+                /** @description In the stateless revision, the body's `method`. */
+                "Mcp-Method"?: string;
+                /** @description In the stateless revision, for `tools/call`, the body's `params.name`. */
+                "Mcp-Name"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["McpMessage"];
+            };
+        };
+        responses: {
+            /** @description The JSON-RPC response, with a `result` or an `error`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpMessage"];
+                };
+            };
+            /** @description A notification, accepted. No body. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The headers do not match the body (-32020), the revision is not served (-32022), or the body is not one JSON-RPC message. A JSON-RPC error response, not a Problem. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpMessage"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            413: components["responses"]["Problem"];
+            415: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
         };
     };
 }

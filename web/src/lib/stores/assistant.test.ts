@@ -9,7 +9,7 @@ const AT = '2026-12-06T10:00:00Z';
 const utf8 = new TextEncoder();
 
 function sessionOf(id: string, changes: Partial<ChatSession> = {}): ChatSession {
-	return { id, title: '', createdAt: AT, updatedAt: AT, running: false, tokensUsed: 0, tokenBudget: 100_000, ...changes };
+	return { id, kind: 'user', title: '', createdAt: AT, updatedAt: AT, running: false, tokensUsed: 0, tokenBudget: 100_000, ...changes };
 }
 
 function detailOf(id: string, messages: ChatSessionDetail['messages'] = [], changes: Partial<ChatSession> = {}): ChatSessionDetail {
@@ -48,6 +48,7 @@ function changeOf(id: string, changes: Partial<ChangeRequest> = {}): ChangeReque
 		review: { state: 'running', capabilities: [], capabilitiesAdded: [] },
 		createdAt: AT,
 		sessionId: 's1',
+		requestedBy: { kind: 'assistant', user: { id: 'local', name: 'local' } },
 		...changes
 	};
 }

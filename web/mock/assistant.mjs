@@ -38,6 +38,20 @@
 //                                  that many events; the turn goes on and is stored whole,
 //                                  `linger` milliseconds after the drop (it runs meanwhile)
 //   POST /__mock/changes/stale-next  the next approval finds its change request stale
+//
+// Slice 6: a conversation belongs to the user who made it (`owner`); only
+// they write to it; an admin reads anyone's; another user's is 404 to anyone
+// else. A change request says who proposed it (`requestedBy`) and who decided
+// it (`decidedBy`); an approver decides any, an operator only withdraws what
+// the assistant proposed in their own conversation, and a token decides
+// nothing. The sentinel: settings, Run now, and a scripted run that finds
+// the failed and degraded integrations, writes the sentinel's notes where no
+// person wrote one, proposes stopping what failed (unless a stop waits
+// already), and keeps the run as a conversation of its own (`kind:
+// sentinel`). `/mcp`: the assistant's tools for agents with a token (two of
+// them here: `fleet_list` and `propose_scale`). Hook:
+//
+//   POST /__mock/sentinel         {"runMs":1500} how long a run takes
 
 import { createHash } from 'node:crypto';
 
@@ -58,9 +72,25 @@ const CONTEXT_KEYS = ['route', 'integration', 'flow', 'step', 'filter'];
  * @param {object} env What the slice 3 routes need of the rest of the mock.
  */
 export function createAssistant(env) {
-	const { fleet, iso, json, problem, broadcast, readJson } = env;
+	const { fleet, iso, json, problem, broadcast, readJson, access } = env;
 	const turnDelayMs = env.turnDelayMs ?? 40;
 	const pingMs = env.pingMs ?? 15_000;
+	const LOCAL = { id: 'local', name: 'local' };
+	const SENTINEL = { id: 'sentinel', name: 'sentinel' };
+	let sentinelRunMs = env.sentinelRunMs ?? 1500;
+	let sentinel = freshSentinel();
+	let sentinelTimer;
+	let runTimer;
+
+	function freshSentinel() {
+		return { enabled: false, intervalMinutes: 15, running: false };
+	}
+
+	const isAdmin = (identity) => identity?.roles?.includes('admin') === true;
+	const userOf = (request) => request.identity?.user ?? LOCAL;
+	/** Who may read a conversation: its owner, an admin, and anyone for a sentinel run. */
+	const reads = (session, identity) =>
+		session.kind === 'sentinel' || isAdmin(identity) || (identity?.user !== undefined && session.owner?.id === identity.user.id);
 
 	let available = true;
 	let reason = '';
@@ -86,6 +116,10 @@ export function createAssistant(env) {
 		dropAfter = undefined;
 		dropLinger = 0;
 		staleNext = false;
+		clearTimeout(sentinelTimer);
+		clearTimeout(runTimer);
+		sentinel = freshSentinel();
+		sentinelRunMs = env.sentinelRunMs ?? 1500;
 	}
 
 	function sessionOut(session) {
@@ -97,9 +131,9 @@ export function createAssistant(env) {
 		return { ...sessionOut(session), messages: session.messages.map((message) => structuredClone(message)) };
 	}
 
-	/** Tells every page that a conversation changed. */
+	/** Tells every page whose user may read it that a conversation changed. */
 	function chatUpdated(session, deleted = false) {
-		broadcast('chat.updated', deleted ? { ...sessionOut(session), deleted: true } : sessionOut(session));
+		broadcast('chat.updated', deleted ? { ...sessionOut(session), deleted: true } : sessionOut(session), (identity) => reads(session, identity));
 	}
 
 	/** A change request as the list and `change.updated` carry it: without the diff of its review. */
@@ -129,8 +163,16 @@ export function createAssistant(env) {
 
 	// --- change requests -----------------------------------------------------
 
-	function propose(session, item, kind, fields) {
+	/**
+	 * Makes a change request. In a conversation (`session`): proposed by the
+	 * assistant for the conversation's owner, or by the sentinel in its run;
+	 * without one (the MCP endpoint), `requestedBy` says whose token.
+	 */
+	function propose(session, item, kind, fields, requestedBy) {
 		const assumed = { version: item.version, desiredState: item.desiredState, replicas: item.want };
+		const by =
+			requestedBy ??
+			(session?.kind === 'sentinel' ? { kind: 'sentinel' } : { kind: 'assistant', user: { ...(session?.owner ?? LOCAL) } });
 		const change = {
 			id: nextId('c'),
 			integration: item.id,
@@ -140,9 +182,10 @@ export function createAssistant(env) {
 			rationale: fields.rationale,
 			payloadHash: sha256(JSON.stringify({ kind, integration: item.id, version: fields.version, replicas: fields.replicas, assumed })),
 			review: fields.review,
-			sessionId: session.id,
+			requestedBy: by,
 			createdAt: iso()
 		};
+		if (session) change.sessionId = session.id;
 		if (fields.version !== undefined) change.version = fields.version;
 		if (fields.replicas !== undefined) change.replicas = fields.replicas;
 		changes.set(change.id, { change, assumed });
@@ -209,22 +252,30 @@ export function createAssistant(env) {
 	}
 
 	/** Decides a change request: its status, when, what happened; told on the stream and in its conversation. */
-	function decide(entry, status, outcome, noteText) {
+	function decide(entry, status, outcome, noteText, by = LOCAL) {
 		const { change } = entry;
 		change.status = status;
 		change.decidedAt = iso();
+		change.decidedBy = { id: by.id, name: by.name };
 		if (outcome) change.outcome = outcome;
 		// The note first: a page that hears of the decision finds it stored.
 		if (change.sessionId) note(change.sessionId, noteText);
 		broadcast('change.updated', changeSummary(change));
 	}
 
-	function execute(entry) {
+	function execute(entry, by) {
 		const { change } = entry;
 		const item = fleet.get(change.integration);
 		if (!item) return { ok: false, outcome: `There is no integration "${change.integration}" any more.` };
+		const cannotGrant = (version) => {
+			const { ungrantable } = env.capabilitiesOfVersion(version);
+			return ungrantable.length > 0 ? `the sandbox cannot grant ${ungrantable.map((c) => `${c.kind} ${c.target}`).join(', ')}` : undefined;
+		};
 		if (change.kind === 'deploy') {
-			if (!env.versionOf(item, change.version)) return { ok: false, outcome: `${item.name} has no version ${change.version}.` };
+			const version = env.versionOf(item, change.version);
+			if (!version) return { ok: false, outcome: `${item.name} has no version ${change.version}.` };
+			const refused = cannotGrant(version);
+			if (refused) return { ok: false, outcome: `Not deployed: ${refused}.` };
 			env.deploy(item, change.version);
 			return { ok: true, outcome: `Deployed v${change.version} of ${item.name}.` };
 		}
@@ -233,10 +284,13 @@ export function createAssistant(env) {
 			return { ok: true, outcome: `Stopped ${item.name}.` };
 		}
 		if (change.kind === 'scale') {
-			const refused = env.scale(item, change.replicas);
+			// The approver is the person who scales: autoscaling goes off in their name.
+			const refused = env.scale(item, change.replicas, by);
 			if (refused) return { ok: false, outcome: `${refused.title}: ${refused.detail}` };
 			return { ok: true, outcome: `${item.name} runs ${change.replicas} ${change.replicas === 1 ? 'instance' : 'instances'} now.` };
 		}
+		const refused = cannotGrant(env.deployedOf(item));
+		if (refused) return { ok: false, outcome: `Not started: ${refused}.` };
 		env.play(item);
 		return { ok: true, outcome: `Started ${item.name}.` };
 	}
@@ -279,6 +333,14 @@ export function createAssistant(env) {
 		} catch (error) {
 			return problem(response, 400, 'Invalid request', error.message);
 		}
+		const identity = request.identity;
+		const by = userOf(request);
+		// A decision needs a person's session: an agent that holds a token cannot approve what it proposed.
+		if (identity?.via === 'token') return access.forbidden(response, 'a decision needs a session, not a token');
+		if (action === 'reject' && !identity?.roles?.includes('approver')) {
+			const own = change.requestedBy?.kind === 'assistant' && change.requestedBy.user?.id === by.id;
+			if (!own) return access.forbidden(response, 'needs the role approver: an operator withdraws only what the assistant proposed in their own conversation');
+		}
 		if (change.status !== 'pending') {
 			return problem(response, 409, 'The change request is not pending', `It was ${change.status} at ${change.decidedAt}.`);
 		}
@@ -288,7 +350,7 @@ export function createAssistant(env) {
 				return problem(response, 400, 'Invalid reason', 'reason is text of at most 500 characters.');
 			}
 			const why = body.reason?.trim();
-			decide(entry, 'rejected', why ? `Rejected: ${why}` : 'Rejected.', `Rejected: ${change.title}.${why ? ` Reason: ${why}` : ''}`);
+			decide(entry, 'rejected', why ? `Rejected: ${why}` : 'Rejected.', `Rejected: ${change.title}.${why ? ` Reason: ${why}` : ''} Rejected by ${by.name}.`, by);
 			return json(response, 200, change);
 		}
 
@@ -298,18 +360,21 @@ export function createAssistant(env) {
 		if (moved) {
 			const item = fleet.get(change.integration);
 			const outcome = `Not executed: ${item?.name ?? change.integration} changed since it was proposed (${moved}).`;
-			decide(entry, 'stale', outcome, `Not executed, stale: ${change.title}. ${outcome}`);
+			decide(entry, 'stale', outcome, `Not executed, stale: ${change.title}. ${outcome}`, by);
 			return problem(response, 409, 'The change request is stale', outcome);
 		}
 		if (body.payloadHash !== change.payloadHash) {
 			return problem(response, 409, 'The payload hash does not match', 'What was shown is not what would be executed.');
 		}
-		const done = execute(entry);
+		const done = execute(entry, by);
 		decide(
 			entry,
 			done.ok ? 'executed' : 'failed',
 			done.outcome,
-			done.ok ? `Approved and executed: ${change.title}. ${done.outcome}` : `Approved, but it failed: ${change.title}. ${done.outcome}`
+			done.ok
+				? `Approved and executed: ${change.title}. ${done.outcome} Approved by ${by.name}.`
+				: `Approved, but it failed: ${change.title}. ${done.outcome} Approved by ${by.name}.`,
+			by
 		);
 		return json(response, 200, change);
 	}
@@ -619,15 +684,290 @@ export function createAssistant(env) {
 		return finish();
 	}
 
+	// --- the sentinel ----------------------------------------------------------
+
+	function sentinelOut() {
+		const out = { enabled: sentinel.enabled, intervalMinutes: sentinel.intervalMinutes, running: sentinel.running };
+		for (const key of ['lastRunAt', 'nextRunAt', 'lastOutcome', 'sessionId']) {
+			if (sentinel[key] !== undefined) out[key] = structuredClone(sentinel[key]);
+		}
+		// A run's conversation that was deleted is not named.
+		if (out.sessionId && !sessions.has(out.sessionId)) delete out.sessionId;
+		return out;
+	}
+
+	function sentinelUpdated() {
+		broadcast('sentinel.updated', sentinelOut());
+	}
+
+	/** Plans the next scheduled run one interval from now, or none while it is off. */
+	function schedule() {
+		clearTimeout(sentinelTimer);
+		if (!sentinel.enabled) {
+			delete sentinel.nextRunAt;
+			return;
+		}
+		const wait = sentinel.intervalMinutes * 60_000;
+		sentinel.nextRunAt = iso(Date.now() + wait);
+		sentinelTimer = setTimeout(() => {
+			startRun();
+			schedule();
+			sentinelUpdated();
+		}, wait);
+	}
+
+	function startRun() {
+		if (sentinel.running) return;
+		sentinel.running = true;
+		sentinel.lastRunAt = iso();
+		sentinelUpdated();
+		runTimer = setTimeout(finishRun, sentinelRunMs);
+	}
+
+	/**
+	 * The scripted run: what fails or is degraded needs a look. With nothing to
+	 * look at it is idle; without the assistant, unavailable; else it is a
+	 * conversation of its own, with the sentinel's notes and a stop proposed
+	 * for what failed (unless a stop of it waits already).
+	 */
+	function finishRun() {
+		const found = [...fleet.values()].filter((item) => item.state === 'failed' || item.state === 'degraded').sort((a, b) => (a.id < b.id ? -1 : 1));
+		const integrations = found.map((item) => item.id);
+		if (found.length === 0) {
+			sentinel.lastOutcome = { result: 'idle', integrations, notes: 0, changes: [] };
+		} else if (!available) {
+			sentinel.lastOutcome = { result: 'unavailable', detail: reason || 'The assistant cannot answer.', integrations, notes: 0, changes: [] };
+		} else {
+			const at = iso();
+			const session = {
+				id: nextId('s'),
+				kind: 'sentinel',
+				title: `Sentinel ${at.slice(0, 16).replace('T', ' ')}`,
+				createdAt: at,
+				updatedAt: at,
+				running: false,
+				tokensUsed: 0,
+				tokenBudget: 200_000,
+				messages: []
+			};
+			sessions.set(session.id, session);
+			const lines = found.map((item) => `- ${item.id} (${item.state}): ${item.reason ?? 'no reason given'}`);
+			session.messages.push({ id: nextId('n'), role: 'note', createdAt: at, text: `The sentinel found ${found.length} ${found.length === 1 ? 'integration' : 'integrations'} that need a look:\n${lines.join('\n')}` });
+
+			let notes = 0;
+			const changeIds = [];
+			const toolCalls = [{ id: nextId('t'), name: 'fleet_list', tier: 'read', summary: `Listed ${fleet.size} integrations`, ok: true, durationMs: 4 }];
+			for (const item of found) {
+				const existing = item.notes.get('');
+				// Never over a person's note.
+				if (!existing || existing.by === 'sentinel') {
+					item.notes.set('', {
+						target: {},
+						markdown: `The sentinel looked at ${item.name}: it is ${item.state}. ${item.reason ?? ''}`.trim(),
+						author: 'ai',
+						by: 'sentinel',
+						updatedAt: iso()
+					});
+					notes += 1;
+					toolCalls.push({ id: nextId('t'), name: 'set_note', tier: 'draft', summary: `Wrote a note on ${item.id}`, ok: true, durationMs: 3 });
+				}
+				const stopWaits = [...changes.values()].some(({ change }) => change.integration === item.id && change.kind === 'stop' && change.status === 'pending');
+				if (item.state === 'failed' && item.desiredState === 'running' && !stopWaits) {
+					const proposed = propose(session, item, 'stop', {
+						title: `Stop ${item.name}`,
+						rationale: `It fails on every start (${item.reason ?? 'no reason given'}). Stopping it ends the restarts until someone fixes it.`,
+						review: { state: item.state, capabilities: [], capabilitiesAdded: [] }
+					});
+					changeIds.push(proposed.id);
+					toolCalls.push({ id: nextId('t'), name: 'set_state', tier: 'mutate', summary: `Proposed stopping ${item.id}: waits for approval`, ok: true, durationMs: 5, changeId: proposed.id });
+				}
+			}
+			session.messages.push({
+				id: nextId('m'),
+				role: 'assistant',
+				createdAt: iso(),
+				text:
+					`I looked at ${found.map((item) => `**${item.name}**`).join(', ')}. ` +
+					(notes > 0 ? `I wrote ${notes === 1 ? 'a note' : `${notes} notes`} on what I found. ` : '') +
+					(changeIds.length > 0 ? `I proposed ${changeIds.length === 1 ? 'a change request' : `${changeIds.length} change requests`}; a person decides.` : 'I proposed nothing.'),
+				toolCalls,
+				stopReason: 'end'
+			});
+			session.tokensUsed = 4200;
+			session.updatedAt = iso();
+			chatUpdated(session);
+			sentinel.sessionId = session.id;
+			sentinel.lastOutcome = { result: 'triaged', integrations, notes, changes: changeIds };
+		}
+		sentinel.running = false;
+		sentinelUpdated();
+	}
+
+	async function sentinelRoutes(request, response, url, parts, method) {
+		if (parts.length === 1 && method === 'GET') return json(response, 200, sentinelOut());
+		if (parts.length === 1 && method === 'PUT') {
+			let body;
+			try {
+				body = await readJson(request);
+			} catch (error) {
+				return problem(response, 400, 'Invalid request', error.message);
+			}
+			if (typeof body.enabled !== 'boolean') return problem(response, 400, 'Invalid settings', 'enabled is true or false.', { field: 'enabled' });
+			if (!Number.isInteger(body.intervalMinutes) || body.intervalMinutes < 5 || body.intervalMinutes > 1440) {
+				return problem(response, 400, 'Invalid settings', 'intervalMinutes is a whole number from 5 to 1440.', { field: 'intervalMinutes' });
+			}
+			const changed = body.enabled !== sentinel.enabled || body.intervalMinutes !== sentinel.intervalMinutes;
+			sentinel.enabled = body.enabled;
+			sentinel.intervalMinutes = body.intervalMinutes;
+			// Turning it on, or a new interval, plans the next run one interval from now.
+			if (changed) schedule();
+			sentinelUpdated();
+			return json(response, 200, sentinelOut());
+		}
+		if (parts.length === 2 && parts[1] === 'run' && method === 'POST') {
+			if (!available) return problem(response, 503, 'The assistant is not available', reason || 'The Factory has no credentials for the model.');
+			startRun();
+			return json(response, 202, sentinelOut());
+		}
+		return problem(response, 404, 'Not found', `No route for ${method} ${url.pathname}.`);
+	}
+
+	// --- the MCP endpoint ------------------------------------------------------
+
+	const TOOLS = [
+		{
+			name: 'fleet_list',
+			tier: 'read',
+			role: 'viewer',
+			title: 'List the integrations',
+			description: 'Every integration with its state, version and counts.',
+			inputSchema: { type: 'object', properties: {} },
+			annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
+		},
+		{
+			name: 'propose_scale',
+			tier: 'mutate',
+			role: 'operator',
+			title: 'Propose a scale',
+			description: 'Proposes running an integration with a number of instances; an approver decides in the UI.',
+			inputSchema: {
+				type: 'object',
+				required: ['integration', 'replicas'],
+				properties: { integration: { type: 'string' }, replicas: { type: 'integer', minimum: 1, maximum: 100 }, rationale: { type: 'string' } }
+			},
+			annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
+		}
+	];
+
+	function rpc(response, status, message) {
+		json(response, status, { jsonrpc: '2.0', ...message });
+	}
+
+	const toolResult = (data, isError = false) => {
+		const result = { resultType: 'complete', content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };
+		if (isError) result.isError = true;
+		return result;
+	};
+
+	async function mcp(request, response) {
+		if (request.method !== 'POST') {
+			response.writeHead(405, { Allow: 'POST', 'Cache-Control': 'no-store' });
+			return response.end();
+		}
+		const header = request.headers.authorization;
+		const identity = header ? access.identify(request) : undefined;
+		// A token only, in both modes; checked before the body is read.
+		if (!identity || identity.invalidToken || identity.via !== 'token') return access.unauthenticated(response, Boolean(identity?.invalidToken));
+		if (request.headers.origin) return access.forbidden(response, 'no browser origin is allowed on /mcp');
+		if (!(request.headers['content-type'] ?? '').includes('application/json')) {
+			return problem(response, 415, 'Unsupported media type', 'The body is application/json.');
+		}
+		let body;
+		try {
+			body = await readJson(request);
+		} catch (error) {
+			return rpc(response, 400, { id: null, error: { code: -32700, message: error.message } });
+		}
+		if (Array.isArray(body) || typeof body !== 'object' || body === null || body.jsonrpc !== '2.0') {
+			return rpc(response, 400, { id: null, error: { code: -32600, message: 'one JSON-RPC message per request' } });
+		}
+		if (body.id === undefined) {
+			response.writeHead(202, { 'Cache-Control': 'no-store' });
+			return response.end();
+		}
+		const allowed = TOOLS.filter((tool) => identity.roles.includes(tool.role));
+		const server = { name: 'aif', version: 'mock' };
+		switch (body.method) {
+			case 'initialize':
+				return rpc(response, 200, { id: body.id, result: { protocolVersion: body.params?.protocolVersion ?? '2025-11-25', capabilities: { tools: {} }, serverInfo: server } });
+			case 'server/discover':
+				return rpc(response, 200, { id: body.id, result: { resultType: 'complete', serverInfo: server, capabilities: { tools: {} }, supportedVersions: ['2026-07-28'] } });
+			case 'tools/list':
+				return rpc(response, 200, {
+					id: body.id,
+					result: {
+						resultType: 'complete',
+						tools: allowed.map(({ tier, role: _role, ...tool }) => ({ ...tool, _meta: { 'aif.dev/tier': tier } }))
+					}
+				});
+			case 'tools/call': {
+				const name = body.params?.name;
+				const tool = allowed.find((candidate) => candidate.name === name);
+				// One that does not exist and one the roles do not allow answer the same.
+				if (!tool) return rpc(response, 200, { id: body.id, error: { code: -32602, message: `unknown tool: ${name}` } });
+				const args = body.params?.arguments ?? {};
+				if (tool.name === 'fleet_list') {
+					const integrations = [...fleet.values()].map((item) => ({ id: item.id, name: item.name, state: item.state, version: item.version }));
+					return rpc(response, 200, { id: body.id, result: toolResult({ integrations }) });
+				}
+				const item = fleet.get(args.integration);
+				if (!item) return rpc(response, 200, { id: body.id, result: toolResult({ error: `There is no integration "${args.integration}".` }, true) });
+				const replicas = args.replicas;
+				const scaling = item.scaling;
+				if (!Number.isInteger(replicas) || replicas < scaling.minReplicas || replicas > scaling.maxReplicas || (scaling.class === 'singleton' && replicas > 1)) {
+					return rpc(response, 200, { id: body.id, result: toolResult({ error: `${replicas} is outside what ${item.name} may run.` }, true) });
+				}
+				const proposed = propose(
+					undefined,
+					item,
+					'scale',
+					{
+						replicas,
+						title: `Scale ${item.name} to ${replicas} (from ${item.want})`,
+						rationale: typeof args.rationale === 'string' ? args.rationale.slice(0, 2000) : 'Proposed by an agent through the MCP endpoint.',
+						review: { state: item.state, fromReplicas: item.want, toReplicas: replicas, scaling: structuredClone(scaling), capabilities: [], capabilitiesAdded: [] }
+					},
+					{ kind: 'mcp', user: { id: identity.user.id, name: identity.user.name } }
+				);
+				return rpc(response, 200, { id: body.id, result: toolResult({ changeId: proposed.id, status: 'pending' }) });
+			}
+			default:
+				return rpc(response, 200, { id: body.id, error: { code: -32601, message: `method not found: ${body.method}` } });
+		}
+	}
+
 	// --- conversations -------------------------------------------------------
 
 	async function chatRoutes(request, response, url, parts, method) {
 		const [, what, id, sub] = parts;
 		if (what !== 'sessions') return problem(response, 404, 'Not found', `No route for ${url.pathname}.`);
 
+		const identity = request.identity;
+		const me = userOf(request);
+
 		if (parts.length === 2) {
 			if (method === 'GET') {
+				const kind = url.searchParams.get('kind') ?? 'user';
+				if (kind !== 'user' && kind !== 'sentinel') return problem(response, 400, 'Invalid kind', 'kind is user or sentinel.');
+				let keep;
+				if (kind === 'sentinel') keep = (session) => session.kind === 'sentinel';
+				else {
+					const asked = access.whose(identity ?? { user: me, roles: [] }, url.searchParams.get('user'));
+					if (asked.refused) return access.forbidden(response, asked.refused);
+					keep = (session) => session.kind === 'user' && (asked.all || session.owner?.id === asked.id);
+				}
 				const list = [...sessions.values()]
+					.filter(keep)
 					.sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : a.id < b.id ? 1 : -1))
 					.slice(0, 100)
 					.map(sessionOut);
@@ -635,7 +975,18 @@ export function createAssistant(env) {
 			}
 			if (method === 'POST') {
 				const at = iso();
-				const session = { id: nextId('s'), title: '', createdAt: at, updatedAt: at, running: false, tokensUsed: 0, tokenBudget: 200_000, messages: [] };
+				const session = {
+					id: nextId('s'),
+					kind: 'user',
+					owner: { id: me.id, name: me.name },
+					title: '',
+					createdAt: at,
+					updatedAt: at,
+					running: false,
+					tokensUsed: 0,
+					tokenBudget: 200_000,
+					messages: []
+				};
 				sessions.set(session.id, session);
 				chatUpdated(session);
 				return json(response, 201, sessionOut(session));
@@ -644,11 +995,18 @@ export function createAssistant(env) {
 		}
 
 		const session = sessions.get(id);
-		if (!session) return problem(response, 404, 'Conversation not found', `There is no conversation "${id}".`);
+		// Another user's conversation is not there, to anyone but an admin.
+		if (!session || !reads(session, identity ?? { user: me, roles: [] })) {
+			return problem(response, 404, 'Conversation not found', `There is no conversation "${id}".`);
+		}
+		const owns = session.kind === 'user' && session.owner?.id === me.id;
 
 		if (parts.length === 3) {
 			if (method === 'GET') return json(response, 200, detailOut(session));
 			if (method === 'DELETE') {
+				if (!owns && !(session.kind === 'sentinel' && isAdmin(identity))) {
+					return access.forbidden(response, session.kind === 'sentinel' ? 'needs the role admin to delete a run of the sentinel' : 'only its owner deletes a conversation');
+				}
 				sessions.delete(id);
 				chatUpdated(session, true);
 				return noContent(response);
@@ -657,6 +1015,9 @@ export function createAssistant(env) {
 		}
 
 		if (parts.length === 4 && sub === 'messages' && method === 'POST') {
+			if (!owns) {
+				return access.forbidden(response, session.kind === 'sentinel' ? 'nobody writes to a run of the sentinel' : 'only its owner can write to a conversation');
+			}
 			let body;
 			try {
 				body = await readJson(request);
@@ -696,6 +1057,7 @@ export function createAssistant(env) {
 			}
 			if (resource === 'chat') return chatRoutes(request, response, url, parts, method);
 			if (resource === 'changes') return changeRoutes(request, response, url, parts, method);
+			if (resource === 'sentinel') return sentinelRoutes(request, response, url, parts, method);
 			return problem(response, 404, 'Not found', `No route for ${url.pathname}.`);
 		},
 
@@ -719,11 +1081,19 @@ export function createAssistant(env) {
 				staleNext = true;
 				return json(response, 200, { staleNext });
 			}
+			if (parts[0] === 'sentinel' && method === 'POST') {
+				if (Number.isInteger(body.runMs) && body.runMs >= 0) sentinelRunMs = Math.min(body.runMs, 60_000);
+				return json(response, 200, { runMs: sentinelRunMs });
+			}
 			return undefined;
 		},
 
+		mcp,
+
 		close() {
 			for (const turn of turns) turn.cancelled = true;
+			clearTimeout(sentinelTimer);
+			clearTimeout(runTimer);
 		}
 	};
 }

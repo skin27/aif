@@ -60,6 +60,23 @@
 //                                              the rollout `reverted` with the reason
 //
 // `fail-next` also takes the routes `scale` and `scaling`.
+//
+// Slice 6: users, roles, sessions and tokens (see access.mjs); ownership of
+// conversations, who proposed and decided a change request, the sentinel and
+// the MCP endpoint (see assistant.mjs). Here: every route checks the role it
+// needs; notes and versions say on whose behalf (`by`); every version has
+// its capabilities, and those the sandbox cannot grant (a target known only
+// per message, written `${...}`) make deploy and Play answer 422
+// `ungrantable`; the detail lists the deployed version's grants. Autoscaling:
+// while it is on and the integration runs, every `autoscaleMs` the mock
+// computes the instances needed (messages in flight divided by the target,
+// rounded up, within the bounds) and steps to them, recording the step; a
+// scale by a person turns it off and says who. Hooks:
+//
+//   POST   /__mock/integrations/{id}/load        {"inFlight":35} the messages in flight the
+//                                                autoscaler sees (and the tile shows)
+//   POST   /__mock/integrations/{id}/ungrantable-version  {"target":"${host}:443"} saves a
+//                                                version with a capability the sandbox cannot grant
 
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -68,6 +85,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import process from 'node:process';
+import { createAccess, roleOf } from './access.mjs';
 import { createAssistant } from './assistant.mjs';
 import {
 	canonicalOf,
@@ -110,6 +128,59 @@ const MINUTE = 60_000;
 const SELF_STARTING = new Set(['timer', 'quartz', 'repeater', 'counter', 'file', 'ftp', 'ftps', 'sftp', 'smb', 'imaps', 'googledrive']);
 const NODES = ['node-a', 'node-b', 'node-c'];
 const MOST_REPLICAS = 100;
+const LOCAL = Object.freeze({ id: 'local', name: 'local' });
+const AUTOSCALE_DEFAULTS = Object.freeze({ enabled: false, targetInFlight: 10, cooldownSeconds: 60 });
+
+/** What the sandbox cannot grant on its own terms: a target known per message, or every target. */
+const ungrantableTarget = (target) => target.includes('${') || target === '*';
+
+/** The capabilities a version declares by itself, as DIF's validation would report them. */
+function declaredCapabilities(spec) {
+	if (spec.program === 'orders') return [{ flow: 'fulfil', step: 'done', kind: 'fs.write', target: '/var/log/orders.log' }];
+	if (spec.listener) return [{ flow: 'main', step: 'receive', kind: 'net.listen', target: ':4080' }];
+	return [];
+}
+
+/** Options that name where a step connects. */
+const TARGET_OPTIONS = new Set(['url', 'uri', 'host', 'endpoint']);
+
+/**
+ * The capabilities of a graph: those declared, and one `net.connect` for
+ * every option that names where a step connects with a target per message
+ * (`${...}`), which the sandbox cannot grant.
+ */
+function capabilitiesOf(declared, graph, source = '') {
+	const out = [...declared];
+	// The mock's stand-in for a target written per message anywhere in the
+	// document (a comment will do): `${host}` in the source.
+	if (source.includes('${host}')) {
+		const flow = graph?.flows[0];
+		out.push({ flow: flow?.id, step: flow?.steps[flow.steps.length - 1]?.id, kind: 'net.connect', target: '${host}:443' });
+	}
+	for (const flow of graph?.flows ?? []) {
+		for (const step of flow.steps) {
+			for (const [name, value] of Object.entries(step.options ?? {})) {
+				if (TARGET_OPTIONS.has(name) && typeof value === 'string' && value.includes('${')) {
+					out.push({ flow: flow.id, step: step.id, kind: 'net.connect', target: '${host}:443' });
+				}
+			}
+		}
+	}
+	const seen = new Set();
+	return out.filter((capability) => {
+		const key = `${capability.kind}|${capability.target}|${capability.flow ?? ''}|${capability.step ?? ''}`;
+		if (seen.has(key)) return false;
+		seen.add(key);
+		return true;
+	});
+}
+
+/** What a deploy grants: one per kind and target, without flow and step, sorted. */
+function grantsOf(capabilities) {
+	const seen = new Map();
+	for (const { kind, target } of capabilities) seen.set(`${kind}|${target}`, { kind, target });
+	return [...seen.values()].sort((a, b) => (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : a.target < b.target ? -1 : a.target > b.target ? 1 : 0));
+}
 
 const CONTENT_TYPES = {
 	'.html': 'text/html; charset=utf-8',
@@ -206,6 +277,8 @@ export function createMock(options = {}) {
 	const transitionMs = options.transitionMs ?? Math.round(deltaMs * 1.3);
 	// Slow enough that each step of a rollout can be seen on the page.
 	const rolloutStepMs = options.rolloutStepMs ?? 3000;
+	// How often the autoscaler looks, and the least time between two of its steps.
+	const autoscaleMs = options.autoscaleMs ?? 1500;
 	const staticDir = options.staticDir ? path.resolve(options.staticDir) : undefined;
 
 	/** @type {Map<string, any>} */
@@ -233,7 +306,7 @@ export function createMock(options = {}) {
 		const running = spec.state === 'running' || spec.state === 'degraded' || spec.state === 'starting';
 		const versions = versionsFor(spec, now);
 		const deployed = versions.find((version) => version.number === (spec.version ?? 1)) ?? versions[versions.length - 1];
-		const scaling = scalingFor(deployed.graph);
+		const scaling = { ...scalingFor(deployed.graph), autoscale: { ...AUTOSCALE_DEFAULTS } };
 		const item = {
 			id: spec.id,
 			name: spec.name,
@@ -269,6 +342,10 @@ export function createMock(options = {}) {
 			revertNext: undefined,
 			/** The deploy under way that will be reverted. */
 			reverting: undefined,
+			/** The messages in flight a test set (the autoscaler sees them); undefined: the seeded traffic. */
+			load: undefined,
+			/** When `wanted` last changed, whoever changed it: the autoscaler waits a step after it. */
+			wantChangedAt: 0,
 			seq: 0,
 			history: new Map(),
 			timer: undefined,
@@ -344,14 +421,17 @@ export function createMock(options = {}) {
 		const versions = [];
 		for (let number = 1; number <= count; number++) {
 			const createdAt = iso(now - (count - number + 1) * 24 * 3_600_000);
+			const declared = declaredCapabilities(spec);
 			if (spec.program === 'orders') {
-				versions.push({ number, createdAt, author: 'human', source: ORDERS.source, canonical: ORDERS.canonical, graph: structuredClone(ORDERS.graph) });
+				versions.push({ number, createdAt, author: 'human', by: LOCAL, declared, source: ORDERS.source, canonical: ORDERS.canonical, graph: structuredClone(ORDERS.graph) });
 			} else {
 				const program = simpleProgram(spec.id, spec.name ?? spec.id, 1000 * number, spec.structured === true, spec.listener);
 				versions.push({
 					number,
 					createdAt,
 					author: 'human',
+					by: LOCAL,
+					declared,
 					source: spec.source && number === count ? spec.source : program.canonical,
 					canonical: program.canonical,
 					graph: program.graph
@@ -372,6 +452,24 @@ export function createMock(options = {}) {
 
 	function deployedOf(item) {
 		return versionOf(item, item.version) ?? latestOf(item);
+	}
+
+	/** A version's capabilities, and of those the ones the sandbox cannot grant. */
+	function capabilitiesOfVersion(version) {
+		const capabilities = capabilitiesOf(version.declared ?? [], version.graph, version.source);
+		return { capabilities, ungrantable: capabilities.filter((capability) => ungrantableTarget(capability.target)) };
+	}
+
+	/** The 422 of a deploy or Play of a version the sandbox cannot grant; undefined when it can. */
+	function refuseUngrantable(response, version, what) {
+		const { ungrantable } = capabilitiesOfVersion(version);
+		if (ungrantable.length === 0) return false;
+		const named = [...new Set(ungrantable.map((capability) => `${capability.kind} ${capability.target}`))].join(', ');
+		problem(response, 422, 'The sandbox cannot grant what this version needs', `${what} needs ${named}, which the sandbox cannot grant.`, {
+			code: 'ungrantable',
+			capabilities: ungrantable
+		});
+		return true;
 	}
 
 	function settleReplicas(item) {
@@ -433,6 +531,7 @@ export function createMock(options = {}) {
 		}
 		streamUp = true;
 		assistant.reset();
+		access.reset();
 	}
 
 	function summary(item) {
@@ -445,7 +544,7 @@ export function createMock(options = {}) {
 			latestVersion: latestOf(item).number,
 			hasDraft: item.draft !== undefined,
 			replicas: { ...item.replicas },
-			scaling: { ...item.scaling },
+			scaling: structuredClone(item.scaling),
 			counters: { ...item.counters },
 			updatedAt: item.updatedAt
 		};
@@ -497,7 +596,8 @@ export function createMock(options = {}) {
 			if (instance.reason !== undefined) out.reason = instance.reason;
 			return out;
 		});
-		return { ...summary(item), flows, instances, createdAt: item.createdAt };
+		const grants = grantsOf(capabilitiesOfVersion(deployedOf(item)).capabilities);
+		return { ...summary(item), flows, instances, createdAt: item.createdAt, grants, sandboxed: true };
 	}
 
 	function sorted() {
@@ -521,7 +621,8 @@ export function createMock(options = {}) {
 			item.failCarry += processed * item.failShare;
 			const failed = Math.floor(item.failCarry);
 			item.failCarry -= failed;
-			const inFlight = item.busy > 0 ? Math.round(random() * item.busy) : 0;
+			// A load a test set is what is in flight, give or take; else the seeded traffic.
+			const inFlight = item.load !== undefined ? item.load : item.busy > 0 ? Math.round(random() * item.busy) : 0;
 			if (processed === 0 && failed === 0 && inFlight === item.counters.inFlight) continue;
 			item.counters.processed += processed;
 			item.counters.failed += failed;
@@ -679,7 +780,7 @@ export function createMock(options = {}) {
 	 * Sets how many instances run. Answers a Problem's fields when it is
 	 * refused, as the contract says: 409 `singleton`, 400 `out-of-bounds`.
 	 */
-	function scale(item, replicas) {
+	function scale(item, replicas, by = LOCAL) {
 		if (!Number.isInteger(replicas) || replicas < 1 || replicas > MOST_REPLICAS) {
 			return { status: 400, title: 'Invalid replicas', detail: `replicas is a whole number from 1 to ${MOST_REPLICAS}.`, field: 'replicas' };
 		}
@@ -701,16 +802,73 @@ export function createMock(options = {}) {
 				field: 'replicas'
 			};
 		}
+		// A person scales while autoscaling is on: it goes off, also for the
+		// number it has, so that the number stays; and says who.
+		if (item.scaling.autoscale.enabled) {
+			const { disabled: _gone, ...settings } = item.scaling.autoscale;
+			item.scaling.autoscale = { ...settings, enabled: false, disabled: { at: iso(), cause: 'scale', by: { id: by.id, name: by.name } } };
+			touch(item);
+		}
 		if (replicas === item.want) return undefined;
 		item.want = replicas;
+		item.wantChangedAt = Date.now();
 		item.nextRemoveAt = Date.now();
 		settleReplicas(item);
 		touch(item);
 		return undefined;
 	}
 
-	/** Sets the bounds; the instances wanted are brought within them. */
-	function setScaling(item, minReplicas, maxReplicas) {
+	/** What is wrong with autoscale settings, as a Problem's fields; undefined when they are fine. */
+	function autoscaleRefusal(autoscale) {
+		if (typeof autoscale !== 'object' || autoscale === null || Array.isArray(autoscale)) {
+			return { status: 400, title: 'Invalid autoscale', detail: 'autoscale is an object.', field: 'autoscale' };
+		}
+		if (typeof autoscale.enabled !== 'boolean') {
+			return { status: 400, title: 'Invalid autoscale', detail: 'autoscale.enabled is true or false.', field: 'autoscale.enabled' };
+		}
+		const { targetInFlight: target, cooldownSeconds: cooldown } = autoscale;
+		if (!Number.isInteger(target) || target < 1 || target > 10_000) {
+			return { status: 400, title: 'Invalid autoscale', detail: 'autoscale.targetInFlight is a whole number from 1 to 10000.', field: 'autoscale.targetInFlight' };
+		}
+		if (!Number.isInteger(cooldown) || cooldown < 30 || cooldown > 3600) {
+			return { status: 400, title: 'Invalid autoscale', detail: 'autoscale.cooldownSeconds is a whole number from 30 to 3600.', field: 'autoscale.cooldownSeconds' };
+		}
+		return undefined;
+	}
+
+	/**
+	 * One look of the autoscaler at every integration whose autoscaling is on
+	 * and that runs without a rollout under way: the instances needed are the
+	 * messages in flight divided by the target, rounded up, within the bounds.
+	 * It steps to them, at most once per `autoscaleMs` after the last change
+	 * of `wanted`, whoever made it.
+	 */
+	function autoscaleTick() {
+		const now = Date.now();
+		for (const item of fleet.values()) {
+			const autoscale = item.scaling.autoscale;
+			if (!autoscale.enabled || item.scaling.class !== 'scalable' || item.state !== 'running') continue;
+			if (item.rollout?.phase === 'progressing' || now - item.wantChangedAt < autoscaleMs) continue;
+			const inFlight = item.load ?? item.busy;
+			const needed = Math.min(Math.max(Math.ceil(inFlight / autoscale.targetInFlight), item.scaling.minReplicas, 1), item.scaling.maxReplicas);
+			if (needed === item.want) continue;
+			const ready = readyCount(item);
+			item.scaling.lastAutoscale = {
+				at: iso(now),
+				from: item.want,
+				to: needed,
+				reason: `in flight ${inFlight} over ${ready} ready ${ready === 1 ? 'instance' : 'instances'}, target ${autoscale.targetInFlight}`
+			};
+			item.want = needed;
+			item.wantChangedAt = now;
+			item.nextRemoveAt = now;
+			settleReplicas(item);
+			touch(item);
+		}
+	}
+
+	/** Sets the bounds, and autoscaling when given; the instances wanted are brought within the bounds. */
+	function setScaling(item, minReplicas, maxReplicas, autoscale) {
 		const whole = (value) => Number.isInteger(value) && value >= 1 && value <= MOST_REPLICAS;
 		if (!whole(minReplicas) || !whole(maxReplicas)) {
 			return {
@@ -737,8 +895,27 @@ export function createMock(options = {}) {
 				field: 'maxReplicas'
 			};
 		}
+		if (autoscale !== undefined) {
+			const refused = autoscaleRefusal(autoscale);
+			if (refused) return refused;
+			if (autoscale.enabled && item.scaling.class === 'singleton') {
+				return {
+					status: 409,
+					title: 'The integration is a singleton',
+					detail: `${item.name} cannot autoscale: it runs one instance only (${item.scaling.reason}).`,
+					code: 'singleton',
+					field: 'autoscale.enabled'
+				};
+			}
+		}
 		item.scaling = { ...item.scaling, minReplicas, maxReplicas };
-		item.want = Math.min(Math.max(item.want, minReplicas), maxReplicas);
+		// All of it, when given; a PUT that sets it clears why the Factory turned it off.
+		if (autoscale !== undefined) {
+			item.scaling.autoscale = { enabled: autoscale.enabled, targetInFlight: autoscale.targetInFlight, cooldownSeconds: autoscale.cooldownSeconds };
+		}
+		const want = Math.min(Math.max(item.want, minReplicas), maxReplicas);
+		if (want !== item.want) item.wantChangedAt = Date.now();
+		item.want = want;
 		item.nextRemoveAt = Date.now();
 		settleReplicas(item);
 		touch(item);
@@ -776,10 +953,12 @@ export function createMock(options = {}) {
 		}
 	}
 
-	function openStream(request, response) {
+	function openStream(request, response, identity) {
 		if (!streamUp) {
 			return problem(response, 503, 'The event stream is unavailable', 'The mock was told to drop the stream.');
 		}
+		// The stream is the user's who opened it: it closes when their session ends or their token goes.
+		response.identity = identity;
 		response.writeHead(200, {
 			'Content-Type': 'text/event-stream',
 			'Cache-Control': 'no-store',
@@ -792,9 +971,18 @@ export function createMock(options = {}) {
 		send(response, 'fleet.snapshot', { at: iso(), integrations: sorted().map(summary) });
 	}
 
-	/** Sends an event to every open stream of /api/events. */
-	function broadcast(event, data) {
-		for (const stream of streams) send(stream, event, data);
+	/** Sends an event to every open stream of /api/events, or to those whose user `to` lets read it. */
+	function broadcast(event, data, to = () => true) {
+		for (const stream of streams) if (to(stream.identity)) send(stream, event, data);
+	}
+
+	/** Closes the streams whose user matches: a session that ended, a token deleted. */
+	function closeStreams(match) {
+		for (const stream of [...streams]) {
+			if (!match(stream.identity)) continue;
+			streams.delete(stream);
+			stream.end();
+		}
 	}
 
 	function dropStreams() {
@@ -889,8 +1077,17 @@ export function createMock(options = {}) {
 		if (resource === 'health' && parts.length === 1 && method === 'GET') {
 			return json(response, 200, { status: 'ok', version: 'mock' });
 		}
+		if (resource === 'session' && parts.length === 1 && method === 'GET') {
+			return json(response, 200, access.sessionInfo(request));
+		}
+		// Credentials first, then the role the route needs; the routes check ownership.
+		const identity = access.guard(request, response, roleOf(method, parts));
+		if (!identity) return;
+		request.identity = identity;
+
+		if (resource === 'tokens') return access.tokenRoute(request, response, url, parts, method, identity, readJson);
 		if (resource === 'events' && parts.length === 1 && method === 'GET') {
-			return openStream(request, response);
+			return openStream(request, response, identity);
 		}
 		if (resource === 'catalog' && method === 'GET') {
 			if (parts.length === 1) return json(response, 200, CATALOG_LIST);
@@ -899,7 +1096,7 @@ export function createMock(options = {}) {
 			if (!entry) return problem(response, 404, 'No such step', `The catalog has no step "${parts[1]}".`);
 			return json(response, 200, entry);
 		}
-		if (resource === 'assistant' || resource === 'chat' || resource === 'changes') {
+		if (resource === 'assistant' || resource === 'chat' || resource === 'changes' || resource === 'sentinel') {
 			return assistant.route(request, response, url, parts, method);
 		}
 		if (resource !== 'integrations') return problem(response, 404, 'Not found', `No route for ${url.pathname}.`);
@@ -917,6 +1114,7 @@ export function createMock(options = {}) {
 
 		if (parts.length === 3 && (action === 'play' || action === 'stop') && method === 'POST') {
 			if (forced(response, 'command')) return;
+			if (action === 'play' && item.desiredState !== 'running' && refuseUngrantable(response, deployedOf(item), `Version ${item.version}`)) return;
 			if (action === 'play') play(item);
 			else stop(item);
 			return json(response, 202, summary(item));
@@ -935,7 +1133,10 @@ export function createMock(options = {}) {
 				return problem(response, 400, 'Invalid request', 'The body is not an object.');
 			}
 			if (forced(response, action)) return;
-			const refused = action === 'scale' ? scale(item, body.replicas) : setScaling(item, body.minReplicas, body.maxReplicas);
+			const refused =
+				action === 'scale'
+					? scale(item, body.replicas, identity.user)
+					: setScaling(item, body.minReplicas, body.maxReplicas, body.autoscale);
 			if (refused) {
 				const { status, title, detail, ...extra } = refused;
 				return problem(response, status, title, detail, extra);
@@ -973,6 +1174,7 @@ export function createMock(options = {}) {
 			number: version.number,
 			createdAt: version.createdAt,
 			author: version.author,
+			by: { ...(version.by ?? LOCAL) },
 			flowCount: version.graph.flows.length,
 			sha256: sha256(version.source),
 			deployed: version.number === item.version
@@ -982,16 +1184,26 @@ export function createMock(options = {}) {
 	}
 
 	function versionDetail(item, version) {
-		return { ...versionSummary(item, version), source: version.source, canonical: version.canonical, graph: version.graph };
+		return {
+			...versionSummary(item, version),
+			source: version.source,
+			canonical: version.canonical,
+			graph: version.graph,
+			...capabilitiesOfVersion(version)
+		};
 	}
 
 	function draftOut(item) {
 		const draft = item.draft;
 		const out = { baseVersion: draft.baseVersion, source: draft.source, validation: draft.validation, updatedAt: draft.updatedAt };
+		const base = versionOf(item, draft.baseVersion);
 		if (draft.graph) {
 			out.graph = draft.graph;
-			const base = versionOf(item, draft.baseVersion);
 			if (base) out.changes = changesOf(base.graph, draft.graph);
+		}
+		// A valid draft lists its capabilities, as its version would.
+		if (draft.validation?.valid && draft.graph) {
+			Object.assign(out, capabilitiesOfVersion({ declared: base?.declared ?? [], graph: draft.graph, source: draft.source }));
 		}
 		return out;
 	}
@@ -1175,10 +1387,14 @@ export function createMock(options = {}) {
 			if (!validation.valid) {
 				return invalid(response, 422, 'The draft does not pass validation', undefined, validation.diagnostics);
 			}
+			const base = versionOf(item, draft.baseVersion);
+			const by = request.identity?.user ?? LOCAL;
 			const version = {
 				number: latest.number + 1,
 				createdAt: iso(),
 				author: 'human',
+				by: { id: by.id, name: by.name },
+				declared: base?.declared ?? [],
 				source: draft.source,
 				canonical: draft.canonical,
 				graph: draft.graph
@@ -1195,6 +1411,7 @@ export function createMock(options = {}) {
 			const number = body.version;
 			if (!Number.isInteger(number) || number < 1) return problem(response, 400, 'Invalid version', 'version is a whole number from 1.');
 			if (!versionOf(item, number)) return problem(response, 404, 'Version not found', `There is no version ${number}.`);
+			if (item.version !== number && refuseUngrantable(response, versionOf(item, number), `Version ${number}`)) return;
 			deploy(item, number);
 			return json(response, 202, summary(item));
 		}
@@ -1234,7 +1451,7 @@ export function createMock(options = {}) {
 				const clean = {};
 				if (target.flow) clean.flow = target.flow;
 				if (target.flow && target.step) clean.step = target.step;
-				const note = { target: clean, markdown: body.markdown, author: 'human', updatedAt: iso() };
+				const note = { target: clean, markdown: body.markdown, author: 'human', by: request.identity?.user?.name ?? 'local', updatedAt: iso() };
 				item.notes.set(keyOf(clean), note);
 				return json(response, 200, note);
 			}
@@ -1295,7 +1512,7 @@ export function createMock(options = {}) {
 			return problem(response, 400, 'Invalid request', error.message);
 		}
 
-		const handled = assistant.hook(response, parts, method, body);
+		const handled = assistant.hook(response, parts, method, body) ?? access.hook(response, parts, method, body);
 		if (handled !== undefined) return handled;
 		if (parts[0] === 'reset' && method === 'POST') {
 			reset();
@@ -1341,11 +1558,37 @@ export function createMock(options = {}) {
 				const key = step && ('period' in step.options || !('timeout' in step.options) ? 'period' : 'timeout');
 				if (step) step.options[key] = (Number(step.options[key]) || 1000) + 1;
 				const canonical = canonicalOf(graph, latest.canonical);
-				const version = { number: latest.number + 1, createdAt: iso(), author: 'human', source: canonical, canonical, graph };
+				const version = { number: latest.number + 1, createdAt: iso(), author: 'human', by: LOCAL, declared: latest.declared ?? [], source: canonical, canonical, graph };
 				if (typeof body.message === 'string') version.message = body.message;
 				item.versions.push(version);
 				touch(item);
 				return json(response, 200, versionSummary(item, version));
+			}
+			if (parts.length === 3 && parts[2] === 'ungrantable-version' && method === 'POST') {
+				// A version that needs a target known only per message: the sandbox cannot grant it.
+				const latest = latestOf(item);
+				const flow = latest.graph.flows[0];
+				const step = flow?.steps[flow.steps.length - 1];
+				const target = typeof body.target === 'string' && body.target ? body.target : '${host}:443';
+				const declared = [...(latest.declared ?? []), { flow: flow?.id, step: step?.id, kind: 'net.connect', target }];
+				const version = {
+					number: latest.number + 1,
+					createdAt: iso(),
+					author: 'human',
+					by: LOCAL,
+					declared,
+					message: typeof body.message === 'string' ? body.message : 'Post to the host each message names',
+					source: latest.source,
+					canonical: latest.canonical,
+					graph: structuredClone(latest.graph)
+				};
+				item.versions.push(version);
+				touch(item);
+				return json(response, 200, versionDetail(item, version));
+			}
+			if (parts.length === 3 && parts[2] === 'load' && method === 'POST') {
+				item.load = Number.isInteger(body.inFlight) && body.inFlight >= 0 ? body.inFlight : undefined;
+				return json(response, 200, { load: item.load ?? null });
 			}
 			if (parts.length === 2 && method === 'DELETE') {
 				clearTimeout(item.timer);
@@ -1401,14 +1644,31 @@ export function createMock(options = {}) {
 		}
 	}
 
+	/** The sign-in, the issuer's stand-in, and the MCP endpoint: outside /api. */
+	async function outside(request, response, url) {
+		if (url.pathname.startsWith('/auth/')) return access.authRoute(request, response, url);
+		if (url.pathname === '/__mock/issuer' && request.method === 'GET') return access.issuerPage(response, url);
+		if (url.pathname === '/__mock/issuer/submit' && request.method === 'GET') return access.issuerSubmit(response, url);
+		return assistant.mcp(request, response);
+	}
+
 	const server = createServer((request, response) => {
 		const url = new URL(request.url ?? '/', 'http://mock');
-		const route = url.pathname.startsWith('/api/') ? api : url.pathname.startsWith('/__mock/') ? hooks : files;
+		const route =
+			url.pathname.startsWith('/auth/') || url.pathname === '/mcp' || url.pathname.startsWith('/__mock/issuer')
+				? outside
+				: url.pathname.startsWith('/api/')
+					? api
+					: url.pathname.startsWith('/__mock/')
+						? hooks
+						: files;
 		route(request, response, url).catch((error) => {
 			if (response.headersSent) response.destroy();
 			else problem(response, 500, 'The mock failed', String(error?.message ?? error));
 		});
 	});
+
+	const access = createAccess({ json, problem, iso, closeStreams });
 
 	const assistant = createAssistant({
 		fleet,
@@ -1425,14 +1685,23 @@ export function createMock(options = {}) {
 		play,
 		stop,
 		scale,
+		capabilitiesOfVersion,
+		touch,
+		access,
 		pingMs,
-		turnDelayMs: options.turnDelayMs
+		turnDelayMs: options.turnDelayMs,
+		sentinelRunMs: options.sentinelRunMs
 	});
 
 	reset();
 	dirty.clear();
 	removed.clear();
-	const timers = [setInterval(tick, tickMs), setInterval(flush, deltaMs), setInterval(ping, Math.min(pingMs, 1000))];
+	const timers = [
+		setInterval(tick, tickMs),
+		setInterval(flush, deltaMs),
+		setInterval(ping, Math.min(pingMs, 1000)),
+		setInterval(autoscaleTick, Math.max(50, Math.round(autoscaleMs / 3)))
+	];
 
 	return {
 		server,
