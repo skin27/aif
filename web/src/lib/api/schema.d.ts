@@ -552,6 +552,8 @@ export interface components {
             title: string;
             status: number;
             detail?: string;
+            /** @description The name of the request's field the problem is about, when one is (such as `maxReplicas`). */
+            field?: string;
             /**
              * @description A stable word for the cases a client tells apart, where one status has several meanings; absent elsewhere. `no-draft`: the 404 of a draft operation on an integration that exists but has no draft. `stale-base`: the 409 of a save whose draft is not based on the latest version. `no-change`: the 409 of a save whose draft does not differ from its base. `invalid-document`: every 422 that refuses a document (with `diagnostics`). `workbench-unavailable`: a 503 because the workbench cannot be reached. `workbench-timeout`: a 503 because the workbench did not answer in time (a large document; trying again later may work). `singleton`: a 409 because the integration may run only one instance. `out-of-bounds`: a 400 because a number of replicas is outside the scaling bounds.
              * @enum {string}
@@ -565,9 +567,9 @@ export interface components {
         /**
          * @description What is observed, against what is desired.
          *     `stopped`: desired stopped and no runtime runs.
-         *     `starting`: desired running; a runtime was started and is not ready yet.
-         *     `running`: desired running and every runtime instance is ready.
-         *     `degraded`: desired running and it ran, but now an instance does not answer, is not ready, or a flow's source failed. `reason` says which.
+         *     `starting`: desired running; no instance of the deployed version is ready yet.
+         *     `running`: desired running, at least one instance is ready, and none of the instances that should run has failed or stopped answering. While it scales up or rolls out, `replicas.ready` can be below `replicas.desired` and the state is still `running`; instances being removed do not count.
+         *     `degraded`: desired running and it ran, but now an instance that was ready does not answer, is not ready, or a flow's source failed. `reason` says which.
          *     `failed`: desired running and the runtime exited or could not be started. `reason` says why. The Factory starts it again with a backoff; the state stays `failed` until an instance is ready.
          *     `stopping`: desired stopped and the runtime still drains.
          * @enum {string}
@@ -591,9 +593,11 @@ export interface components {
             inFlight: number;
         };
         Replicas: {
-            /** @description 0 when the desired state is stopped. */
+            /** @description How many instances should run now; 0 when the desired state is stopped. */
             desired: number;
             ready: number;
+            /** @description How many instances run when it runs, kept across Stop and Play; what `scale` sets. */
+            wanted: number;
         };
         /** @description What a tile shows. */
         IntegrationSummary: {
@@ -611,7 +615,7 @@ export interface components {
             hasDraft: boolean;
             replicas: components["schemas"]["Replicas"];
             scaling: components["schemas"]["Scaling"];
-            /** @description Present while a deploy rolls out, and after a rollout that did not complete (`reverted` or `failed`) until the next deploy. Absent once a rollout completed. */
+            /** @description The current rollout or, once it ended, the last one, whatever its phase, until the next deploy replaces it. Absent only when no version was ever deployed while the integration ran. */
             rollout?: components["schemas"]["Rollout"];
             counters: components["schemas"]["Counters"];
             /**
@@ -1219,9 +1223,16 @@ export interface components {
             phase: "progressing" | "complete" | "reverted" | "failed";
             /** @description One line, for `reverted` and `failed`. Plain text; it may quote a runtime's error. */
             reason?: string;
+            /** @description Instances that run `toVersion` now. */
+            updated?: number;
+            /** @description Of those, the ones that are ready. */
+            ready?: number;
             /** Format: date-time */
             startedAt: string;
-            /** Format: date-time */
+            /**
+             * Format: date-time
+             * @description When it completed, was reverted or failed; absent while progressing.
+             */
             endedAt?: string;
         };
         ScaleRequest: {
