@@ -25,8 +25,8 @@ type LocalConfig struct {
 	// Dir holds what the workbench needs: flows (an empty directory it
 	// watches), work (its working directory) and runtime.log.
 	Dir string
-	// CallTimeout bounds one call. Default 60s: what a document of 1 MiB
-	// may take.
+	// CallTimeout bounds one call. Default 60s: a document of 512 KiB, the
+	// largest, takes about 30-40 s to validate.
 	CallTimeout time.Duration
 	// Daemon timings; see process.DaemonConfig. Defaults as there.
 	BackoffMin    time.Duration

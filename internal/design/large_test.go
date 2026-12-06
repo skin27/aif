@@ -2,7 +2,6 @@ package design
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -36,16 +35,15 @@ func manyFlows(size int) string {
 // TestRealLargeDocuments creates, edits and saves documents of many flows,
 // up to the largest the Factory takes, on a real workbench, and logs how
 // long each takes. It needs AIF_DIF_BIN. AIF_LARGE_KIB lists other sizes,
-// in KiB, such as 700,800,900.
+// in KiB, such as 200,300,400; none is made larger than MaxSourceBytes.
 //
-// The workbench is given 60 seconds a call. Documents up to 500 KiB must
-// make it; for larger ones a call that takes longer is logged, not failed:
-// how large a document finishes in time depends on the machine.
+// The workbench is given 60 seconds a call. Every document up to the largest
+// must make it: a call that takes longer fails the test.
 func TestRealLargeDocuments(t *testing.T) {
 	l := realWorkbench(t)
 	r := &rig{t: t, path: filepath.Join(t.TempDir(), "aif.db")}
 	r.open(l)
-	sizes := []int{100 << 10, 500 << 10, MaxSourceBytes}
+	sizes := []int{100 << 10, 256 << 10, MaxSourceBytes}
 	if raw := os.Getenv("AIF_LARGE_KIB"); raw != "" {
 		sizes = nil
 		for _, part := range strings.Split(raw, ",") {
@@ -65,9 +63,6 @@ func TestRealLargeDocuments(t *testing.T) {
 				t.Helper()
 				if err == nil {
 					return
-				}
-				if errors.Is(err, ErrTimeout) && size > 500<<10 {
-					t.Skipf("%d bytes: %s took longer than the workbench is given (%v): %v", len(source), what, took.Round(time.Second), err)
 				}
 				t.Fatalf("%d bytes: %s after %v: %v", len(source), what, took, err)
 			}
@@ -96,8 +91,8 @@ func TestRealLargeDocuments(t *testing.T) {
 	// Larger than the Factory takes: refused before the workbench is asked.
 	tooLarge := strings.Repeat("# a comment\n", MaxSourceBytes/12+1)
 	if _, err := r.s.Create(context.Background(), NewIntegration{ID: "huge", Name: "huge", Source: tooLarge}); err == nil {
-		t.Error("a document over 1 MiB was taken")
-	} else if !strings.Contains(err.Error(), "larger than 1 MiB") {
+		t.Error("a document over 512 KiB was taken")
+	} else if !strings.Contains(err.Error(), "larger than 512 KiB") {
 		t.Errorf("err = %v", err)
 	}
 }

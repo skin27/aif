@@ -63,8 +63,9 @@ type MCPConfig struct {
 	// Timeout bounds one call, connection and answer included. Default 30s.
 	Timeout time.Duration
 	// MaxAnswerBytes bounds one answer. Default 128 MiB: the canonical JSON
-	// of a 1 MiB document is about ten times its size, and comes back twice,
-	// as text and as structured content, escaped.
+	// of a document (at most 512 KiB) is about ten times its size, and comes
+	// back twice, as text and as structured content, escaped; this leaves
+	// headroom.
 	MaxAnswerBytes int64
 	// MaxConcurrent is how many calls run at once; more wait for a turn.
 	// Default 8, the most DIF serves at once.

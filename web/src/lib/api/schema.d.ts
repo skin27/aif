@@ -362,10 +362,10 @@ export interface components {
             status: number;
             detail?: string;
             /**
-             * @description A stable word for the cases a client tells apart, where one status has several meanings; absent elsewhere. `no-draft`: the 404 of a draft operation on an integration that exists but has no draft. `stale-base`: the 409 of a save whose draft is not based on the latest version. `no-change`: the 409 of a save whose draft does not differ from its base. `invalid-document`: every 422 that refuses a document (with `diagnostics`). `workbench-unavailable`: a 503 because the workbench cannot be reached.
+             * @description A stable word for the cases a client tells apart, where one status has several meanings; absent elsewhere. `no-draft`: the 404 of a draft operation on an integration that exists but has no draft. `stale-base`: the 409 of a save whose draft is not based on the latest version. `no-change`: the 409 of a save whose draft does not differ from its base. `invalid-document`: every 422 that refuses a document (with `diagnostics`). `workbench-unavailable`: a 503 because the workbench cannot be reached. `workbench-timeout`: a 503 because the workbench did not answer in time (a large document; trying again later may work).
              * @enum {string}
              */
-            code?: "no-draft" | "stale-base" | "no-change" | "invalid-document" | "workbench-unavailable";
+            code?: "no-draft" | "stale-base" | "no-change" | "invalid-document" | "workbench-unavailable" | "workbench-timeout";
             /** @description Only on a 422 that refuses a document; at most 200. */
             diagnostics?: components["schemas"]["Diagnostic"][];
         };
@@ -485,7 +485,7 @@ export interface components {
             /** @description Optional. Derived from the name when absent. */
             id?: components["schemas"]["IntegrationId"];
             name: string;
-            /** @description One DIL document: DIL text, JSON, YAML or XML. At most 1 MiB. */
+            /** @description One DIL document: DIL text, JSON, YAML or XML. At most 512 KiB. */
             source: string;
         };
         StatsBucket: {
@@ -690,7 +690,7 @@ export interface components {
         PutDraft: {
             /** @description Only when there is no draft yet: the version it is based on. Default, the latest version. Ignored when a draft exists. */
             baseVersion?: number;
-            /** @description One DIL document, DIL text, JSON, YAML or XML. At most 1 MiB. Larger is refused with 413. */
+            /** @description One DIL document, DIL text, JSON, YAML or XML. At most 512 KiB. Larger is refused with 413. */
             source: string;
         };
         SetOption: {

@@ -77,7 +77,7 @@ const REVISION = /^([1-9][0-9]*|draft)$/;
 
 const ID_PATTERN = /^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$/;
 const STATES = ['stopped', 'starting', 'running', 'degraded', 'failed', 'stopping'];
-const MAX_SOURCE_BYTES = 1024 * 1024;
+const MAX_SOURCE_BYTES = 512 * 1024;
 const ROUTES = ['command', 'draft', 'versions', 'version', 'catalog', 'diff', 'deploy', 'save'];
 const MINUTE = 60_000;
 
@@ -536,7 +536,7 @@ export function createMock(options = {}) {
 		return true;
 	}
 
-	// A JSON-escaped document of 1 MiB fits; the size rule is checked on the decoded source.
+	// A JSON-escaped document of 512 KiB fits; the size rule is checked on the decoded source.
 	async function readJson(request, limit = 6 * MAX_SOURCE_BYTES + 64 * 1024) {
 		const chunks = [];
 		let size = 0;
@@ -724,7 +724,7 @@ export function createMock(options = {}) {
 			try {
 				body = await readJson(request);
 			} catch (error) {
-				if (error.status === 413) return problem(response, 413, 'The document is too large', 'A source is at most 1 MiB.');
+				if (error.status === 413) return problem(response, 413, 'The document is too large', 'A source is at most 512 KiB.');
 				return problem(response, 400, 'Invalid request', error.message);
 			}
 			if (typeof body !== 'object' || body === null || Array.isArray(body)) {
@@ -760,7 +760,7 @@ export function createMock(options = {}) {
 			if (method === 'PUT') {
 				if (typeof body.source !== 'string') return problem(response, 400, 'Invalid source', 'source is required.');
 				if (Buffer.byteLength(body.source) > MAX_SOURCE_BYTES) {
-					return problem(response, 413, 'The document is too large', 'A source is at most 1 MiB.');
+					return problem(response, 413, 'The document is too large', 'A source is at most 512 KiB.');
 				}
 				const baseNumber = item.draft?.baseVersion ?? body.baseVersion ?? latestOf(item).number;
 				const base = versionOf(item, baseNumber);
@@ -924,7 +924,7 @@ export function createMock(options = {}) {
 		try {
 			body = await readJson(request);
 		} catch (error) {
-			if (error.status === 413) return problem(response, 413, 'The document is too large', 'A source is at most 1 MiB.');
+			if (error.status === 413) return problem(response, 413, 'The document is too large', 'A source is at most 512 KiB.');
 			return problem(response, 400, 'Invalid request', error.message);
 		}
 		const { name, source } = body;
@@ -933,7 +933,7 @@ export function createMock(options = {}) {
 		}
 		if (typeof source !== 'string') return problem(response, 400, 'Invalid source', 'source is required.');
 		if (Buffer.byteLength(source) > MAX_SOURCE_BYTES) {
-			return problem(response, 413, 'The document is too large', 'A source is at most 1 MiB.');
+			return problem(response, 413, 'The document is too large', 'A source is at most 512 KiB.');
 		}
 		const id = body.id ?? deriveId(name);
 		if (typeof id !== 'string' || !ID_PATTERN.test(id)) {

@@ -13,6 +13,7 @@ import (
 const (
 	codeInvalidDocument      = "invalid-document"
 	codeWorkbenchUnavailable = "workbench-unavailable"
+	codeWorkbenchTimeout     = "workbench-timeout"
 )
 
 // problemWith answers with a Problem whose title is not the status text, or
@@ -56,9 +57,9 @@ func (s *server) designError(w http.ResponseWriter, r *http.Request, err error) 
 	case errors.As(err, &conflict):
 		s.problemWith(w, http.StatusConflict, conflict.Title, conflict.Detail, conflict.Code, nil)
 	case errors.Is(err, design.ErrTooLarge):
-		s.problem(w, http.StatusRequestEntityTooLarge, "the document is too large: it may be at most 1 MiB")
+		s.problem(w, http.StatusRequestEntityTooLarge, "the document is too large: it may be at most 512 KiB")
 	case errors.Is(err, design.ErrTimeout):
-		s.problem(w, http.StatusServiceUnavailable, "the workbench, which reads DIL documents, took too long with this document; a smaller one may pass")
+		s.problemWith(w, http.StatusServiceUnavailable, "", "the workbench, which reads DIL documents, took too long with this document; a smaller one may pass", codeWorkbenchTimeout, nil)
 	case errors.Is(err, design.ErrUnavailable):
 		s.problemWith(w, http.StatusServiceUnavailable, "", "the workbench, which reads DIL documents, cannot be reached now; try again shortly", codeWorkbenchUnavailable, nil)
 	default:

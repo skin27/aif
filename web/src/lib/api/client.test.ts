@@ -176,15 +176,17 @@ describe('the client of slice 2', () => {
 		expect(await problemOf(gone.getDraft('orders'))).toMatchObject({ status: 404, title: 'Integration not found' });
 		const down = createApi(answering(503, { title: 'Down', status: 503, code: 'workbench-unavailable' }, 'application/problem+json'));
 		expect(await problemOf(down.getDraft('orders'))).toMatchObject({ status: 503, code: 'workbench-unavailable' });
+		const slow = createApi(answering(503, { title: 'Slow', status: 503, detail: 'took too long', code: 'workbench-timeout' }, 'application/problem+json'));
+		expect(await problemOf(slow.getDraft('orders'))).toMatchObject({ status: 503, detail: 'took too long', code: 'workbench-timeout' });
 	});
 
-	it('refuses a document over 1 MiB before it is sent', async () => {
+	it('refuses a document over 512 KiB before it is sent', async () => {
 		const fetch = answering(200, {});
-		const problem = await problemOf(createApi(fetch).putDraft('orders', { source: 'x'.repeat(1024 * 1024 + 1) }));
+		const problem = await problemOf(createApi(fetch).putDraft('orders', { source: 'x'.repeat(512 * 1024 + 1) }));
 
-		expect(problem).toMatchObject({ status: 413, title: 'The document is too large' });
+		expect(problem).toMatchObject({ status: 413, title: 'The document is too large', detail: 'It is 513 KiB; a document is at most 512 KiB.' });
 		expect(fetch).not.toHaveBeenCalled();
-		await createApi(fetch).putDraft('orders', { source: 'é'.repeat(512 * 1024) });
+		await createApi(fetch).putDraft('orders', { source: 'é'.repeat(256 * 1024) });
 		expect(fetch).toHaveBeenCalledTimes(1);
 	});
 

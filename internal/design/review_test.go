@@ -194,7 +194,7 @@ func TestPrimeKeepsHowCountedVersionsCount(t *testing.T) {
 	}
 }
 
-func TestDocumentsOver1MiBAreRefused(t *testing.T) {
+func TestDocumentsOver512KiBAreRefused(t *testing.T) {
 	r := newRig(t)
 	r.createOrders()
 	ctx := context.Background()

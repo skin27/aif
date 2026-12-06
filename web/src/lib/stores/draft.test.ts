@@ -186,6 +186,22 @@ describe('saving', () => {
 		expect(store.problem).toMatchObject({ kind: 'refused', status: 404, code: 'no-draft' });
 	});
 
+	it('shows a workbench that took too long like any 503, with its detail, and keeps the draft', async () => {
+		const slow = problem(503, 'Service Unavailable', { detail: 'The workbench took too long with this document.', code: 'workbench-timeout' });
+		const store = new DraftStore('orders', api({ saveDraft: vi.fn().mockRejectedValue(slow), getDraft: vi.fn(async () => draftOf('d')) }));
+		await store.load();
+
+		expect(await store.save()).toBeUndefined();
+		expect(store.problem).toMatchObject({
+			action: 'save',
+			kind: 'refused',
+			status: 503,
+			detail: 'The workbench took too long with this document.',
+			code: 'workbench-timeout'
+		});
+		expect(store.draft?.source).toBe('d');
+	});
+
 	it('reads the kind of a conflict from its code, never from its words', () => {
 		expect(saveConflictKind({ status: 409, title: 'Conflict', code: 'stale-base' })).toBe('stale');
 		expect(saveConflictKind({ status: 409, title: 'Conflict', code: 'no-change' })).toBe('unchanged');
