@@ -1,0 +1,16 @@
+flow a(concurrency: 2, history: true) {
+  timer:t(period: 1000, tags: ["x", "y"]) as in
+    -> setbody(expression: "x <&> y") as s catch(maximumRedeliveries: 1) { log as c1 }
+    -> setheader(name: "h", value: "v") as h compensate { log as undo }
+    -[json]-> topic:news as out
+
+  on error as eh { log as e1 -> queue:dead as e2 }
+}
+
+flow b {
+  topic:news as in -> log as l
+}
+
+flow c {
+  queue:dead as in -> log as l
+}

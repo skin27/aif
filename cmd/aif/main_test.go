@@ -178,6 +178,7 @@ func TestServeStopsInOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv(runtimetest.Env, "1")
+	t.Setenv(runtimetest.FixturesEnv, fixturesDir(t))
 	data := t.TempDir()
 	seedFile := filepath.Join(t.TempDir(), "ticker.json")
 	if err := os.WriteFile(seedFile, []byte(runtimetest.Script{}.Source()), 0o600); err != nil {
@@ -275,6 +276,15 @@ func TestServeStopsInOrder(t *testing.T) {
 		t.Fatalf("first line of the stream: %q, %v", line, err)
 	}
 
+	raw, err = os.ReadFile(filepath.Join(data, "workbench", "work", runtimetest.PIDFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	workbenchPID, err := strconv.Atoi(string(raw))
+	if err != nil || !testutil.Alive(workbenchPID) {
+		t.Fatalf("workbench pid %q: %v", raw, err)
+	}
+
 	if err := stop(); err != nil {
 		t.Fatalf("serve: %v", err)
 	}
@@ -283,6 +293,9 @@ func TestServeStopsInOrder(t *testing.T) {
 	}
 	if testutil.Alive(pid) {
 		t.Errorf("runtime process %d outlived serve", pid)
+	}
+	if testutil.Alive(workbenchPID) {
+		t.Errorf("workbench process %d outlived serve", workbenchPID)
 	}
 
 	// Started again on the same data, the integration is not seeded twice and

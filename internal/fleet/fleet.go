@@ -164,6 +164,10 @@ func (f *Fleet) Load(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("load fleet: %w", err)
 	}
+	entries, err := f.cfg.Store.VersionEntries(ctx)
+	if err != nil {
+		return fmt.Errorf("load fleet: %w", err)
+	}
 	now := f.now()
 
 	f.mu.Lock()
@@ -175,6 +179,18 @@ func (f *Fleet) Load(ctx context.Context) error {
 		if e := f.entries[t.IntegrationID]; e != nil {
 			total := t
 			e.totals[flowKey{t.Version, t.FlowID}] = &total
+		}
+	}
+	for _, v := range entries {
+		if e := f.entries[v.IntegrationID]; e != nil {
+			e.entries[v.Version] = counting{entry: v.Flows, all: v.CountsAll}
+		}
+	}
+	// A version that counted and whose structure is not known counts all
+	// its flows, as it did.
+	for _, t := range totals {
+		if e := f.entries[t.IntegrationID]; e != nil {
+			e.decide(t.Version)
 		}
 	}
 	for _, c := range checkpoints {
@@ -272,8 +288,10 @@ func (f *Fleet) Get(id string) (Detail, error) {
 type NewIntegration struct {
 	ID      string
 	Name    string
-	Source  string // one DIL document, stored as it is
 	Desired store.DesiredState
+	// Version is version 1: its document, stored as it is, and what the
+	// workbench made of it.
+	Version store.NewVersion
 }
 
 // Create stores a new integration with version 1 of its document and, when
@@ -285,9 +303,11 @@ func (f *Fleet) Create(ctx context.Context, n NewIntegration) (Detail, error) {
 	now := f.now()
 	in := store.Integration{
 		ID: n.ID, Name: n.Name, Desired: n.Desired, Replicas: 1, Version: 1,
-		CreatedAt: now, UpdatedAt: now,
+		CreatedAt: now, UpdatedAt: now, Latest: 1,
 	}
-	if err := f.cfg.Store.CreateIntegration(ctx, in, n.Source); err != nil {
+	version := n.Version
+	version.CreatedAt = now
+	if err := f.cfg.Store.CreateIntegration(ctx, in, version); err != nil {
 		return Detail{}, err
 	}
 	// Stored: the rest happens whether or not the caller still waits.
@@ -295,6 +315,9 @@ func (f *Fleet) Create(ctx context.Context, n NewIntegration) (Detail, error) {
 	defer cancel()
 	f.mu.Lock()
 	e := newEntry(in)
+	if d := version.Derived; d != nil && d.Parsed {
+		e.entries[in.Version] = counting{entry: d.EntryFlows, all: d.CountsAll}
+	}
 	f.entries[in.ID] = e
 	e.summary = f.summarize(e, now)
 	e.summary.UpdatedAt = now
@@ -369,8 +392,10 @@ func (f *Fleet) setDesired(ctx context.Context, id string, desired store.Desired
 }
 
 // Stats returns one bucket for each of the last minutes of an integration,
-// oldest first, the last being the minute that runs now.
-func (f *Fleet) Stats(ctx context.Context, id string, minutes int) ([]store.Bucket, error) {
+// or of one flow of it when flow is not empty, oldest first, the last being
+// the minute that runs now. The buckets of the integration were counted as
+// its counters are, minute by minute.
+func (f *Fleet) Stats(ctx context.Context, id, flow string, minutes int) ([]store.Bucket, error) {
 	f.mu.Lock()
 	_, ok := f.entries[id]
 	f.mu.Unlock()
@@ -383,7 +408,13 @@ func (f *Fleet) Stats(ctx context.Context, id string, minutes int) ([]store.Buck
 	}
 	to := minuteStart(f.now()).Add(time.Minute)
 	from := to.Add(-time.Duration(minutes) * time.Minute)
-	rows, err := f.cfg.Store.Stats(ctx, id, from, to)
+	var rows []store.Bucket
+	var err error
+	if flow != "" {
+		rows, err = f.cfg.Store.FlowStats(ctx, id, flow, from, to)
+	} else {
+		rows, err = f.cfg.Store.Stats(ctx, id, from, to)
+	}
 	if err != nil {
 		return nil, err
 	}

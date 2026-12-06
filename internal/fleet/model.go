@@ -53,8 +53,10 @@ type Summary struct {
 	Desired         store.DesiredState
 	State           State
 	Reason          string // set only when State is degraded or failed
-	Version         int
-	ReplicasDesired int // 0 when the desired state is stopped
+	Version         int    // the deployed version
+	LatestVersion   int    // the newest version
+	HasDraft        bool   // whether the integration has a draft
+	ReplicasDesired int    // 0 when the desired state is stopped
 	ReplicasReady   int
 	Counters        Counters
 	LastProcessedAt time.Time
@@ -62,9 +64,12 @@ type Summary struct {
 	UpdatedAt       time.Time // when anything else in the summary last changed
 }
 
-// Flow is one flow of the deployed version of an integration.
+// Flow is one flow of the deployed version of an integration. Its counts
+// are cumulative over every version that had a flow with its id.
 type Flow struct {
-	ID              string
+	ID string
+	// Entry: the flow is an entry flow of the deployed version.
+	Entry           bool
 	State           string // started, paused, stopped or FlowUnknown
 	Source          string // as the runtime reports it; "" when no runtime answers
 	Counters        Counters

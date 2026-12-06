@@ -38,7 +38,7 @@ var t0 = time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
 func create(t *testing.T, s *SQLite, id, name string) {
 	t.Helper()
 	in := Integration{ID: id, Name: name, Desired: DesiredStopped, Replicas: 1, Version: 1, CreatedAt: t0, UpdatedAt: t0}
-	if err := s.CreateIntegration(context.Background(), in, "source of "+id); err != nil {
+	if err := s.CreateIntegration(context.Background(), in, NewVersion{Source: "source of " + id}); err != nil {
 		t.Fatalf("create %s: %v", id, err)
 	}
 }
@@ -79,7 +79,7 @@ func TestIntegrations(t *testing.T) {
 	create(t, s, "zeta", "Zeta")
 	create(t, s, "alpha", "Alpha")
 
-	err := s.CreateIntegration(ctx, Integration{ID: "alpha", Name: "again", Desired: DesiredStopped, Replicas: 1, Version: 1}, "x")
+	err := s.CreateIntegration(ctx, Integration{ID: "alpha", Name: "again", Desired: DesiredStopped, Replicas: 1, Version: 1}, NewVersion{Source: "x"})
 	if !errors.Is(err, ErrExists) {
 		t.Errorf("create of an existing id = %v, want ErrExists", err)
 	}
@@ -164,7 +164,7 @@ func TestApplyMinutesAndStats(t *testing.T) {
 
 	batches := []Batch{
 		{
-			Counts: []MinuteCount{
+			IntegrationCounts: []MinuteCount{
 				{IntegrationID: "orders", FlowID: "a", Minute: m0.Add(10 * time.Second), Processed: 2, Failed: 1},
 				{IntegrationID: "orders", FlowID: "b", Minute: m0, Processed: 3},
 				{IntegrationID: "orders", FlowID: "a", Minute: m2, Processed: 7},
@@ -173,7 +173,7 @@ func TestApplyMinutesAndStats(t *testing.T) {
 			Gauges: []MinuteGauge{{IntegrationID: "orders", Minute: m0, InFlightMax: 4}},
 		},
 		{
-			Counts: []MinuteCount{{IntegrationID: "orders", FlowID: "a", Minute: m0.Add(50 * time.Second), Processed: 1}},
+			IntegrationCounts: []MinuteCount{{IntegrationID: "orders", FlowID: "a", Minute: m0.Add(50 * time.Second), Processed: 1}},
 			Gauges: []MinuteGauge{
 				{IntegrationID: "orders", Minute: m0, InFlightMax: 2}, // lower: kept at 4
 				{IntegrationID: "orders", Minute: m1, InFlightMax: 5}, // a minute with a gauge only
@@ -326,10 +326,10 @@ func TestEverythingSurvivesReopen(t *testing.T) {
 	s, path := openTemp(t)
 	create(t, s, "orders", "Orders")
 	if err := s.Apply(ctx, Batch{
-		Totals:      []FlowTotal{{IntegrationID: "orders", Version: 1, FlowID: "a", Processed: 41, Failed: 2, LastProcessedAt: t0, LastFailedAt: t0}},
-		Counts:      []MinuteCount{{IntegrationID: "orders", FlowID: "a", Minute: t0, Processed: 41, Failed: 2}},
-		Gauges:      []MinuteGauge{{IntegrationID: "orders", Minute: t0, InFlightMax: 3}},
-		Checkpoints: []Checkpoint{{IntegrationID: "orders", InstanceID: "orders-0", FlowID: "a", RunStartedAt: t0, Completed: 41, Failed: 2}},
+		Totals:            []FlowTotal{{IntegrationID: "orders", Version: 1, FlowID: "a", Processed: 41, Failed: 2, LastProcessedAt: t0, LastFailedAt: t0}},
+		IntegrationCounts: []MinuteCount{{IntegrationID: "orders", FlowID: "a", Minute: t0, Processed: 41, Failed: 2}},
+		Gauges:            []MinuteGauge{{IntegrationID: "orders", Minute: t0, InFlightMax: 3}},
+		Checkpoints:       []Checkpoint{{IntegrationID: "orders", InstanceID: "orders-0", FlowID: "a", RunStartedAt: t0, Completed: 41, Failed: 2}},
 	}); err != nil {
 		t.Fatal(err)
 	}

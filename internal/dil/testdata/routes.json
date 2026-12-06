@@ -1,0 +1,256 @@
+{
+  "dil": {
+    "integrations": {
+      "integration": [
+        {
+          "flows": {
+            "flow": [
+              {
+                "id": "a",
+                "options": {
+                  "concurrency": 2,
+                  "history": true
+                },
+                "steps": {
+                  "step": [
+                    {
+                      "id": "in",
+                      "type": "source",
+                      "uri": "timer:t",
+                      "options": {
+                        "period": 1000,
+                        "tags": [
+                          "x",
+                          "y"
+                        ]
+                      },
+                      "links": {
+                        "link": [
+                          {
+                            "id": "l1",
+                            "bound": "out"
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "id": "s",
+                      "type": "action",
+                      "uri": "setbody",
+                      "options": {
+                        "expression": "x <&> y"
+                      },
+                      "links": {
+                        "link": [
+                          {
+                            "id": "l1",
+                            "bound": "in"
+                          },
+                          {
+                            "id": "l2",
+                            "bound": "out"
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "id": "h",
+                      "type": "action",
+                      "uri": "setheader",
+                      "options": {
+                        "name": "h",
+                        "value": "v"
+                      },
+                      "links": {
+                        "link": [
+                          {
+                            "id": "l2",
+                            "bound": "in"
+                          },
+                          {
+                            "id": "l3",
+                            "bound": "out",
+                            "format": "json"
+                          }
+                        ]
+                      },
+                      "compensate": {
+                        "id": "compensate-1",
+                        "link": "l4"
+                      }
+                    },
+                    {
+                      "id": "undo",
+                      "type": "sink",
+                      "uri": "log",
+                      "links": {
+                        "link": [
+                          {
+                            "id": "l4",
+                            "bound": "in"
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "id": "out",
+                      "type": "sink",
+                      "uri": "topic:news",
+                      "links": {
+                        "link": [
+                          {
+                            "id": "l3",
+                            "bound": "in"
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "id": "catch-1",
+                      "type": "error",
+                      "uri": "failedexchange",
+                      "options": {
+                        "errorStep": "s",
+                        "maximumRedeliveries": 1
+                      },
+                      "links": {
+                        "link": [
+                          {
+                            "id": "l5",
+                            "bound": "out"
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "id": "c1",
+                      "type": "sink",
+                      "uri": "log",
+                      "links": {
+                        "link": [
+                          {
+                            "id": "l5",
+                            "bound": "in"
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "id": "eh",
+                      "type": "error",
+                      "uri": "failedexchange",
+                      "links": {
+                        "link": [
+                          {
+                            "id": "l6",
+                            "bound": "out"
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "id": "e1",
+                      "type": "action",
+                      "uri": "log",
+                      "links": {
+                        "link": [
+                          {
+                            "id": "l6",
+                            "bound": "in"
+                          },
+                          {
+                            "id": "l7",
+                            "bound": "out"
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "id": "e2",
+                      "type": "sink",
+                      "uri": "queue:dead",
+                      "links": {
+                        "link": [
+                          {
+                            "id": "l7",
+                            "bound": "in"
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "b",
+                "steps": {
+                  "step": [
+                    {
+                      "id": "in",
+                      "type": "source",
+                      "uri": "topic:news",
+                      "links": {
+                        "link": [
+                          {
+                            "id": "l1",
+                            "bound": "out"
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "id": "l",
+                      "type": "sink",
+                      "uri": "log",
+                      "links": {
+                        "link": [
+                          {
+                            "id": "l1",
+                            "bound": "in"
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "c",
+                "steps": {
+                  "step": [
+                    {
+                      "id": "in",
+                      "type": "source",
+                      "uri": "queue:dead",
+                      "links": {
+                        "link": [
+                          {
+                            "id": "l1",
+                            "bound": "out"
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "id": "l",
+                      "type": "sink",
+                      "uri": "log",
+                      "links": {
+                        "link": [
+                          {
+                            "id": "l1",
+                            "bound": "in"
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

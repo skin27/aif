@@ -287,7 +287,7 @@ func (r *rig) reopen() {
 
 func (r *rig) create(id string, desired store.DesiredState) {
 	r.t.Helper()
-	if _, err := r.f.Create(context.Background(), NewIntegration{ID: id, Name: id, Source: `{"dil":{}}`, Desired: desired}); err != nil {
+	if _, err := r.f.Create(context.Background(), NewIntegration{ID: id, Name: id, Version: store.NewVersion{Source: `{"dil":{}}`}, Desired: desired}); err != nil {
 		r.t.Fatal(err)
 	}
 }

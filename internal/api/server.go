@@ -13,24 +13,48 @@ import (
 	"strings"
 	"time"
 
+	"github.com/skin27/aif/internal/design"
+	"github.com/skin27/aif/internal/dil"
 	"github.com/skin27/aif/internal/fleet"
 	"github.com/skin27/aif/internal/store"
+	"github.com/skin27/aif/internal/workbench"
 )
 
 // Fleet is what the routes need of the fleet.
 type Fleet interface {
 	List() []fleet.Summary
 	Get(id string) (fleet.Detail, error)
-	Create(ctx context.Context, n fleet.NewIntegration) (fleet.Detail, error)
 	Play(ctx context.Context, id string) (fleet.Summary, error)
 	Stop(ctx context.Context, id string) (fleet.Summary, error)
-	Stats(ctx context.Context, id string, minutes int) ([]store.Bucket, error)
+	Stats(ctx context.Context, id, flow string, minutes int) ([]store.Bucket, error)
 }
 
-// Config holds what the handler is made of. Fleet, Hub and UI are required.
+// Design is what the routes need of the Design mode: everything on DIL
+// documents, which needs the workbench.
+type Design interface {
+	Create(ctx context.Context, n design.NewIntegration) (fleet.Detail, error)
+	Versions(ctx context.Context, id string) ([]design.Version, error)
+	Version(ctx context.Context, id string, number int) (design.Version, error)
+	Draft(ctx context.Context, id string) (design.Draft, error)
+	PutDraft(ctx context.Context, id, source string, base *int) (design.Draft, error)
+	EditDraft(ctx context.Context, id string, base *int, edits []dil.Edit) (design.Draft, error)
+	DiscardDraft(ctx context.Context, id string) error
+	SaveDraft(ctx context.Context, id, message string) (design.Version, error)
+	Deploy(ctx context.Context, id string, number int) (fleet.Summary, error)
+	Diff(ctx context.Context, id, from, to string) (design.Diff, error)
+	Notes(ctx context.Context, id string) ([]design.Note, error)
+	PutNote(ctx context.Context, id, flow, step, markdown string) (design.Note, error)
+	DeleteNote(ctx context.Context, id, flow, step string) error
+	Catalog(ctx context.Context) ([]workbench.CatalogItem, error)
+	CatalogEntry(ctx context.Context, name string) (workbench.CatalogEntry, error)
+}
+
+// Config holds what the handler is made of. Fleet, Design, Hub and UI are
+// required.
 type Config struct {
-	Fleet Fleet
-	Hub   *Hub
+	Fleet  Fleet
+	Design Design
+	Hub    *Hub
 	// UI serves every path that is not under /api/.
 	UI http.Handler
 	// Version is what /api/health reports.
@@ -40,13 +64,16 @@ type Config struct {
 	// site from reaching the API through a name that resolves to this
 	// machine.
 	AllowRemote bool
-	// PingInterval is how often an idle event stream gets a comment line.
+	// PingInterval is how often an event stream gets a ping event.
 	// Default 15s.
 	PingInterval time.Duration
 	// WriteTimeout bounds the writing of one answer, and of one event on a
 	// stream. Default 30s.
 	WriteTimeout time.Duration
-	Logger       *slog.Logger // default slog.Default()
+	// SlowWriteTimeout bounds the answer of a route that waits for the
+	// workbench, which can take minutes for a large document. Default 5m.
+	SlowWriteTimeout time.Duration
+	Logger           *slog.Logger // default slog.Default()
 }
 
 type server struct {
@@ -59,22 +86,26 @@ type server struct {
 // which escaping can make one byte six (\u0000), with room for the other
 // fields.
 const (
-	maxSourceBytes = 4 << 20
-	maxBodyBytes   = 6*maxSourceBytes + 64<<10
-	maxNameRunes   = 100
+	maxSourceBytes  = design.MaxSourceBytes
+	maxBodyBytes    = 6*maxSourceBytes + 64<<10
+	maxNameRunes    = 100
+	maxMessageRunes = 500
 )
 
 // NewHandler returns the handler of the Factory: the API under /api/ and the
 // UI everywhere else.
 func NewHandler(cfg Config) (http.Handler, error) {
-	if cfg.Fleet == nil || cfg.Hub == nil || cfg.UI == nil {
-		return nil, errors.New("api: fleet, hub and UI are required")
+	if cfg.Fleet == nil || cfg.Design == nil || cfg.Hub == nil || cfg.UI == nil {
+		return nil, errors.New("api: fleet, design, hub and UI are required")
 	}
 	if cfg.PingInterval <= 0 {
 		cfg.PingInterval = 15 * time.Second
 	}
 	if cfg.WriteTimeout <= 0 {
 		cfg.WriteTimeout = 30 * time.Second
+	}
+	if cfg.SlowWriteTimeout <= 0 {
+		cfg.SlowWriteTimeout = 5 * time.Minute
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
@@ -85,12 +116,30 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	api.Handle("/api/health", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.getHealth}))
 	api.Handle("/api/integrations", s.methods(map[string]http.HandlerFunc{
 		http.MethodGet:  s.listIntegrations,
-		http.MethodPost: s.createIntegration,
+		http.MethodPost: s.slow(s.createIntegration),
 	}))
 	api.Handle("/api/integrations/{id}", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.getIntegration}))
 	api.Handle("/api/integrations/{id}/play", s.methods(map[string]http.HandlerFunc{http.MethodPost: s.playIntegration}))
 	api.Handle("/api/integrations/{id}/stop", s.methods(map[string]http.HandlerFunc{http.MethodPost: s.stopIntegration}))
 	api.Handle("/api/integrations/{id}/stats", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.getStats}))
+	api.Handle("/api/integrations/{id}/versions", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.slow(s.listVersions)}))
+	api.Handle("/api/integrations/{id}/versions/{version}", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.slow(s.getVersion)}))
+	api.Handle("/api/integrations/{id}/draft", s.methods(map[string]http.HandlerFunc{
+		http.MethodGet:    s.slow(s.getDraft),
+		http.MethodPut:    s.slow(s.putDraft),
+		http.MethodDelete: s.discardDraft,
+	}))
+	api.Handle("/api/integrations/{id}/draft/edits", s.methods(map[string]http.HandlerFunc{http.MethodPost: s.slow(s.editDraft)}))
+	api.Handle("/api/integrations/{id}/draft/save", s.methods(map[string]http.HandlerFunc{http.MethodPost: s.slow(s.saveDraft)}))
+	api.Handle("/api/integrations/{id}/deploy", s.methods(map[string]http.HandlerFunc{http.MethodPost: s.slow(s.deployVersion)}))
+	api.Handle("/api/integrations/{id}/diff", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.slow(s.getDiff)}))
+	api.Handle("/api/integrations/{id}/notes", s.methods(map[string]http.HandlerFunc{
+		http.MethodGet:    s.listNotes,
+		http.MethodPut:    s.putNote,
+		http.MethodDelete: s.deleteNote,
+	}))
+	api.Handle("/api/catalog", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.slow(s.listCatalog)}))
+	api.Handle("/api/catalog/{name}", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.slow(s.getCatalogEntry)}))
 	api.Handle("/api/events", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.streamEvents}))
 	api.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		s.problem(w, http.StatusNotFound, "the API has no such route")
@@ -120,6 +169,17 @@ func (s *server) methods(byMethod map[string]http.HandlerFunc) http.Handler {
 		}
 		h(w, r)
 	})
+}
+
+// slow gives a route that waits for the workbench the time it may take
+// before its answer is written.
+func (s *server) slow(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(s.cfg.SlowWriteTimeout)); err != nil {
+			s.log.Debug("no write deadline", "error", err)
+		}
+		h(w, r)
+	}
 }
 
 // noStore puts `Cache-Control: no-store` on every answer, of the API and of

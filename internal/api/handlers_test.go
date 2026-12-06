@@ -29,6 +29,7 @@ func newTestHandler(t *testing.T, ff *fakeFleet, mod func(*Config)) http.Handler
 	})
 	cfg := Config{
 		Fleet:   ff,
+		Design:  &fakeDesign{fleet: ff},
 		Hub:     NewHub(HubConfig{Logger: discard}),
 		UI:      ui,
 		Version: "test-version",
@@ -153,7 +154,7 @@ func wantUTC(t *testing.T, what string, v any, want time.Time) {
 }
 
 var (
-	summaryRequired = []string{"id", "name", "desiredState", "state", "version", "replicas", "counters", "updatedAt"}
+	summaryRequired = []string{"id", "name", "desiredState", "state", "version", "latestVersion", "hasDraft", "replicas", "counters", "updatedAt"}
 	summaryAll      = append([]string{"reason", "lastProcessedAt", "lastFailedAt"}, summaryRequired...)
 )
 
@@ -221,13 +222,13 @@ func TestGetIntegration(t *testing.T) {
 		t.Fatalf("flows = %v", flows)
 	}
 	intake, quiet := flows[0].(map[string]any), flows[1].(map[string]any)
-	wantKeys(t, "flow with durations", intake, "id", "state", "source", "counters", "lastProcessedAt", "lastFailedAt",
+	wantKeys(t, "flow with durations", intake, "id", "entry", "state", "source", "counters", "lastProcessedAt", "lastFailedAt",
 		"meanDurationMs", "maxDurationMs", "lastDurationMs")
 	if intake["meanDurationMs"] != 0.5 || intake["maxDurationMs"] != float64(2) || intake["lastDurationMs"] != 0.25 {
 		t.Errorf("durations = %v %v %v", intake["meanDurationMs"], intake["maxDurationMs"], intake["lastDurationMs"])
 	}
 	wantUTC(t, "flow lastProcessedAt", intake["lastProcessedAt"], at)
-	wantKeys(t, "flow without a runtime", quiet, "id", "state", "counters")
+	wantKeys(t, "flow without a runtime", quiet, "id", "entry", "state", "counters")
 	if quiet["state"] != "unknown" {
 		t.Errorf("flow state = %v", quiet["state"])
 	}
@@ -302,7 +303,7 @@ func TestStats(t *testing.T) {
 
 	do(t, h, http.MethodGet, "/api/integrations/billing/stats?minutes=1", "")
 	do(t, h, http.MethodGet, "/api/integrations/billing/stats?minutes=1440", "")
-	want := []statsCall{{"billing", 60}, {"billing", 1}, {"billing", 1440}}
+	want := []statsCall{{"billing", "", 60}, {"billing", "", 1}, {"billing", "", 1440}}
 	if !reflect.DeepEqual(ff.stats, want) {
 		t.Errorf("stats calls = %v, want %v", ff.stats, want)
 	}
@@ -413,8 +414,8 @@ func TestCreateIntegration(t *testing.T) {
 	}
 
 	want := []fleet.NewIntegration{
-		{ID: "orders-sync", Name: "Orders Sync!", Source: "flow x {}", Desired: store.DesiredStopped},
-		{ID: "billing", Name: "Billing", Source: "<dil/>", Desired: store.DesiredStopped},
+		{ID: "orders-sync", Name: "Orders Sync!", Version: store.NewVersion{Source: "flow x {}"}, Desired: store.DesiredStopped},
+		{ID: "billing", Name: "Billing", Version: store.NewVersion{Source: "<dil/>"}, Desired: store.DesiredStopped},
 	}
 	if !reflect.DeepEqual(ff.created, want) {
 		t.Errorf("created = %+v, want %+v", ff.created, want)
@@ -499,7 +500,7 @@ func TestCreateTakesASourceFullOfNewlines(t *testing.T) {
 		t.Fatalf("the body is %d bytes; the test needs one above the old cap", len(raw))
 	}
 	wantJSON(t, do(t, h, http.MethodPost, "/api/integrations", string(raw)), http.StatusCreated)
-	if len(ff.created) != 1 || ff.created[0].Source != source {
+	if len(ff.created) != 1 || ff.created[0].Version.Source != source {
 		t.Error("the fleet did not get the source as it was sent")
 	}
 }
@@ -552,7 +553,8 @@ func TestNewHandlerNeedsItsParts(t *testing.T) {
 	hub := NewHub(HubConfig{})
 	ui := http.NotFoundHandler()
 	ff := newFakeFleet()
-	for _, cfg := range []Config{{Hub: hub, UI: ui}, {Fleet: ff, UI: ui}, {Fleet: ff, Hub: hub}} {
+	fd := &fakeDesign{fleet: ff}
+	for _, cfg := range []Config{{Hub: hub, UI: ui, Design: fd}, {Fleet: ff, UI: ui, Design: fd}, {Fleet: ff, Hub: hub, Design: fd}, {Fleet: ff, Hub: hub, UI: ui}} {
 		if _, err := NewHandler(cfg); err == nil {
 			t.Errorf("NewHandler(%+v) accepted", cfg)
 		}

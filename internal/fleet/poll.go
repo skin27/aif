@@ -204,6 +204,7 @@ func (f *Fleet) count(e *entry, in *instance, status runtime.Status, now time.Ti
 		if !known {
 			total = &store.FlowTotal{IntegrationID: e.in.ID, Version: in.orch.Version, FlowID: fl.ID}
 			e.totals[key] = total
+			e.decide(key.version)
 		}
 		if completed > 0 {
 			total.Processed += completed
@@ -215,6 +216,9 @@ func (f *Fleet) count(e *entry, in *instance, status runtime.Status, now time.Ti
 		}
 		if completed > 0 || failed > 0 {
 			f.pending.count(e.in.ID, fl.ID, now, completed, failed)
+			if e.counts(key) {
+				f.pending.count(e.in.ID, "", now, completed, failed)
+			}
 		}
 		if completed > 0 || failed > 0 || !known {
 			f.pending.total(*total)
@@ -228,6 +232,11 @@ func (f *Fleet) count(e *entry, in *instance, status runtime.Status, now time.Ti
 	}
 	if inFlight := e.inFlight(); inFlight > 0 {
 		f.pending.gauge(e.in.ID, now, inFlight)
+	}
+	for flow, inFlight := range e.inFlightByFlow() {
+		if inFlight > 0 {
+			f.pending.flowGauge(e.in.ID, flow, now, inFlight)
+		}
 	}
 }
 

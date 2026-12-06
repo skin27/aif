@@ -19,6 +19,7 @@ var discard = slog.New(slog.DiscardHandler)
 
 type statsCall struct {
 	id      string
+	flow    string
 	minutes int
 }
 
@@ -118,10 +119,10 @@ func (f *fakeFleet) Stop(_ context.Context, id string) (fleet.Summary, error) {
 	return f.setDesired(id, store.DesiredStopped, &f.stopped)
 }
 
-func (f *fakeFleet) Stats(_ context.Context, id string, minutes int) ([]store.Bucket, error) {
+func (f *fakeFleet) Stats(_ context.Context, id, flow string, minutes int) ([]store.Bucket, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.stats = append(f.stats, statsCall{id, minutes})
+	f.stats = append(f.stats, statsCall{id, flow, minutes})
 	if f.err != nil {
 		return nil, f.err
 	}

@@ -1,0 +1,96 @@
+package store
+
+import (
+	"errors"
+	"time"
+)
+
+// ErrStale is returned by AddVersion when another version was added since
+// the one the new version is based on.
+var ErrStale = errors.New("not based on the latest version")
+
+// Derived is what the workbench made of a document. The store keeps the
+// graph as the JSON it is given; it reads nothing in it.
+type Derived struct {
+	// Parsed says whether the document parses. When it does not, the rest
+	// is empty.
+	Parsed        bool
+	CanonicalText string
+	CanonicalJSON string
+	Graph         string // JSON
+	FlowCount     int
+	EntryFlows    []string
+	// CountsAll: every flow of the version counts for the integration,
+	// because it was counted before its entry flows were known.
+	CountsAll bool
+}
+
+// NewVersion is a version to store.
+type NewVersion struct {
+	Source    string
+	Author    string // human or an agent session
+	Message   string
+	CreatedAt time.Time
+	// Derived is nil when the document was not looked at yet.
+	Derived *Derived
+}
+
+// VersionHead is a version without its documents.
+type VersionHead struct {
+	Number    int
+	SHA256    string // of the source, hexadecimal
+	Author    string
+	Message   string
+	CreatedAt time.Time
+	// IsDerived says whether Derived was filled in; FlowCount and Parsed
+	// mean something only then.
+	IsDerived bool
+	Parsed    bool
+	FlowCount int
+}
+
+// Version is a version with its documents.
+type Version struct {
+	VersionHead
+	Source  string
+	Derived *Derived // nil until it was derived
+}
+
+// VersionEntries are the entry flows of one version whose document parsed,
+// and whether all its flows count all the same (see Derived.CountsAll).
+type VersionEntries struct {
+	IntegrationID string
+	Version       int
+	Flows         []string
+	CountsAll     bool
+}
+
+// Draft is the draft of an integration.
+type Draft struct {
+	IntegrationID string
+	BaseVersion   int
+	Source        string
+	Derived       Derived
+	Validation    string // JSON, opaque to the store
+	UpdatedAt     time.Time
+}
+
+// Note is the note of a target of an integration: the integration itself
+// (Flow and Step empty), a flow (Step empty) or a step.
+type Note struct {
+	IntegrationID string
+	Flow          string
+	Step          string
+	Markdown      string
+	Author        string // human or ai
+	UpdatedAt     time.Time
+}
+
+// FlowGauge is the most messages seen in flight at once in one flow within
+// one minute. The store keeps the larger of this and what it has.
+type FlowGauge struct {
+	IntegrationID string
+	FlowID        string
+	Minute        time.Time
+	InFlightMax   int64
+}

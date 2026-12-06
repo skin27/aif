@@ -444,8 +444,46 @@ func TestEventStreamPings(t *testing.T) {
 	wantSnapshot(t, s.next(t, 2*time.Second))
 	for range 2 {
 		f := s.next(t, 2*time.Second)
-		if f.Comment != "ping" || f.Event != "" || f.Data != "" {
-			t.Fatalf("frame = %+v, want the comment ping", f)
+		if f.Event != "ping" || f.Data != `{"at":"2026-12-05T21:30:00Z"}` {
+			t.Fatalf("frame = %+v, want a ping event", f)
+		}
+	}
+}
+
+// TestEventStreamPingsWhileBusy: a ping comes every interval, also when
+// deltas come more often than that.
+func TestEventStreamPingsWhileBusy(t *testing.T) {
+	testutil.CheckGoroutines(t)
+	env := newStreamEnv(t, newTestHub(10*time.Millisecond, 64), func(c *Config) { c.PingInterval = 150 * time.Millisecond })
+	s := env.open(t)
+	wantSnapshot(t, s.next(t, 2*time.Second))
+	stop := make(chan struct{})
+	busy := make(chan struct{})
+	go func() {
+		defer close(busy)
+		tick := time.NewTicker(20 * time.Millisecond)
+		defer tick.Stop()
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			case <-tick.C:
+				env.hub.Publish(summary("busy", "Busy", int64(i)))
+			}
+		}
+	}()
+	defer func() {
+		close(stop)
+		<-busy
+	}()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		f := s.next(t, 2*time.Second)
+		if f.Event == "ping" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no ping while deltas kept coming")
 		}
 	}
 }

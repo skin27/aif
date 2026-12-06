@@ -228,12 +228,18 @@ func TestLogSinkIsCapped(t *testing.T) {
 func TestPortLostToAnotherProcessIsRetried(t *testing.T) {
 	testutil.CheckGoroutines(t)
 	cfg := fakeConfig(t)
-	cfg.BackoffMin = 5 * time.Second // a retry that waited for the backoff would time out below
-	cfg.BackoffMax = 5 * time.Second
+	// A retry that waited for the backoff would take two minutes for the two
+	// lost ports, far beyond the deadline below; starting three processes on
+	// a busy machine takes seconds, well within it.
+	cfg.BackoffMin = time.Minute
+	cfg.BackoffMax = time.Minute
 	h := newHarness(t, cfg)
 
 	h.apply("racy", 1, runtimetest.Script{LosePort: 2}.Source())
-	deadline := time.After(4 * time.Second)
+	deadline := time.After(40 * time.Second)
+	probe := time.NewTicker(50 * time.Millisecond)
+	defer probe.Stop()
+	current := "" // the monitor of the latest run
 	for {
 		select {
 		case ev := <-h.o.Events():
@@ -247,13 +253,15 @@ func TestPortLostToAnotherProcessIsRetried(t *testing.T) {
 			if in.Restarts != 0 {
 				t.Fatalf("a lost port counted as a restart: %+v", in)
 			}
-			if in.Phase != orchestrator.PhaseRunning {
-				continue
+			if in.Phase == orchestrator.PhaseRunning {
+				current = in.MonitorURL
 			}
-			if h.readyWithin(in.MonitorURL, 500*time.Millisecond) {
+		case <-probe.C:
+			// Asked without holding up the events: a run that lost its
+			// port never answers, and the next event is its retry.
+			if current != "" && h.readyWithin(current, 100*time.Millisecond) {
 				return
 			}
-			// This run lost its port; the next event is its retry.
 		case <-deadline:
 			t.Fatal("the runtime did not run after losing its port")
 		}
