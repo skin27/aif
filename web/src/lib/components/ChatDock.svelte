@@ -3,19 +3,40 @@
 	import Confirm from '#lib/components/design/Confirm.svelte';
 	import MessageView from '#lib/components/assistant/MessageView.svelte';
 	import { describeProblem } from '#lib/problem.ts';
-	import { getAssistant } from '#lib/stores/context.ts';
+	import type { ConversationScope } from '#lib/stores/assistant.svelte.ts';
+	import { getAssistant, getSession } from '#lib/stores/context.ts';
 
 	// The assistant, docked beside every view. What it holds lives in
 	// AssistantStore, made once for the app: the dock of the next page shows
 	// the same conversation, open or closed as it was, and a turn goes on
-	// while the page changes.
+	// while the page changes. Only the owner of a conversation writes to it:
+	// another user's (an admin reads them) and a sentinel run are read-only,
+	// with whose it is named; a viewer reads and does not talk.
 	const assistant = getAssistant();
+	const signedIn = getSession();
 
 	const status = $derived(assistant.status);
 	const running = $derived(assistant.running);
 	/** A turn of the open conversation runs, here or elsewhere: nothing is sent meanwhile. */
 	const busy = $derived(assistant.busy);
 	const session = $derived(assistant.session);
+	const talkWhy = $derived(signedIn.why('operator', 'Talking with the assistant'));
+	const isAdmin = $derived(signedIn.may('admin'));
+	/** Why nothing can be written to the conversation shown; `undefined` when it can. */
+	const readOnly = $derived.by(() => {
+		if (session?.kind === 'sentinel') return 'A run of the sentinel: read-only, nobody writes to it.';
+		if (session && !assistant.own(session)) return `${session.owner?.name ?? 'Another user'}'s conversation: read-only, only its owner writes to it.`;
+		return talkWhy;
+	});
+	/** Whether the conversation shown may be deleted here: one's own, or for an admin a sentinel run. */
+	const deletable = $derived(
+		session !== undefined && !talkWhy && (assistant.own(session) || (isAdmin && session.kind === 'sentinel'))
+	);
+	const scopes = $derived<{ value: ConversationScope; label: string }[]>([
+		{ value: 'mine', label: 'Mine' },
+		...(isAdmin ? [{ value: 'everyone' as const, label: "Everyone's" }] : []),
+		{ value: 'sentinel', label: 'Sentinel runs' }
+	]);
 
 	let log: HTMLElement | undefined = $state();
 	let box: HTMLTextAreaElement | undefined = $state();
@@ -54,7 +75,7 @@
 	});
 
 	function send() {
-		if (busy || !assistant.input.trim()) return;
+		if (busy || readOnly || !assistant.input.trim()) return;
 		refocus = document.activeElement === box;
 		follow = true;
 		void assistant.send(assistant.input);
@@ -134,7 +155,14 @@
 			{/if}
 		{:else}
 			<div class="bar">
-				<button type="button" class="btn small" onclick={startNew} disabled={running} data-testid="new-conversation">New conversation</button>
+				<button
+					type="button"
+					class="btn small"
+					onclick={startNew}
+					disabled={running || Boolean(talkWhy)}
+					title={talkWhy}
+					data-testid="new-conversation">New conversation</button
+				>
 				<button
 					type="button"
 					class="btn quiet small"
@@ -146,7 +174,7 @@
 				>
 					Conversations
 				</button>
-				{#if session}
+				{#if session && deletable}
 					<button
 						type="button"
 						class="btn quiet small"
@@ -161,24 +189,45 @@
 			</div>
 
 			{#if listOpen}
-				<ul id="assistant-conversations" class="sessions" aria-label="Earlier conversations" data-testid="conversations">
-					{#each assistant.sessions.slice(0, 20) as item (item.id)}
-						<li>
+				<div id="assistant-conversations" class="list">
+					<div class="scopes" role="group" aria-label="Which conversations" data-testid="conversation-scopes">
+						{#each scopes as option (option.value)}
 							<button
 								type="button"
-								class="session"
-								aria-current={item.id === session?.id ? 'true' : undefined}
-								onclick={() => pick(item.id)}
-								data-testid="conversation"
+								class="scope"
+								aria-pressed={assistant.scope === option.value}
+								onclick={() => assistant.showScope(option.value)}
+								data-testid="scope-{option.value}">{option.label}</button
 							>
-								<span class="title">{item.title || 'Untitled conversation'}</span>
-								<span class="when">{when(item.updatedAt)}</span>
-							</button>
-						</li>
-					{:else}
-						<li class="note">No conversation yet.</li>
-					{/each}
-				</ul>
+						{/each}
+					</div>
+					<ul class="sessions" aria-label="Earlier conversations" data-testid="conversations">
+						{#each assistant.sessions.slice(0, 20) as item (item.id)}
+							<li>
+								<button
+									type="button"
+									class="session"
+									aria-current={item.id === session?.id ? 'true' : undefined}
+									onclick={() => pick(item.id)}
+									data-testid="conversation"
+								>
+									<span class="title">{item.title || 'Untitled conversation'}</span>
+									{#if assistant.scope === 'everyone' && item.owner}<span class="when" data-testid="conversation-owner-name">{item.owner.name}</span>{/if}
+									<span class="when">{when(item.updatedAt)}</span>
+								</button>
+							</li>
+						{:else}
+							<li class="note">{assistant.scope === 'sentinel' ? 'No run of the sentinel made a conversation yet.' : 'No conversation yet.'}</li>
+						{/each}
+					</ul>
+				</div>
+			{/if}
+
+			{#if session && !assistant.own(session)}
+				<p class="whose" data-testid="conversation-owner" data-kind={session.kind}>
+					{session.kind === 'sentinel' ? 'A run of the sentinel' : `${session.owner?.name ?? 'Another user'}'s conversation`}
+					<span class="tag">read-only</span>
+				</p>
 			{/if}
 
 			<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
@@ -224,17 +273,17 @@
 					class="input"
 					rows="2"
 					maxlength="20000"
-					placeholder={busy ? 'The assistant is answering…' : 'Ask the assistant'}
+					placeholder={readOnly ? 'Read-only' : busy ? 'The assistant is answering…' : 'Ask the assistant'}
 					bind:value={assistant.input}
 					bind:this={box}
 					onkeydown={keydown}
-					disabled={busy}
+					disabled={busy || Boolean(readOnly)}
 					aria-describedby="assistant-keys"
 				></textarea>
-				<button type="submit" class="btn" disabled={busy || !assistant.input.trim()}>Send</button>
+				<button type="submit" class="btn" disabled={busy || Boolean(readOnly) || !assistant.input.trim()}>Send</button>
 			</form>
 			<p id="assistant-keys" class="meta">
-				{#if busy && !running}<span data-testid="turn-elsewhere">A turn of this conversation runs; wait for it to end.</span>{:else}Enter sends, Shift+Enter is a new line.{/if}
+				{#if readOnly}<span data-testid="compose-why">{readOnly}</span>{:else if busy && !running}<span data-testid="turn-elsewhere">A turn of this conversation runs; wait for it to end.</span>{:else}Enter sends, Shift+Enter is a new line.{/if}
 				{#if session}<span class="tokens">{session.tokensUsed.toLocaleString('en-GB')} of {session.tokenBudget.toLocaleString('en-GB')} tokens</span>{/if}
 			</p>
 		{/if}
@@ -378,6 +427,57 @@
 		display: flex;
 		flex-wrap: wrap;
 		gap: 6px;
+	}
+
+	.list {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+	}
+
+	.scopes {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 4px;
+	}
+
+	.scope {
+		height: 1.5rem;
+		padding: 0 8px;
+		font-size: 0.78rem;
+		font-weight: 600;
+		background: transparent;
+		border: 1px solid var(--line);
+		border-radius: 4px;
+		cursor: pointer;
+	}
+
+	.scope[aria-pressed='true'] {
+		border-color: var(--ink);
+		box-shadow: inset 0 0 0 1px var(--ink);
+	}
+
+	.whose {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		padding: 4px 8px;
+		font-size: 0.84rem;
+		font-weight: 600;
+		background: var(--well);
+		border-left: 2px solid var(--line-strong);
+		overflow-wrap: anywhere;
+	}
+
+	.tag {
+		padding: 0 5px;
+		font-size: 0.68rem;
+		font-weight: 700;
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
+		color: var(--ink-2);
+		border: 1px dashed var(--line-strong);
+		border-radius: 3px;
 	}
 
 	.sessions {

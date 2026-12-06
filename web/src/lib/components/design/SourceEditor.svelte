@@ -25,7 +25,7 @@
 	/** Unapplied text of another revision: kept, and this one is read-only until it is dealt with. */
 	const elsewhere = $derived(buffer !== undefined && !own && buffer.text !== buffer.base);
 	// The draft can always be fixed as text, also when it does not parse.
-	const editable = $derived((showingDraft || design.shown.editable) && !elsewhere);
+	const editable = $derived((showingDraft || design.shown.editable) && !elsewhere && !design.denied);
 	const text = $derived(own && buffer ? buffer.text : (source ?? ''));
 	const dirty = $derived(own && buffer !== undefined && buffer.text !== buffer.base);
 	/** The source changed under an edit in progress (a form edit, a save elsewhere). */
@@ -133,7 +133,11 @@
 
 	<p class="note" data-testid="source-label">
 		The document of {revision === undefined ? '…' : label(revision)}, as DIL text.
-		{editable ? 'Apply replaces the source of the draft and validates it (Ctrl+Enter).' : 'Read-only: only the draft, or the latest version without a draft, can be changed.'}
+		{editable
+			? 'Apply replaces the source of the draft and validates it (Ctrl+Enter).'
+			: design.denied
+				? `Read-only: ${design.denied}`
+				: 'Read-only: only the draft, or the latest version without a draft, can be changed.'}
 		Edits made through the form rewrite this document in DIF's own layout, without its comments.
 	</p>
 

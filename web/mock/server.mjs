@@ -262,11 +262,13 @@ function scalingFor(graph) {
 }
 
 /**
- * @param {{ tickMs?: number, deltaMs?: number, pingMs?: number, transitionMs?: number, rolloutStepMs?: number, turnDelayMs?: number, staticDir?: string }} [options]
+ * @param {{ tickMs?: number, deltaMs?: number, pingMs?: number, transitionMs?: number, rolloutStepMs?: number, turnDelayMs?: number, autoscaleMs?: number, sentinelRunMs?: number, staticDir?: string }} [options]
  *   How often the fleet moves, how often a delta goes out, after how much
  *   silence a ping goes out, how long Play and Stop take (and an instance to
  *   start), how long a new instance of a rollout takes to be ready, the pause
- *   between the events of an assistant's turn, and where the built app is.
+ *   between the events of an assistant's turn, the least time between two
+ *   steps of the autoscaler, how long a run of the sentinel takes, and where
+ *   the built app is.
  */
 export function createMock(options = {}) {
 	const tickMs = options.tickMs ?? 250;

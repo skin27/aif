@@ -115,7 +115,8 @@ export interface Api {
 	getCatalogEntry(name: string): Promise<Answer<'/api/catalog/{name}', 'get', 200>>;
 
 	getAssistant(): Promise<Answer<'/api/assistant', 'get', 200>>;
-	listChatSessions(): Promise<Answer<'/api/chat/sessions', 'get', 200>>;
+	/** Conversations: one's own by default; `kind: sentinel` for the sentinel's runs; `user` for an admin. */
+	listChatSessions(query?: QueryOf<'/api/chat/sessions'>): Promise<Answer<'/api/chat/sessions', 'get', 200>>;
 	createChatSession(): Promise<Answer<'/api/chat/sessions', 'post', 201>>;
 	getChatSession(sessionId: string): Promise<Answer<'/api/chat/sessions/{sessionId}', 'get', 200>>;
 	deleteChatSession(sessionId: string): Promise<void>;
@@ -139,6 +140,18 @@ export interface Api {
 		changeId: string,
 		body: components['schemas']['RejectChange']
 	): Promise<Answer<'/api/changes/{changeId}/reject', 'post', 200>>;
+
+	/** Who the page is: the mode, the user and the roles. Never 401. */
+	getSession(): Promise<Answer<'/api/session', 'get', 200>>;
+	/** Ends the session. Always 204. */
+	logout(): Promise<void>;
+	listTokens(query?: QueryOf<'/api/tokens'>): Promise<Answer<'/api/tokens', 'get', 200>>;
+	/** Makes a token; the answer is the only one that carries its value. */
+	createToken(body: BodyOf<'/api/tokens', 'post'>): Promise<Answer<'/api/tokens', 'post', 201>>;
+	deleteToken(tokenId: string): Promise<void>;
+	getSentinel(): Promise<Answer<'/api/sentinel', 'get', 200>>;
+	setSentinel(body: BodyOf<'/api/sentinel', 'put'>): Promise<Answer<'/api/sentinel', 'put', 200>>;
+	runSentinel(): Promise<Answer<'/api/sentinel/run', 'post', 202>>;
 }
 
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
@@ -151,6 +164,11 @@ export interface ApiOptions {
 	 * milliseconds. These go through the workbench, which validates.
 	 */
 	designTimeout?: number;
+	/**
+	 * Told of every 401: the session ended or was never there. The call is
+	 * still refused with its ApiError.
+	 */
+	onUnauthenticated?: (problem: Problem) => void;
 }
 
 /** The largest document the Factory takes, in bytes of UTF-8. */
@@ -243,7 +261,11 @@ export function createApi(
 				detail: error instanceof Error ? error.message : String(error)
 			});
 		}
-		if (!response.ok) throw new ApiError(await problemOf(response));
+		if (!response.ok) {
+			const problem = await problemOf(response);
+			if (response.status === 401) options.onUnauthenticated?.(problem);
+			throw new ApiError(problem);
+		}
 		return response;
 	}
 
@@ -371,7 +393,7 @@ export function createApi(
 		getCatalogEntry: (name) => get('/api/catalog/{name}', { name }),
 
 		getAssistant: () => get('/api/assistant'),
-		listChatSessions: () => get('/api/chat/sessions'),
+		listChatSessions: (query) => get('/api/chat/sessions', {}, query),
 		async createChatSession() {
 			const response = await call('POST', '/api/chat/sessions', {}, {
 				signal: AbortSignal.timeout(commandTimeout),
@@ -401,6 +423,37 @@ export function createApi(
 		getChangeRequest: (changeId) => get('/api/changes/{changeId}', { changeId }),
 		approveChangeRequest: (changeId, body) =>
 			change('POST', '/api/changes/{changeId}/approve', { changeId }, body),
-		rejectChangeRequest: (changeId, body) => change('POST', '/api/changes/{changeId}/reject', { changeId }, body)
+		rejectChangeRequest: (changeId, body) => change('POST', '/api/changes/{changeId}/reject', { changeId }, body),
+
+		getSession: () => get('/api/session'),
+		async logout() {
+			await call('POST', '/auth/logout', {}, { signal: AbortSignal.timeout(commandTimeout), timeout: commandTimeout });
+		},
+		listTokens: (query) => get('/api/tokens', {}, query),
+		async createToken(body) {
+			const response = await call('POST', '/api/tokens', {}, {
+				body,
+				signal: AbortSignal.timeout(commandTimeout),
+				timeout: commandTimeout
+			});
+			return (await response.json()) as Answer<'/api/tokens', 'post', 201>;
+		},
+		deleteToken: (tokenId) => remove('/api/tokens/{tokenId}', { tokenId }),
+		getSentinel: () => get('/api/sentinel'),
+		async setSentinel(body) {
+			const response = await call('PUT', '/api/sentinel', {}, {
+				body,
+				signal: AbortSignal.timeout(commandTimeout),
+				timeout: commandTimeout
+			});
+			return (await response.json()) as Answer<'/api/sentinel', 'put', 200>;
+		},
+		async runSentinel() {
+			const response = await call('POST', '/api/sentinel/run', {}, {
+				signal: AbortSignal.timeout(commandTimeout),
+				timeout: commandTimeout
+			});
+			return (await response.json()) as Answer<'/api/sentinel/run', 'post', 202>;
+		}
 	};
 }

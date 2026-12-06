@@ -5,13 +5,19 @@
 	import ChatDock from '#lib/components/ChatDock.svelte';
 	import ConnectionBanner from '#lib/components/ConnectionBanner.svelte';
 	import FilterBar from '#lib/components/FilterBar.svelte';
+	import SentinelPanel from '#lib/components/SentinelPanel.svelte';
 	import TileGrid from '#lib/components/TileGrid.svelte';
+	import UserMenu from '#lib/components/UserMenu.svelte';
 	import { formatClock } from '#lib/format.ts';
-	import { getFleet, getStats, getUi } from '#lib/stores/context.ts';
+	import { getFleet, getSession, getStats, getUi } from '#lib/stores/context.ts';
 
 	const fleet = getFleet();
 	const ui = getUi();
 	const stats = getStats();
+	const session = getSession();
+
+	/** Why Play, Stop and scaling are not offered to this page; `undefined` when they are. */
+	const denied = $derived(session.why('operator', 'Changing what runs'));
 
 	const shown = $derived(ui.filter(fleet.integrations));
 	const stale = $derived(fleet.connection !== 'live');
@@ -55,6 +61,7 @@
 		<FilterBar {ui} {counts} total={fleet.integrations.length} shown={shown.length} />
 
 		<ApprovalIndicator />
+		<SentinelPanel />
 
 		<p
 			class="link"
@@ -73,6 +80,8 @@
 			</svg>
 			{fleet.connection === 'live' ? 'Live' : fleet.connection === 'connecting' ? 'Connecting' : 'Reconnecting'}
 		</p>
+
+		<UserMenu />
 	</header>
 
 	<div class="work">
@@ -88,6 +97,11 @@
 			/>
 
 			<div class="content">
+				{#if denied}
+					<p class="read-only" role="note" data-testid="read-only">
+						<strong>Read only.</strong> You can look at everything. {denied}
+					</p>
+				{/if}
 				{#if !fleet.loaded}
 					{#if fleet.connection === 'connecting'}
 						<p class="waiting" data-testid="waiting">Connecting to the Factory…</p>
@@ -112,7 +126,7 @@
 						<p><button type="button" class="button" onclick={() => ui.clear()}>Clear filter</button></p>
 					</section>
 				{:else}
-					<TileGrid items={shown} {fleet} {stats} {stale} />
+					<TileGrid items={shown} {fleet} {stats} {stale} {denied} />
 				{/if}
 			</div>
 		</main>
@@ -210,6 +224,15 @@
 
 	.content {
 		padding: 14px 16px 24px;
+	}
+
+	.read-only {
+		margin-bottom: 12px;
+		padding: 6px 10px;
+		font-size: 0.85rem;
+		background: var(--surface);
+		border: 1px dashed var(--line-strong);
+		border-radius: var(--radius-s);
 	}
 
 	.waiting {

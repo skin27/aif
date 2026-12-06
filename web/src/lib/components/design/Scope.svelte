@@ -3,7 +3,7 @@
 	import { beforeNavigate, goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { viewOf } from '#lib/design/view.ts';
-	import { getApi, getFleet, getUi, setDesign } from '#lib/stores/context.ts';
+	import { getApi, getFleet, getSession, getUi, setDesign } from '#lib/stores/context.ts';
 	import { DesignState } from '#lib/stores/design.svelte.ts';
 	import { DraftStore } from '#lib/stores/draft.svelte.ts';
 	import { IntegrationStore } from '#lib/stores/integration.svelte.ts';
@@ -24,6 +24,7 @@
 	const api = getApi();
 	const fleet = getFleet();
 	const ui = getUi();
+	const session = getSession();
 
 	// The id never changes for this component: another id is another Scope.
 	const integration = untrack(() => new IntegrationStore(id, api));
@@ -36,7 +37,8 @@
 			notes,
 			view: () => viewOf(page.params, page.url.searchParams),
 			where: () => window.location.pathname,
-			navigate: (href, options) => void goto(href, { replace: options?.replace ?? false, reset: false })
+			navigate: (href, options) => void goto(href, { replace: options?.replace ?? false, reset: false }),
+			denied: () => session.why('operator', 'Changing the integration')
 		})
 	);
 

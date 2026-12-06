@@ -12,6 +12,9 @@
 		rolloutProgress,
 		scalingOf
 	} from '#lib/scaling.ts';
+	import { ungrantableOf, ungrantableWarning } from '#lib/capabilities.ts';
+	import CapabilityList from '#lib/components/CapabilityList.svelte';
+	import { versionAuthorText } from '#lib/roles.ts';
 	import Confirm from './Confirm.svelte';
 	import DiagnosticList from './DiagnosticList.svelte';
 	import DiffView from './DiffView.svelte';
@@ -49,6 +52,24 @@
 	let asked = $state<number>();
 	let confirming = $state(false);
 	let problem = $state.raw<Problem>();
+
+	const denied = $derived(design.denied);
+	/** What the sandbox cannot grant of the version a deploy is asked for. */
+	const askedUngrantable = $derived(asked !== undefined ? (integration.known(asked)?.ungrantable ?? []) : []);
+	/** The capabilities of the revision shown on the canvas: a version's, or a valid draft's. */
+	const shownCapabilities = $derived.by(() => {
+		if (design.shown.revision === 'draft') {
+			const capabilities = draft?.validation.valid ? draft.capabilities : undefined;
+			return capabilities ? { capabilities, ungrantable: draft?.ungrantable ?? [] } : undefined;
+		}
+		const version = design.version;
+		return version && Array.isArray(version.capabilities)
+			? { capabilities: version.capabilities, ungrantable: version.ungrantable ?? [] }
+			: undefined;
+	});
+	const shownLabel = $derived(
+		design.shown.revision === 'draft' ? 'the draft' : design.shown.revision !== undefined ? `v${design.shown.revision}` : 'the version shown'
+	);
 
 	function label(revision: Revision): string {
 		return revision === 'draft' ? `Draft (on v${draft?.baseVersion ?? '?'})` : `v${revision}`;
@@ -127,7 +148,10 @@
 								deployed
 							</span>
 						{/if}
-						<span class="meta">{when(version.createdAt)} · {version.author} · {version.flowCount} {version.flowCount === 1 ? 'flow' : 'flows'}</span>
+						<span class="meta">{when(version.createdAt)} · <span data-testid="version-by">{versionAuthorText(version)}</span> · {version.flowCount} {version.flowCount === 1 ? 'flow' : 'flows'}</span>
+						{#if (integration.known(version.number)?.ungrantable?.length ?? 0) > 0}
+							<span class="tag refused" data-testid="version-ungrantable-mark">ungrantable</span>
+						{/if}
 					</div>
 					{#if version.message}<p class="message">{version.message}</p>{/if}
 					<div class="actions">
@@ -135,9 +159,12 @@
 						<button
 							type="button"
 							class="btn small"
-							disabled={version.deployed || integration.deploying !== undefined}
+							disabled={version.deployed || integration.deploying !== undefined || Boolean(denied)}
+							title={denied}
 							onclick={() => {
 								asked = version.number;
+								// Read now, so that the question can say what the sandbox cannot grant.
+								void integration.loadVersion(version.number);
 								confirming = true;
 							}}
 							data-testid="deploy-version"
@@ -152,10 +179,40 @@
 	{#if problem}
 		<div class="error" role="alert" data-testid="deploy-problem">
 			<p>The deploy did not work: {describeProblem(problem)}</p>
+			{#if ungrantableOf(problem)?.length}
+				<p>The sandbox cannot grant:</p>
+				<CapabilityList capabilities={ungrantableOf(problem) ?? []} ungrantable={ungrantableOf(problem) ?? []} testid="deploy-ungrantable" />
+			{/if}
 			{#if problem.diagnostics?.length}
 				<DiagnosticList diagnostics={problem.diagnostics} label="Why the version was refused" testid="deploy-diagnostics" />
 			{/if}
 		</div>
+	{/if}
+</section>
+
+<section aria-labelledby="capabilities-title" class="caps" data-testid="version-capabilities">
+	<h3 id="capabilities-title">Capabilities of {shownLabel}</h3>
+	{#if !shownCapabilities}
+		<p class="note">
+			{design.shown.revision === 'draft' ? 'A draft lists its capabilities once it is valid.' : 'Reading the version…'}
+		</p>
+	{:else}
+		<p class="note">What it may touch outside its process; a deploy grants exactly these to its runtimes.</p>
+		{#if shownCapabilities.capabilities.length === 0 && shownCapabilities.ungrantable.length === 0}
+			<p class="note" data-testid="version-capabilities-none">None: it touches nothing outside its process.</p>
+		{:else}
+			{#if shownCapabilities.ungrantable.length > 0}
+				<p class="warn" data-testid="version-capabilities-warning">
+					{ungrantableWarning(design.shown.revision === 'draft' ? 'draft' : (design.shown.revision ?? 0), shownCapabilities.ungrantable)}
+				</p>
+			{/if}
+			<CapabilityList
+				capabilities={shownCapabilities.capabilities}
+				ungrantable={shownCapabilities.ungrantable}
+				label="Capabilities of {shownLabel}"
+				testid="version-capability-list"
+			/>
+		{/if}
 	{/if}
 </section>
 
@@ -193,6 +250,9 @@
 	onconfirm={deploy}
 	testid="confirm-deploy-version"
 >
+	{#if askedUngrantable.length > 0 && asked !== undefined}
+		<p class="confirm-warn" data-testid="confirm-ungrantable"><strong>{ungrantableWarning(asked, askedUngrantable)}</strong></p>
+	{/if}
 	{#if running && scaling?.class === 'scalable'}
 		<p>
 			The instances are replaced one at a time with version {asked}: a new one starts, and once it is ready an old one
@@ -288,8 +348,39 @@
 		border-left: 2px solid var(--bad);
 	}
 
-	.diff {
+	.diff,
+	.caps {
 		margin-top: 18px;
+	}
+
+	.caps {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+	}
+
+	.caps h3 {
+		margin: 0;
+	}
+
+	.warn,
+	.confirm-warn {
+		padding: 4px 8px;
+		font-size: 0.84rem;
+		color: var(--ink);
+		overflow-wrap: anywhere;
+		background: var(--warn-wash);
+		border-left: 2px solid var(--warn);
+	}
+
+	.confirm-warn {
+		margin-bottom: 8px;
+	}
+
+	.tag.refused {
+		border-color: var(--bad);
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
 	}
 
 	.rollout {

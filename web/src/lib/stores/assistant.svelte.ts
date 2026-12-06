@@ -90,7 +90,15 @@ export interface AssistantOptions {
 	/** Whether the dock starts open. */
 	open?: boolean;
 	now?: () => Date;
+	/** The id of the user of the page, to tell their conversations from others'. */
+	me?: () => string | undefined;
 }
+
+/**
+ * Which conversations the list shows: `mine`, the page's user's; `everyone`,
+ * every user's (an admin); `sentinel`, the sentinel's runs (any viewer).
+ */
+export type ConversationScope = 'mine' | 'everyone' | 'sentinel';
 
 /** What a stop reason other than `end` means, in words. */
 export const STOP_REASON: Record<Exclude<StopReason, 'end'>, string> = {
@@ -161,6 +169,8 @@ export class AssistantStore {
 	input = $state('');
 	/** Raised with every change of what is shown, for the view to follow. */
 	revision = $state(0);
+	/** Which conversations the list shows. */
+	scope = $state<ConversationScope>('mine');
 
 	#created = $state.raw<ReadonlyMap<string, readonly string[]>>(new Map());
 	#deferred = $state.raw<ReadonlyMap<string, readonly UiDirective[]>>(new Map());
@@ -172,6 +182,7 @@ export class AssistantStore {
 	readonly #held: (directive: UiDirective) => boolean;
 	readonly #context?: () => ChatContext;
 	readonly #now: () => Date;
+	readonly #me: () => string | undefined;
 	#directives: Promise<void> = Promise.resolve();
 	/**
 	 * Where the running turn means the page to be: where its message was sent,
@@ -193,6 +204,7 @@ export class AssistantStore {
 		this.#held = options.held ?? (() => false);
 		this.#context = options.context;
 		this.#now = options.now ?? (() => new Date());
+		this.#me = options.me ?? (() => undefined);
 		this.open = options.open ?? true;
 		this.#changes?.onDecided((change) => this.#decided(change));
 	}
@@ -263,11 +275,37 @@ export class AssistantStore {
 	}
 
 	async loadSessions(): Promise<void> {
+		const scope = this.scope;
 		try {
-			this.sessions = (await this.#api.listChatSessions()).sessions;
+			const query = scope === 'sentinel' ? { kind: 'sentinel' as const } : scope === 'everyone' ? { user: '*' } : undefined;
+			const { sessions } = await this.#api.listChatSessions(query);
+			if (scope !== this.scope) return;
+			this.sessions = sessions;
 		} catch (error) {
 			this.problem = { kind: 'other', ...problemOf(error, 'The conversations cannot be read') };
 		}
+	}
+
+	/** Lists other conversations: one's own, everyone's (an admin), or the sentinel's runs. */
+	async showScope(scope: ConversationScope): Promise<void> {
+		if (this.scope === scope) return;
+		this.scope = scope;
+		this.sessions = [];
+		await this.loadSessions();
+	}
+
+	/** Whether a conversation is the page's user's own (a conversation of before slice 6, with no owner, is). */
+	own(session: ChatSession | undefined): boolean {
+		if (!session || session.kind === 'sentinel') return false;
+		const me = this.#me();
+		return !session.owner || me === undefined || session.owner.id === me;
+	}
+
+	/** Whether a conversation belongs in the list as it is scoped now. */
+	#inScope(session: ChatSession): boolean {
+		if (this.scope === 'sentinel') return session.kind === 'sentinel';
+		if (session.kind === 'sentinel') return false;
+		return this.scope === 'everyone' || this.own(session);
 	}
 
 	/** Opens a conversation. Not while a turn streams here. */
@@ -321,6 +359,8 @@ export class AssistantStore {
 	async send(raw: string): Promise<void> {
 		const text = raw.trim();
 		if (this.busy || !text || this.available === false) return;
+		// Only the owner writes to a conversation; a sentinel run, nobody.
+		if (this.session && !this.own(this.session)) return;
 		const generation = ++this.#generation;
 		this.problem = undefined;
 		this.interrupted = false;
@@ -512,7 +552,8 @@ export class AssistantStore {
 	/** Puts a conversation in the list, or replaces it there; newest first. */
 	#list(session: ChatSession): void {
 		const clean = sessionOf(session);
-		this.sessions = [clean, ...this.sessions.filter((other) => other.id !== clean.id)].sort(newestFirst);
+		const others = this.sessions.filter((other) => other.id !== clean.id);
+		this.sessions = this.#inScope(clean) ? [clean, ...others].sort(newestFirst) : others;
 	}
 
 	#show(detail: ChatSessionDetail): void {

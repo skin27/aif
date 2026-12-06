@@ -10,7 +10,8 @@
 		wantedOf,
 		type ScalingForm
 	} from '#lib/scaling.ts';
-	import { getDesign, getFleet } from '#lib/stores/context.ts';
+	import { getDesign, getFleet, getSession } from '#lib/stores/context.ts';
+	import AutoscaleForm from './AutoscaleForm.svelte';
 
 	// Scaling of the integration: its class (a singleton with the reason) and
 	// the bounds within which it may be scaled, which can be changed. A field
@@ -29,6 +30,9 @@
 	const scaling = $derived(scalingOf(summary));
 	const wanted = $derived(wantedOf(summary));
 	const busy = $derived(design.integration.settingScaling);
+	const session = getSession();
+	/** Why the roles of the page do not allow changing the scaling. */
+	const denied = $derived(session.why('operator', 'Changing the scaling'));
 
 	/** What is typed; `undefined` while a field follows the Factory. */
 	let minTyped = $state<string>();
@@ -62,7 +66,7 @@
 	async function save(event: SubmitEvent) {
 		event.preventDefault();
 		// Not `disabled` while there is nothing to set: the button keeps the focus.
-		if (!dirty || busy) return;
+		if (!dirty || busy || denied) return;
 		tried = true;
 		refused = {};
 		done = false;
@@ -122,6 +126,7 @@
 		</p>
 
 		<form class="bounds" onsubmit={save} novalidate data-testid="scaling-form">
+			{#if denied}<p class="note" data-testid="scaling-denied">{denied}</p>{/if}
 			<div class="fields">
 				<div class="field">
 					<label for="{uid}-min">At least</label>
@@ -134,6 +139,7 @@
 						max="100"
 						step="1"
 						value={minText}
+						readonly={Boolean(denied)}
 						oninput={(event) => typed('min', event.currentTarget.value)}
 						aria-invalid={minError ? 'true' : undefined}
 						aria-describedby={minError ? `${uid}-min-error` : undefined}
@@ -158,6 +164,7 @@
 						max="100"
 						step="1"
 						value={maxText}
+						readonly={Boolean(denied)}
 						oninput={(event) => typed('max', event.currentTarget.value)}
 						aria-invalid={maxError ? 'true' : undefined}
 						aria-describedby={maxError ? `${uid}-max-error` : undefined}
@@ -174,6 +181,7 @@
 			{#if refused.form}
 				<p class="error" role="alert" data-testid="scaling-problem">{refused.form}</p>
 			{/if}
+			{#if !denied}
 			<div class="actions">
 				<button
 					type="submit"
@@ -194,7 +202,9 @@
 				>
 				<span class="done" role="status" data-testid="scaling-done">{done ? 'Bounds set.' : ''}</span>
 			</div>
+			{/if}
 		</form>
+		<AutoscaleForm {scaling} {denied} />
 	</section>
 {/if}
 

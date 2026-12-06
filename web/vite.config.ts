@@ -19,6 +19,8 @@ export default defineConfig({
 	worker: { format: 'es' },
 	server: {
 		proxy: {
+			// The sign-in: a page navigates to /auth/login, and the Factory sends it back.
+			'/auth': { target: api, changeOrigin: true },
 			'/api': {
 				target: api,
 				changeOrigin: true,

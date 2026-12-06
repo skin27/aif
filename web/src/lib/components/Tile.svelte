@@ -1,7 +1,14 @@
 <script lang="ts">
 	import { tick } from 'svelte';
 	import type { IntegrationSummary, Problem, StatsSeries } from '#lib/api/types.ts';
+	import { ungrantableWarning } from '#lib/capabilities.ts';
 	import {
+		autoscaleOf,
+		autoscaleOffLabel,
+		autoscaleOffSentence,
+		autoscaleStepLabel,
+		autoscaleStepSentence,
+		lastAutoscaleOf,
 		progressLabel,
 		progressSentence,
 		rolloutOf,
@@ -9,7 +16,8 @@
 		rolloutProgress,
 		scalingOf
 	} from '#lib/scaling.ts';
-	import type { CommandProblem, FleetCommand } from '#lib/stores/fleet.svelte.ts';
+	import type { CommandProblem, FleetCommand, PlayWarning } from '#lib/stores/fleet.svelte.ts';
+	import CapabilityList from './CapabilityList.svelte';
 	import Count from './Count.svelte';
 	import ScaleControl from './ScaleControl.svelte';
 	import Sparkline from './Sparkline.svelte';
@@ -33,11 +41,25 @@
 		scaleTarget?: number;
 		/** Why the last scale did not work. */
 		scaleProblem?: Problem;
+		/** Why the roles of the page do not allow Play, Stop and scaling; `undefined` when they do. */
+		denied?: string;
+		/** The deployed version is being checked before a Play. */
+		checking?: boolean;
+		/** Play was not tried: the deployed version cannot be granted. */
+		warning?: PlayWarning;
+		/** Turning autoscaling on again is on its way. */
+		resumingAutoscale?: boolean;
+		/** Why autoscaling could not be turned on again. */
+		autoscaleProblem?: Problem;
 		onplay: () => void;
 		onstop: () => void;
 		ondismiss: () => void;
 		onscale?: (replicas: number) => void;
 		ondismissscale?: () => void;
+		onplayanyway?: () => void;
+		ondismisswarning?: () => void;
+		onresumeautoscale?: () => void;
+		ondismissautoscale?: () => void;
 	}
 
 	let {
@@ -49,14 +71,35 @@
 		wanted,
 		scaleTarget,
 		scaleProblem,
+		denied,
+		checking = false,
+		warning,
+		resumingAutoscale = false,
+		autoscaleProblem,
 		onplay,
 		onstop,
 		ondismiss,
 		onscale,
-		ondismissscale
+		ondismissscale,
+		onplayanyway,
+		ondismisswarning,
+		onresumeautoscale,
+		ondismissautoscale
 	}: Props = $props();
 
+	const uid = $props.id();
 	const scaling = $derived(scalingOf(summary));
+	const autoscale = $derived(autoscaleOf(scaling));
+	const lastStep = $derived(lastAutoscaleOf(scaling));
+	const busy = $derived(pending !== undefined || checking);
+	let commandButton: HTMLButtonElement | undefined = $state();
+
+	/** The warning goes; the focus goes back to Play. */
+	async function dismissWarning() {
+		ondismisswarning?.();
+		await tick();
+		commandButton?.focus();
+	}
 	const rollout = $derived(rolloutOf(summary));
 	const progress = $derived(rolloutProgress(rollout, summary.replicas));
 	// After a rollout that did not complete, until the next deploy.
@@ -85,8 +128,9 @@
 	const href = $derived(`/i/${encodeURIComponent(summary.id)}`);
 
 	function press() {
-		// Not `disabled` while pending: the button keeps the focus.
-		if (pending) return;
+		// Not `disabled` while pending or not allowed: the button keeps the
+		// focus, and a screen reader still reads why.
+		if (busy || denied) return;
 		if (command === 'stop') onstop();
 		else onplay();
 	}
@@ -117,14 +161,18 @@
 				type="button"
 				class="command"
 				data-command={command}
-				data-pending={pending ? '' : undefined}
+				data-pending={busy ? '' : undefined}
+				data-denied={denied ? '' : undefined}
 				aria-label="{verb} {summary.name}"
-				aria-disabled={pending ? 'true' : undefined}
-				aria-busy={pending ? 'true' : undefined}
+				aria-disabled={busy || denied ? 'true' : undefined}
+				aria-busy={busy ? 'true' : undefined}
+				aria-describedby={denied ? `${uid}-denied` : undefined}
+				title={denied}
 				onclick={press}
+				bind:this={commandButton}
 			>
 				<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-					{#if pending}
+					{#if busy}
 						<g class="turn">
 							<circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="2" opacity="0.3" />
 							<path d="M8 2.5a5.5 5.5 0 0 1 5.5 5.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
@@ -137,7 +185,21 @@
 				</svg>
 				<span>{verb}</span>
 			</button>
+			{#if denied}<span class="sr-only" id="{uid}-denied" data-testid="denied">{denied}</span>{/if}
 		</header>
+
+		{#if warning}
+			<div class="problem warning" role="alert" data-testid="play-warning">
+				<p>
+					<strong>Play not tried</strong>
+					<span class="detail">{ungrantableWarning(warning.version, warning.capabilities)}</span>
+				</p>
+				<div class="warning-actions">
+					<button type="button" class="small-btn" onclick={() => onplayanyway?.()} data-testid="play-anyway">Play anyway</button>
+					<button type="button" class="small-btn" onclick={dismissWarning} data-testid="play-cancel">Cancel</button>
+				</div>
+			</div>
+		{/if}
 
 		{#if reason}
 			<!-- A reason can quote a runtime's error. It is data: rendered as text, never as markup. -->
@@ -165,10 +227,16 @@
 
 		{#if problem}
 			<div class="problem" role="alert" data-testid="problem">
-				<p>
-					<strong>{problem.command === 'stop' ? 'Stop' : 'Play'} did not work: {problem.title}</strong>
-					{#if problem.detail}<span class="detail">{problem.detail}</span>{/if}
-				</p>
+				<div class="words">
+					<p>
+						<strong>{problem.command === 'stop' ? 'Stop' : 'Play'} did not work: {problem.title}</strong>
+						{#if problem.detail}<span class="detail">{problem.detail}</span>{/if}
+					</p>
+					{#if problem.capabilities?.length}
+						<p class="detail">The sandbox cannot grant:</p>
+						<CapabilityList capabilities={problem.capabilities} ungrantable={problem.capabilities} testid="play-ungrantable" />
+					{/if}
+				</div>
 				<button type="button" class="dismiss" aria-label="Dismiss the problem of {summary.name}" onclick={ondismiss}>
 					<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
 						<path d="m3.5 3.5 9 9m0-9-9 9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
@@ -209,11 +277,49 @@
 						{scaling}
 						value={scaleTarget ?? wanted}
 						pending={scaleTarget !== undefined}
+						{denied}
+						autoscaling={autoscale?.enabled === true}
 						onscale={(replicas) => onscale?.(replicas)}
 					/>
 				</span>
 			{/if}
 		</div>
+
+		{#if autoscale?.enabled}
+			<p class="auto" data-testid="autoscale" data-state="on" title={lastStep ? autoscaleStepSentence(lastStep) : 'Autoscaling is on.'}>
+				<span class="auto-word">Autoscale on</span>
+				{#if lastStep}<span data-testid="autoscale-step" aria-hidden="true">{autoscaleStepLabel(lastStep)}</span><span class="sr-only">{autoscaleStepSentence(lastStep)}</span>{/if}
+			</p>
+		{:else if autoscale?.disabled}
+			<div class="auto off" data-testid="autoscale" data-state="off" data-cause={autoscale.disabled.cause}>
+				<span title={autoscaleOffSentence(autoscale.disabled)} aria-hidden="true">{autoscaleOffLabel(autoscale.disabled)}</span>
+				<span class="sr-only">{autoscaleOffSentence(autoscale.disabled)}</span>
+				{#if !denied && autoscale.disabled.cause === 'scale' && scaling?.class === 'scalable'}
+					<button
+						type="button"
+						class="small-btn"
+						onclick={() => onresumeautoscale?.()}
+						aria-busy={resumingAutoscale ? 'true' : undefined}
+						aria-label="Turn autoscaling of {summary.name} on again"
+						data-testid="autoscale-resume">{resumingAutoscale ? 'Turning on…' : 'Turn on'}</button
+					>
+				{/if}
+			</div>
+		{/if}
+
+		{#if autoscaleProblem}
+			<div class="problem" role="alert" data-testid="autoscale-problem">
+				<p>
+					<strong>Autoscaling was not turned on: {autoscaleProblem.title}</strong>
+					{#if autoscaleProblem.detail}<span class="detail">{autoscaleProblem.detail}</span>{/if}
+				</p>
+				<button type="button" class="dismiss" aria-label="Dismiss the autoscaling problem of {summary.name}" onclick={() => ondismissautoscale?.()}>
+					<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+						<path d="m3.5 3.5 9 9m0-9-9 9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+					</svg>
+				</button>
+			</div>
+		{/if}
 
 		<p class="foot">
 			<span class="id" title="The id of the integration">{summary.id}</span>
@@ -458,6 +564,75 @@
 		color: var(--ink-2);
 		cursor: progress;
 		border-style: dashed;
+	}
+
+	/* Not allowed for this role: dashed and quiet, the reason in its title. */
+	.command[data-denied] {
+		color: var(--ink-2);
+		cursor: not-allowed;
+		border-style: dashed;
+	}
+
+	.auto {
+		position: relative;
+		z-index: 1;
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 2px 8px;
+		font-size: 0.76rem;
+		color: var(--ink-2);
+		font-variant-numeric: tabular-nums;
+	}
+
+	.auto-word {
+		padding: 0 5px;
+		font-weight: 650;
+		color: var(--ink);
+		border: 1px solid var(--line-strong);
+		border-radius: 4px;
+	}
+
+	.auto.off {
+		padding: 2px 6px;
+		color: var(--ink);
+		background: var(--warn-wash);
+		border-left: 2px solid var(--warn);
+	}
+
+	.warning {
+		flex-direction: column;
+		background: var(--warn-wash);
+		border-color: color-mix(in srgb, var(--warn) 60%, var(--line));
+	}
+
+	.warning-actions {
+		display: flex;
+		gap: 6px;
+	}
+
+	.words {
+		display: flex;
+		flex: 1;
+		flex-direction: column;
+		gap: 2px;
+		min-width: 0;
+		overflow-wrap: anywhere;
+	}
+
+	.small-btn {
+		height: 1.5rem;
+		padding: 0 8px;
+		font-size: 0.76rem;
+		font-weight: 600;
+		background: var(--raised);
+		border: 1px solid var(--line-strong);
+		border-radius: 4px;
+		cursor: pointer;
+	}
+
+	.small-btn:hover {
+		border-color: var(--ink-2);
 	}
 
 	.turn {

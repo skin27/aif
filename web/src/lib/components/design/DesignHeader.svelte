@@ -1,5 +1,7 @@
 <script lang="ts">
 	import ApprovalIndicator from '#lib/components/assistant/ApprovalIndicator.svelte';
+	import SentinelPanel from '#lib/components/SentinelPanel.svelte';
+	import UserMenu from '#lib/components/UserMenu.svelte';
 	import { getDesign, getFleet } from '#lib/stores/context.ts';
 
 	// The top of the design view: where you are (breadcrumbs), which revision
@@ -89,6 +91,7 @@
 	</div>
 
 	<ApprovalIndicator />
+	<SentinelPanel />
 
 	<p class="link" data-connection={fleet.connection} data-testid="connection">
 		<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
@@ -102,6 +105,8 @@
 		</svg>
 		{fleet.connection === 'live' ? 'Live' : fleet.connection === 'connecting' ? 'Connecting' : 'Reconnecting'}
 	</p>
+
+	<UserMenu />
 </header>
 
 <style>
