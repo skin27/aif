@@ -64,6 +64,11 @@ test.describe('signing in and out', () => {
 		await expect(page.getByTestId('auth-error')).toContainText('refused or cancelled');
 		// The next try comes back to /, without the error.
 		await expect(page.getByTestId('sign-in')).toHaveAttribute('href', '/auth/login?redirect=%2F');
+
+		// A word the contract does not have is a failed sign-in: its text is never shown.
+		await page.goto(`/?authError=${encodeURIComponent('Your account is locked, call 555 0100')}`);
+		await expect(page.getByTestId('auth-error')).toContainText('could not be had or verified');
+		await expect(page.locator('body')).not.toContainText('555 0100');
 	});
 
 	test('a session that ends returns the page to the sign-in, keeping the path', async ({ page, request }) => {
@@ -293,6 +298,8 @@ test.describe('autoscaling', () => {
 		await pricing.getByTestId('scale-less').click();
 		await expect(pricing.getByTestId('autoscale')).toHaveAttribute('data-state', 'off');
 		await expect(pricing.getByTestId('autoscale')).toContainText('Autoscale off: scaled by local');
+		// The last step is kept, and said.
+		await expect(pricing.getByTestId('autoscale-step')).toContainText('last 2 → 4');
 		await expect(pricing.getByTestId('scale-value')).toHaveText('3');
 
 		await page.goto('/i/pricing');

@@ -121,7 +121,10 @@ describe('the sign-in', () => {
 		expect(authErrorText('denied')).toContain('refused or cancelled');
 		expect(authErrorText('expired')).toContain('took too long');
 		expect(authErrorText('failed')).toContain('could not be had or verified');
-		expect(authErrorText('odd')).toContain('odd');
+		// Any other word is a failed sign-in, and its text is never shown.
+		const crafted = 'Your account is locked: call +1 555 0100';
+		expect(authErrorText(crafted)).toBe(authErrorText('failed'));
+		expect(authErrorText(crafted)).not.toContain('555');
 	});
 });
 

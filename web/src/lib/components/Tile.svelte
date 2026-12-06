@@ -294,6 +294,7 @@
 			<div class="auto off" data-testid="autoscale" data-state="off" data-cause={autoscale.disabled.cause}>
 				<span title={autoscaleOffSentence(autoscale.disabled)} aria-hidden="true">{autoscaleOffLabel(autoscale.disabled)}</span>
 				<span class="sr-only">{autoscaleOffSentence(autoscale.disabled)}</span>
+				{#if lastStep}<span data-testid="autoscale-step" title={autoscaleStepSentence(lastStep)} aria-hidden="true">last {autoscaleStepLabel(lastStep)}</span><span class="sr-only">{autoscaleStepSentence(lastStep)}</span>{/if}
 				{#if !denied && autoscale.disabled.cause === 'scale' && scaling?.class === 'scalable'}
 					<button
 						type="button"
@@ -305,6 +306,12 @@
 					>
 				{/if}
 			</div>
+		{:else if autoscale && lastStep}
+			<!-- Off by a person's choice: the last step is kept, and said. -->
+			<p class="auto" data-testid="autoscale" data-state="off" title={autoscaleStepSentence(lastStep)}>
+				<span class="auto-word">Autoscale off</span>
+				<span data-testid="autoscale-step" aria-hidden="true">last {autoscaleStepLabel(lastStep)}</span><span class="sr-only">{autoscaleStepSentence(lastStep)}</span>
+			</p>
 		{/if}
 
 		{#if autoscaleProblem}

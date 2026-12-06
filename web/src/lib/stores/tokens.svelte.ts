@@ -64,6 +64,8 @@ export class TokensStore {
 	/** Reads the tokens of `user` (one's own when undefined). */
 	async load(user: string | undefined = this.user): Promise<void> {
 		const generation = ++this.#generation;
+		// Another user's list: the value shown once goes, and never comes back.
+		if (user !== this.user) this.created = undefined;
 		this.user = user;
 		try {
 			const { tokens } = await this.#api.listTokens(user ? { user } : undefined);
@@ -86,7 +88,10 @@ export class TokensStore {
 			this.created = made;
 			// Listed without its value: the list never holds one.
 			const { token: _value, ...listed } = made;
-			if (!this.user) this.tokens = [listed, ...this.tokens.filter((token) => token.id !== listed.id)];
+			// Listed when the list is the caller's: their own, or an admin's own id asked for by name.
+			if (this.user === undefined || this.user === listed.user.id) {
+				this.tokens = [listed, ...this.tokens.filter((token) => token.id !== listed.id)];
+			}
 			return undefined;
 		} catch (error) {
 			return problemOf(error, 'The token was not made');

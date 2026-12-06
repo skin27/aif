@@ -6,6 +6,10 @@
 // uses no hook of the mock and changes nothing.
 
 import { expect, test } from '@playwright/test';
+import process from 'node:process';
+
+// The integration whose page is opened, as for design-core.spec.ts.
+const id = process.env.AIF_E2E_DESIGN_INTEGRATION ?? 'orders';
 
 type SessionInfo = {
 	mode: 'open' | 'oidc';
@@ -22,7 +26,8 @@ test('the page shows the session GET /api/session reports, in either mode', asyn
 	expect(['open', 'oidc']).toContain(session.mode);
 	expect(Array.isArray(session.roles)).toBe(true);
 
-	await page.goto('/i/orders?tab=notes');
+	const path = `/i/${encodeURIComponent(id)}?tab=notes`;
+	await page.goto(path);
 
 	if (session.authenticated) {
 		// Open mode (or a session this context holds): the app, with who it is.
@@ -35,7 +40,7 @@ test('the page shows the session GET /api/session reports, in either mode', asyn
 		expect(session.roles).toEqual([]);
 		const signIn = page.getByTestId('sign-in');
 		await expect(signIn).toBeVisible();
-		await expect(signIn).toHaveAttribute('href', '/auth/login?redirect=%2Fi%2Forders%3Ftab%3Dnotes');
+		await expect(signIn).toHaveAttribute('href', `/auth/login?redirect=${encodeURIComponent(path)}`);
 		// The API agrees: nothing but the session without credentials.
 		const refused = await request.get('/api/integrations');
 		expect(refused.status()).toBe(401);

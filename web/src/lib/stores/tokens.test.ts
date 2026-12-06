@@ -59,6 +59,24 @@ describe('a new token', () => {
 		expect(JSON.stringify(store.tokens)).not.toContain('aif_pat_secret');
 	});
 
+	it("is listed on an admin's list of their own id too", async () => {
+		const store = new TokensStore(api());
+		await store.load('ann');
+		await store.create({ name: 'mine', roles: ['viewer'], expiresInDays: 1 });
+		expect(store.tokens.map((token) => token.id)).toEqual(['new']);
+	});
+
+	it("goes when another user's list is shown, and does not come back with one's own", async () => {
+		const store = new TokensStore(api());
+		await store.load();
+		await store.create({ name: 'x', roles: ['viewer'], expiresInDays: 1 });
+		expect(store.created?.token).toBe('aif_pat_secret');
+		await store.load('*');
+		expect(store.created).toBeUndefined();
+		await store.load();
+		expect(store.created).toBeUndefined();
+	});
+
 	it('refused for a role one lacks: the problem names the field', async () => {
 		const calls = api();
 		calls.createToken.mockRejectedValueOnce(

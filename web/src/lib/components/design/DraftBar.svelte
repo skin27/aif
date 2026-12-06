@@ -154,6 +154,8 @@
 					maxlength="500"
 					placeholder="What changed (optional)"
 					bind:value={message}
+					disabled={Boolean(denied)}
+					title={denied}
 					data-testid="save-message"
 				/>
 				<button

@@ -43,7 +43,7 @@
 		<section class="box" aria-labelledby="signin-title">
 			<h2 id="signin-title">Sign in</h2>
 			{#if authError}
-				<p class="problem" role="alert" data-testid="auth-error" data-error={authError}>{authErrorText(authError)}</p>
+				<p class="problem" role="alert" data-testid="auth-error" data-error={authError === 'denied' || authError === 'expired' ? authError : 'failed'}>{authErrorText(authError)}</p>
 			{:else if session.ended}
 				<p class="notice" role="status" data-testid="session-ended">Your session ended. Sign in again to go on where you were.</p>
 			{/if}

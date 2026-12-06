@@ -114,8 +114,15 @@
 
 	// --- whose (an admin) ---------------------------------------------------
 
-	let choice = $state<'mine' | 'everyone' | 'user'>(untrack(() => (whose === '*' ? 'everyone' : whose ? 'user' : 'mine')));
-	let userId = $state(untrack(() => (whose && whose !== '*' ? whose : '')));
+	let choice = $state<'mine' | 'everyone' | 'user'>('mine');
+	let userId = $state('');
+
+	// The choice follows the URL: Back, Forward and links included.
+	$effect(() => {
+		const user = whose;
+		choice = user === '*' ? 'everyone' : user ? 'user' : 'mine';
+		userId = user && user !== '*' ? user : '';
+	});
 
 	function showWhose(event: SubmitEvent) {
 		event.preventDefault();

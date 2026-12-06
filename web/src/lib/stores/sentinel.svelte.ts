@@ -53,6 +53,8 @@ export class SentinelStore {
 	saving = $state(false);
 
 	readonly #api: SentinelApi;
+	/** How many `sentinel.updated` events arrived: an answer older than the last one is dropped. */
+	#events = 0;
 
 	constructor(api: SentinelApi) {
 		this.#api = api;
@@ -62,7 +64,9 @@ export class SentinelStore {
 	connect(stream: SentinelStream): () => void {
 		const stops = [
 			stream.subscribe('sentinel.updated', (data) => {
-				if (isStatus(data)) this.take(data);
+				if (!isStatus(data)) return;
+				this.#events += 1;
+				this.take(data);
 			}),
 			// A (re)connection: what happened meanwhile was not told.
 			stream.subscribe('fleet.snapshot', () => void this.load())
@@ -70,9 +74,19 @@ export class SentinelStore {
 		return () => stops.forEach((stop) => stop());
 	}
 
+	/**
+	 * Takes the status an HTTP answer carries, unless `sentinel.updated` told
+	 * of the sentinel after the request went out: that event is newer than
+	 * the answer (a run that ends at once can end before its 202 arrives).
+	 */
+	#answer(status: SentinelStatus, eventsBefore: number): void {
+		if (this.#events === eventsBefore) this.take(status);
+	}
+
 	async load(): Promise<void> {
+		const before = this.#events;
 		try {
-			this.take(await this.#api.getSentinel());
+			this.#answer(await this.#api.getSentinel(), before);
 			this.problem = undefined;
 		} catch (error) {
 			this.problem = problemOf(error, 'The sentinel cannot be read');
@@ -88,8 +102,9 @@ export class SentinelStore {
 		if (this.starting) return;
 		this.starting = true;
 		this.actionProblem = undefined;
+		const before = this.#events;
 		try {
-			this.take(await this.#api.runSentinel());
+			this.#answer(await this.#api.runSentinel(), before);
 		} catch (error) {
 			this.actionProblem = problemOf(error, 'The sentinel did not start');
 		} finally {
@@ -102,8 +117,9 @@ export class SentinelStore {
 		if (this.saving) return { title: 'Settings are being saved', status: 0 };
 		this.saving = true;
 		this.actionProblem = undefined;
+		const before = this.#events;
 		try {
-			this.take(await this.#api.setSentinel({ enabled, intervalMinutes }));
+			this.#answer(await this.#api.setSentinel({ enabled, intervalMinutes }), before);
 			return undefined;
 		} catch (error) {
 			const problem = problemOf(error, 'The settings were not saved');

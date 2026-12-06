@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../api/client.ts';
 import type { SentinelStatus } from '../api/types.ts';
-import { fakeEventSources } from '../testing.ts';
+import { deferred, fakeEventSources } from '../testing.ts';
 import { FleetStore } from './fleet.svelte.ts';
 import { SentinelStore, validateInterval } from './sentinel.svelte.ts';
 
@@ -9,9 +9,11 @@ const OFF: SentinelStatus = { enabled: false, intervalMinutes: 15, running: fals
 
 function api(status: SentinelStatus = OFF) {
 	return {
-		getSentinel: vi.fn(async () => status),
-		setSentinel: vi.fn(async (body: { enabled: boolean; intervalMinutes: number }) => ({ ...status, ...body, nextRunAt: '2026-12-06T10:15:00Z' })),
-		runSentinel: vi.fn(async () => ({ ...status, running: true, lastRunAt: '2026-12-06T10:00:00Z' }))
+		getSentinel: vi.fn(async (): Promise<SentinelStatus> => status),
+		setSentinel: vi.fn(
+			async (body: { enabled: boolean; intervalMinutes: number }): Promise<SentinelStatus> => ({ ...status, ...body, nextRunAt: '2026-12-06T10:15:00Z' })
+		),
+		runSentinel: vi.fn(async (): Promise<SentinelStatus> => ({ ...status, running: true, lastRunAt: '2026-12-06T10:00:00Z' }))
 	};
 }
 
@@ -78,6 +80,56 @@ describe('the sentinel', () => {
 		calls.setSentinel.mockRejectedValueOnce(new ApiError({ title: 'Forbidden', status: 403, code: 'forbidden', detail: 'needs the role admin' }));
 		expect(await store.save(false, 30)).toMatchObject({ status: 403 });
 		expect(store.actionProblem?.detail).toBe('needs the role admin');
+	});
+
+	describe('an answer and an event that cross', () => {
+		function wired() {
+			const answer = deferred<SentinelStatus>();
+			const calls = api();
+			calls.runSentinel.mockImplementationOnce(() => answer.promise);
+			calls.getSentinel.mockImplementation(() => answer.promise);
+			const store = new SentinelStore(calls);
+			const streams = fakeEventSources();
+			const fleet = new FleetStore({ eventSource: streams.open });
+			store.connect(fleet);
+			fleet.connect();
+			return { store, answer, streams, fleet };
+		}
+		const ENDED: SentinelStatus = { ...OFF, lastRunAt: '2026-12-06T10:00:00Z', lastOutcome: { result: 'idle', integrations: [], notes: 0, changes: [] } };
+		const STARTED: SentinelStatus = { ...OFF, running: true, lastRunAt: '2026-12-06T10:00:00Z' };
+
+		it('a run that ends before its 202 arrives: the end stays, Run now is offered again', async () => {
+			const { store, answer, streams, fleet } = wired();
+			const running = store.run();
+			streams.latest.emit('sentinel.updated', STARTED);
+			streams.latest.emit('sentinel.updated', ENDED);
+			answer.resolve(STARTED);
+			await running;
+			expect(store.status).toEqual(ENDED);
+			expect(store.starting).toBe(false);
+			fleet.disconnect();
+		});
+
+		it('the 202 first, then the end: the end is taken', async () => {
+			const { store, answer, streams, fleet } = wired();
+			const running = store.run();
+			answer.resolve(STARTED);
+			await running;
+			expect(store.status).toEqual(STARTED);
+			streams.latest.emit('sentinel.updated', ENDED);
+			expect(store.status).toEqual(ENDED);
+			fleet.disconnect();
+		});
+
+		it('a read after a reconnect that answers after an event: the event stays', async () => {
+			const { store, answer, streams, fleet } = wired();
+			const reading = store.load();
+			streams.latest.emit('sentinel.updated', ENDED);
+			answer.resolve(STARTED);
+			await reading;
+			expect(store.status).toEqual(ENDED);
+			fleet.disconnect();
+		});
 	});
 
 	it('checks the interval as typed: 5 to 1440 minutes', () => {

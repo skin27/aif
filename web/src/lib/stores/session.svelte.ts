@@ -46,17 +46,19 @@ export function returnPath(location: Pick<Location, 'pathname' | 'search'>): str
 	return location.pathname + (search ? `?${search}` : '');
 }
 
-/** What `?authError=` says, in words. */
+/**
+ * What `?authError=` says, in words. Only the contract's words have a
+ * message; anything else is a failed sign-in, and its text is never shown:
+ * a crafted link must not put its words on this page.
+ */
 export function authErrorText(word: string): string {
 	switch (word) {
 		case 'denied':
 			return 'The sign-in was refused or cancelled at the identity provider.';
 		case 'expired':
 			return 'The sign-in took too long or did not match. Sign in again.';
-		case 'failed':
-			return "The identity provider's answer could not be had or verified. Try again, or ask an admin.";
 		default:
-			return `The sign-in did not work (${word}).`;
+			return "The sign-in did not work: the identity provider's answer could not be had or verified. Try again, or ask an admin.";
 	}
 }
 

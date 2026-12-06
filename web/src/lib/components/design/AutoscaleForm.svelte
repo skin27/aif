@@ -39,7 +39,12 @@
 	let cooldownTyped = $state<string>();
 	let tried = $state(false);
 	let refused = $state.raw<{ target?: string; cooldown?: string; form?: string }>({});
-	let done = $state<string>();
+	/** What was saved here last, said until the Factory says otherwise. */
+	let done = $state<{ on: boolean; text: string }>();
+	// Said only while it is still true: the stream may show autoscaling turned off since (a scale by hand).
+	const doneText = $derived(
+		done && autoscale && autoscale.enabled === done.on && !autoscale.disabled ? done.text : ''
+	);
 	let targetInput: HTMLInputElement | undefined = $state();
 	let cooldownInput: HTMLInputElement | undefined = $state();
 
@@ -83,7 +88,7 @@
 		enabledTyped = undefined;
 		targetTyped = undefined;
 		cooldownTyped = undefined;
-		done = on ? 'Autoscaling is on.' : 'Autoscaling is off.';
+		done = { on, text: on ? 'Autoscaling is on.' : 'Autoscaling is off.' };
 		return true;
 	}
 
@@ -211,7 +216,7 @@
 							aria-busy={busy ? 'true' : undefined}
 							data-testid="autoscale-save">{busy ? 'Saving…' : 'Save autoscaling'}</button
 						>
-						<span class="done" role="status" data-testid="autoscale-done">{done ?? ''}</span>
+						<span class="done" role="status" data-testid="autoscale-done">{doneText}</span>
 					</div>
 				{/if}
 			</form>
