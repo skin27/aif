@@ -131,6 +131,8 @@ function unknown(value: unknown, schema: Schema, at: string): string[] {
 	if (typeof value !== 'object' || value === null) return [];
 	const allowed = propertiesOf(schema);
 	const extra = s.additionalProperties;
+	// `additionalProperties: true` (MCP's messages): anything goes inside.
+	if (extra === true) return [];
 	return Object.entries(value).flatMap(([name, inner]) =>
 		name in allowed
 			? unknown(inner, allowed[name]!, `${at}.${name}`)
@@ -146,7 +148,7 @@ let mock: ReturnType<typeof createMock>;
 let base: string;
 
 beforeAll(async () => {
-	mock = createMock({ tickMs: 20, deltaMs: 60, transitionMs: 40, rolloutStepMs: 60, turnDelayMs: 1 });
+	mock = createMock({ tickMs: 20, deltaMs: 60, transitionMs: 40, rolloutStepMs: 60, turnDelayMs: 1, autoscaleMs: 120, sentinelRunMs: 60 });
 	base = (await mock.listen()).url;
 });
 
@@ -231,7 +233,16 @@ describe('the contract', () => {
 			'/api/integrations/{id}/stats',
 			'/api/integrations/{id}/stop',
 			'/api/integrations/{id}/versions',
-			'/api/integrations/{id}/versions/{version}'
+			'/api/integrations/{id}/versions/{version}',
+			'/api/sentinel',
+			'/api/sentinel/run',
+			'/api/session',
+			'/api/tokens',
+			'/api/tokens/{tokenId}',
+			'/auth/callback',
+			'/auth/login',
+			'/auth/logout',
+			'/mcp'
 		]);
 	});
 });
@@ -1203,10 +1214,11 @@ describe('slice 4: the mock answers with the shapes of the contract', () => {
 		const { integrations } = (await call('GET', '/api/integrations')).body as { integrations: Summary[] };
 		const byId = new Map(integrations.map((summary) => [summary.id, summary]));
 
-		expect(byId.get('ticker')?.scaling).toEqual({ class: 'singleton', reason: 'flow main, source tick (timer)', minReplicas: 1, maxReplicas: 1 });
+		const off = { enabled: false, targetInFlight: 10, cooldownSeconds: 60 };
+		expect(byId.get('ticker')?.scaling).toEqual({ class: 'singleton', reason: 'flow main, source tick (timer)', minReplicas: 1, maxReplicas: 1, autoscale: off });
 		// examples/orders.dil starts with a timer: a singleton too.
-		expect(byId.get('orders')?.scaling).toEqual({ class: 'singleton', reason: 'flow intake, source tick (timer)', minReplicas: 1, maxReplicas: 1 });
-		expect(byId.get('pricing')?.scaling).toEqual({ class: 'scalable', minReplicas: 1, maxReplicas: 5 });
+		expect(byId.get('orders')?.scaling).toEqual({ class: 'singleton', reason: 'flow intake, source tick (timer)', minReplicas: 1, maxReplicas: 1, autoscale: off });
+		expect(byId.get('pricing')?.scaling).toEqual({ class: 'scalable', minReplicas: 1, maxReplicas: 5, autoscale: off });
 		expect(integrations.filter((summary) => summary.scaling.class === 'scalable').map((summary) => summary.id)).toEqual(['pricing']);
 		expect(byId.get('pricing')?.replicas).toEqual({ desired: 2, ready: 2, wanted: 2 });
 		expect(byId.get('invoices')?.replicas).toEqual({ desired: 0, ready: 0, wanted: 1 });
@@ -1463,5 +1475,432 @@ describe('slice 4: the mock answers with the shapes of the contract', () => {
 		const refused = await turn(id, 'scale orders to 3');
 		expect(refused.events.some((event) => event.event === 'change.created')).toBe(false);
 		expect(refused.events.filter((event) => event.event === 'text.delta').map((event) => event.data.text).join('')).toContain('singleton');
+	});
+});
+
+// --- slice 6: users, roles, tokens, attribution, autoscaling, the sentinel ---
+
+/** A call with credentials: a session cookie or a bearer token, and any header. */
+async function callWith(credentials: { cookie?: string; token?: string; headers?: Record<string, string> }, method: string, route: string, body?: unknown) {
+	const headers: Record<string, string> = { ...(credentials.headers ?? {}) };
+	if (body !== undefined) headers['Content-Type'] = 'application/json';
+	if (credentials.cookie) headers.Cookie = credentials.cookie;
+	if (credentials.token) headers.Authorization = `Bearer ${credentials.token}`;
+	const response = await fetch(base + route, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), redirect: 'manual' });
+	const type = response.headers.get('content-type') ?? '';
+	return {
+		status: response.status,
+		headers: response.headers,
+		body: type.includes('json') ? ((await response.json()) as Record<string, unknown>) : await response.text()
+	};
+}
+
+/** Signs in through /auth/login as a user with a role; answers the session cookie. */
+async function signIn(id: string, role: string, name = id): Promise<string> {
+	await call('POST', '/__mock/auth', { mode: 'oidc', signInAs: { id, name, roles: [role] } });
+	const login = await callWith({}, 'GET', '/auth/login?redirect=%2Fi%2Forders');
+	expect(login.status).toBe(302);
+	expect(login.headers.get('location')).toBe('/i/orders');
+	const cookie = login.headers.get('set-cookie') ?? '';
+	expect(cookie).toMatch(/^aif_session=[^;]+; HttpOnly; SameSite=Lax; Path=\//);
+	return cookie.split(';')[0]!;
+}
+
+async function makeToken(credentials: { cookie?: string }, roles: string[], name = 'script') {
+	const made = await callWith(credentials, 'POST', '/api/tokens', { name, roles, expiresInDays: 30 });
+	expect(made.status).toBe(201);
+	expect(check(made.body, 'CreatedToken')).toEqual([]);
+	return made.body as { id: string; token: string; roles: string[] };
+}
+
+describe('slice 6: sessions and roles', () => {
+	it('open mode: the user local with every role; a token is its own', async () => {
+		await call('POST', '/__mock/reset');
+		const session = await call('GET', '/api/session');
+		expect(session.status).toBe(200);
+		expect(check(session.body, 'SessionInfo')).toEqual([]);
+		expect(session.body).toEqual({ mode: 'open', authenticated: true, user: { id: 'local', name: 'local' }, roles: ['viewer', 'operator', 'approver', 'admin'] });
+		expect((await callWith({}, 'GET', '/auth/login')).status).toBe(404);
+
+		const token = await makeToken({}, ['viewer']);
+		expect(token.roles).toEqual(['viewer']);
+		const asToken = await callWith({ token: token.token }, 'GET', '/api/session');
+		expect(asToken.body).toMatchObject({ mode: 'open', authenticated: true, roles: ['viewer'], expiresAt: expect.any(String) });
+		const refused = await callWith({ token: token.token }, 'POST', '/api/integrations/ticker/stop');
+		expect(refused.status).toBe(403);
+		expect(check(refused.body, 'Problem')).toEqual([]);
+		expect(refused.body).toMatchObject({ code: 'forbidden', detail: expect.stringContaining('operator') });
+	});
+
+	it('oidc mode: 401 without a session, sign-in through /auth/login, roles completed, 403 naming the role, sign-out', async () => {
+		await call('POST', '/__mock/reset');
+		await call('POST', '/__mock/auth', { mode: 'oidc' });
+
+		expect((await call('GET', '/api/session')).body).toEqual({ mode: 'oidc', authenticated: false, roles: [] });
+		expect((await call('GET', '/api/health')).status).toBe(200);
+		const refused = await callWith({}, 'GET', '/api/integrations');
+		expect(refused.status).toBe(401);
+		expect(check(refused.body, 'Problem')).toEqual([]);
+		expect(refused.body).toMatchObject({ code: 'unauthenticated' });
+		expect(refused.headers.get('www-authenticate')).toBe('Bearer realm="aif"');
+		expect((await callWith({}, 'GET', '/api/events')).status).toBe(401);
+
+		const cookie = await signIn('ann', 'approver', 'Ann Example');
+		const session = await callWith({ cookie }, 'GET', '/api/session');
+		expect(check(session.body, 'SessionInfo')).toEqual([]);
+		expect(session.body).toMatchObject({
+			mode: 'oidc',
+			authenticated: true,
+			user: { id: 'ann', name: 'Ann Example' },
+			roles: ['viewer', 'operator', 'approver'],
+			expiresAt: expect.any(String)
+		});
+		expect((await callWith({ cookie }, 'GET', '/api/integrations')).status).toBe(200);
+		const admin = await callWith({ cookie }, 'PUT', '/api/sentinel', { enabled: true, intervalMinutes: 15 });
+		expect(admin.status).toBe(403);
+		expect(admin.body).toMatchObject({ code: 'forbidden', detail: expect.stringContaining('admin') });
+
+		const out = await callWith({ cookie }, 'POST', '/auth/logout');
+		expect(out.status).toBe(204);
+		expect(out.headers.get('set-cookie')).toContain('Max-Age=0');
+		expect((await callWith({ cookie }, 'GET', '/api/session')).body).toMatchObject({ authenticated: false });
+		expect((await callWith({ cookie }, 'GET', '/api/integrations')).status).toBe(401);
+	});
+
+	it('the sign-in: a redirect that is not a path of the app is /; a refusal comes back as ?authError=; the issuer page', async () => {
+		await call('POST', '/__mock/reset');
+		await call('POST', '/__mock/auth', { mode: 'oidc', signInAs: { id: 'bob', roles: ['viewer'] } });
+		for (const redirect of ['//evil.example', 'https://evil.example', '/\\evil']) {
+			const login = await callWith({}, 'GET', `/auth/login?redirect=${encodeURIComponent(redirect)}`);
+			expect(login.headers.get('location'), redirect).toBe('/');
+		}
+		await call('POST', '/__mock/auth', { nextError: 'denied' });
+		expect((await callWith({}, 'GET', '/auth/login?redirect=%2F')).headers.get('location')).toBe('/?authError=denied');
+
+		await call('POST', '/__mock/auth', { signInAs: null });
+		const toIssuer = await callWith({}, 'GET', '/auth/login?redirect=%2Ftokens');
+		expect(toIssuer.headers.get('location')).toBe('/__mock/issuer?redirect=%2Ftokens');
+		const page = await callWith({}, 'GET', '/__mock/issuer?redirect=%2Ftokens');
+		expect(page.body).toContain('Mock identity provider');
+		const submit = await callWith({}, 'GET', '/__mock/issuer/submit?redirect=%2Ftokens&id=cy&name=Cy&role=viewer&action=signin');
+		const callback = await callWith({}, 'GET', submit.headers.get('location') ?? '');
+		expect(callback.status).toBe(302);
+		expect(callback.headers.get('location')).toBe('/tokens');
+		const cookie = (callback.headers.get('set-cookie') ?? '').split(';')[0]!;
+		expect((await callWith({ cookie }, 'GET', '/api/session')).body).toMatchObject({ user: { id: 'cy', name: 'Cy' }, roles: ['viewer'] });
+		const cancelled = await callWith({}, 'GET', '/__mock/issuer/submit?redirect=%2F&action=cancel');
+		expect((await callWith({}, 'GET', cancelled.headers.get('location') ?? '')).headers.get('location')).toBe('/?authError=denied');
+	});
+
+	it('a session that ends closes its stream, and the next request gets 401', async () => {
+		await call('POST', '/__mock/reset');
+		const cookie = await signIn('ann', 'viewer');
+		const abort = new AbortController();
+		const stream = await fetch(`${base}/api/events`, { headers: { Cookie: cookie }, signal: abort.signal });
+		expect(stream.status).toBe(200);
+		const reading = (async () => {
+			try {
+				for await (const _chunk of stream.body as unknown as AsyncIterable<Uint8Array>) {
+					// read until it closes
+				}
+				return 'closed';
+			} catch {
+				return 'closed';
+			}
+		})();
+		await call('POST', '/__mock/auth', { endSessions: true });
+		expect(await Promise.race([reading, new Promise((resolve) => setTimeout(() => resolve('open'), 2000))])).toBe('closed');
+		abort.abort();
+		expect((await callWith({ cookie }, 'GET', '/api/integrations')).status).toBe(401);
+	});
+});
+
+describe('slice 6: personal access tokens', () => {
+	it('made once with its value, listed without it, used, refused for roles one lacks and from a token, deleted', async () => {
+		await call('POST', '/__mock/reset');
+		const cookie = await signIn('ann', 'operator', 'Ann');
+		const made = await makeToken({ cookie }, ['operator'], 'deploy script');
+		expect(made.token).toMatch(/^aif_pat_[\x21-\x7e]{1,64}$/);
+		expect(made.roles).toEqual(['viewer', 'operator']);
+
+		const listed = await callWith({ cookie }, 'GET', '/api/tokens');
+		expect(check(listed.body, 'TokenList')).toEqual([]);
+		const tokens = (listed.body as { tokens: Record<string, unknown>[] }).tokens;
+		expect(tokens).toHaveLength(1);
+		expect(tokens[0]).toMatchObject({ id: made.id, name: 'deploy script', user: { id: 'ann', name: 'Ann' } });
+		expect(tokens[0]).not.toHaveProperty('token');
+		expect(tokens[0]).not.toHaveProperty('lastUsedAt');
+
+		expect((await callWith({ token: made.token }, 'GET', '/api/integrations')).status).toBe(200);
+		const used = (await callWith({ cookie }, 'GET', '/api/tokens')).body as { tokens: { lastUsedAt?: string }[] };
+		expect(used.tokens[0]?.lastUsedAt).toEqual(expect.any(String));
+
+		const tooMuch = await callWith({ cookie }, 'POST', '/api/tokens', { name: 'x', roles: ['approver'], expiresInDays: 1 });
+		expect(tooMuch.status).toBe(403);
+		expect(tooMuch.body).toMatchObject({ code: 'forbidden', field: 'roles' });
+		const fromToken = await callWith({ token: made.token }, 'POST', '/api/tokens', { name: 'x', roles: ['viewer'], expiresInDays: 1 });
+		expect(fromToken.status).toBe(403);
+		expect((await callWith({ cookie }, 'POST', '/api/tokens', { name: '', roles: ['viewer'], expiresInDays: 1 })).status).toBe(400);
+		expect((await callWith({ cookie }, 'POST', '/api/tokens', { name: 'x', roles: ['viewer'], expiresInDays: 366 })).status).toBe(400);
+
+		// Another user's token is not there to anyone but an admin; everyone's is an admin's to read.
+		const bob = await signIn('bob', 'operator');
+		expect((await callWith({ cookie: bob }, 'DELETE', `/api/tokens/${made.id}`)).status).toBe(404);
+		expect((await callWith({ cookie: bob }, 'GET', '/api/tokens?user=*')).status).toBe(403);
+		const admin = await signIn('ada', 'admin');
+		const everyone = await callWith({ cookie: admin }, 'GET', '/api/tokens?user=*');
+		expect((everyone.body as { tokens: unknown[] }).tokens).toHaveLength(1);
+		expect(((await callWith({ cookie: admin }, 'GET', '/api/tokens?user=ann')).body as { tokens: unknown[] }).tokens).toHaveLength(1);
+
+		expect((await callWith({ cookie }, 'DELETE', `/api/tokens/${made.id}`)).status).toBe(204);
+		const gone = await callWith({ token: made.token }, 'GET', '/api/integrations');
+		expect(gone.status).toBe(401);
+		expect(gone.headers.get('www-authenticate')).toBe('Bearer realm="aif", error="invalid_token"');
+		expect((await callWith({ token: made.token }, 'GET', '/api/session')).body).toMatchObject({ authenticated: false, roles: [] });
+	});
+});
+
+describe('slice 6: ownership and attribution', () => {
+	it("conversations belong to their owner: another user's is 404, an admin reads it and does not write to it", async () => {
+		await call('POST', '/__mock/reset');
+		const ann = await signIn('ann', 'operator', 'Ann');
+		const created = await callWith({ cookie: ann }, 'POST', '/api/chat/sessions');
+		expect(check(created.body, 'ChatSession')).toEqual([]);
+		expect(created.body).toMatchObject({ kind: 'user', owner: { id: 'ann', name: 'Ann' } });
+		const id = (created.body as { id: string }).id;
+
+		const bob = await signIn('bob', 'operator');
+		expect((await callWith({ cookie: bob }, 'GET', `/api/chat/sessions/${id}`)).status).toBe(404);
+		expect(((await callWith({ cookie: bob }, 'GET', '/api/chat/sessions')).body as { sessions: unknown[] }).sessions).toEqual([]);
+		expect((await callWith({ cookie: bob }, 'GET', '/api/chat/sessions?user=ann')).status).toBe(403);
+		expect((await callWith({ cookie: bob }, 'POST', `/api/chat/sessions/${id}/messages`, { text: 'hi' })).status).toBe(404);
+
+		const ada = await signIn('ada', 'admin');
+		expect((await callWith({ cookie: ada }, 'GET', `/api/chat/sessions/${id}`)).status).toBe(200);
+		const all = (await callWith({ cookie: ada }, 'GET', '/api/chat/sessions?user=*')).body as { sessions: { id: string }[] };
+		expect(all.sessions.map((session) => session.id)).toEqual([id]);
+		const write = await callWith({ cookie: ada }, 'POST', `/api/chat/sessions/${id}/messages`, { text: 'hi' });
+		expect(write.status).toBe(403);
+		expect(write.body).toMatchObject({ code: 'forbidden', detail: expect.stringContaining('owner') });
+		expect((await callWith({ cookie: ada }, 'DELETE', `/api/chat/sessions/${id}`)).status).toBe(403);
+	});
+
+	it('a change request says who proposed it and who decided it; an operator withdraws only their own; a token decides nothing', async () => {
+		await call('POST', '/__mock/reset');
+		const ann = await signIn('ann', 'operator', 'Ann');
+		const session = (await callWith({ cookie: ann }, 'POST', '/api/chat/sessions')).body as { id: string };
+		await fetch(`${base}/api/chat/sessions/${session.id}/messages`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json', Cookie: ann },
+			body: JSON.stringify({ text: 'stop ticker' })
+		}).then((response) => response.text());
+		const pending = (await callWith({ cookie: ann }, 'GET', '/api/changes?status=pending')).body as { changes: Record<string, unknown>[] };
+		const change = pending.changes[0] as { id: string; payloadHash: string };
+		expect(check(change, 'ChangeRequest')).toEqual([]);
+		expect(change).toMatchObject({ requestedBy: { kind: 'assistant', user: { id: 'ann', name: 'Ann' } }, sessionId: session.id });
+
+		const approveAsOperator = await callWith({ cookie: ann }, 'POST', `/api/changes/${change.id}/approve`, { payloadHash: change.payloadHash });
+		expect(approveAsOperator.status).toBe(403);
+		const bob = await signIn('bob', 'operator');
+		const notHis = await callWith({ cookie: bob }, 'POST', `/api/changes/${change.id}/reject`, {});
+		expect(notHis.status).toBe(403);
+		expect(notHis.body).toMatchObject({ code: 'forbidden', detail: expect.stringContaining('approver') });
+
+		await call('POST', '/__mock/auth', { mode: 'open' });
+		const token = await makeToken({}, ['approver']);
+		expect((await callWith({ token: token.token }, 'POST', `/api/changes/${change.id}/approve`, { payloadHash: change.payloadHash })).status).toBe(403);
+		await call('POST', '/__mock/auth', { mode: 'oidc' });
+
+		const withdrawn = await callWith({ cookie: ann }, 'POST', `/api/changes/${change.id}/reject`, { reason: 'not now' });
+		expect(withdrawn.status).toBe(200);
+		expect(check(withdrawn.body, 'ChangeRequest')).toEqual([]);
+		expect(withdrawn.body).toMatchObject({ status: 'rejected', decidedBy: { id: 'ann', name: 'Ann' } });
+	});
+
+	it('notes and versions say on whose behalf', async () => {
+		await call('POST', '/__mock/reset');
+		const ann = await signIn('ann', 'operator', 'Ann');
+		const note = await callWith({ cookie: ann }, 'PUT', '/api/integrations/orders/notes', { target: { flow: 'intake' }, markdown: 'Mine' });
+		expect(check(note.body, 'Note')).toEqual([]);
+		expect(note.body).toMatchObject({ author: 'human', by: 'Ann' });
+
+		await callWith({ cookie: ann }, 'POST', '/api/integrations/orders/draft/edits', {
+			edits: [{ op: 'setOption', flow: 'intake', step: 'tick', option: 'period', value: 2500 }]
+		});
+		const saved = await callWith({ cookie: ann }, 'POST', '/api/integrations/orders/draft/save', {});
+		expect(check(saved.body, 'VersionDetail')).toEqual([]);
+		expect(saved.body).toMatchObject({ author: 'human', by: { id: 'ann', name: 'Ann' } });
+		const list = (await callWith({ cookie: ann }, 'GET', '/api/integrations/orders/versions')).body as { versions: { by: object }[] };
+		expect(list.versions.map((version) => version.by)).toEqual([{ id: 'ann', name: 'Ann' }, { id: 'local', name: 'local' }]);
+	});
+});
+
+describe('slice 6: capabilities before deploy', () => {
+	it('versions and valid drafts list their capabilities and the ungrantable ones; the detail its grants', async () => {
+		await call('POST', '/__mock/reset');
+		const version = await call('GET', '/api/integrations/pricing/versions/2');
+		expect(check(version.body, 'VersionDetail')).toEqual([]);
+		expect(version.body).toMatchObject({ capabilities: [{ flow: 'main', step: 'receive', kind: 'net.listen', target: ':4080' }], ungrantable: [] });
+		const detail = await call('GET', '/api/integrations/pricing');
+		expect(detail.body).toMatchObject({ grants: [{ kind: 'net.listen', target: ':4080' }], sandboxed: true });
+
+		const source = ((await call('GET', '/api/integrations/orders/versions/1')).body as { source: string }).source;
+		const draft = await call('PUT', '/api/integrations/orders/draft', { source: `# posts to \${host}\n${source}` });
+		expect(check(draft.body, 'Draft')).toEqual([]);
+		expect(draft.body).toMatchObject({
+			validation: { valid: true },
+			ungrantable: [{ kind: 'net.connect', target: '${host}:443' }]
+		});
+	});
+
+	it('deploy and Play of a version the sandbox cannot grant answer 422 ungrantable with its capabilities', async () => {
+		await call('POST', '/__mock/reset');
+		const made = await call('POST', '/__mock/integrations/invoices/ungrantable-version', {});
+		expect(check(made.body, 'VersionDetail')).toEqual([]);
+		const number = (made.body as { number: number }).number;
+		expect(made.body).toMatchObject({ ungrantable: [{ kind: 'net.connect', target: '${host}:443' }] });
+
+		const refused = await call('POST', '/api/integrations/invoices/deploy', { version: number });
+		expect(refused.status).toBe(422);
+		expect(check(refused.body, 'Problem')).toEqual([]);
+		expect(refused.body).toMatchObject({ code: 'ungrantable', capabilities: [{ kind: 'net.connect', target: '${host}:443' }] });
+		expect((await call('GET', '/api/integrations/invoices')).body).toMatchObject({ version: 3 });
+
+		// A version made before slice 6 that needs one: Play refuses it.
+		await call('PUT', '/__mock/integrations/legacy', { name: 'Legacy', state: 'stopped', source: '# reaches ${host}\nflow main {}' });
+		const play = await call('POST', '/api/integrations/legacy/play');
+		expect(play.status).toBe(422);
+		expect(play.body).toMatchObject({ code: 'ungrantable' });
+	});
+});
+
+describe('slice 6: autoscaling', () => {
+	it('is set with the bounds, steps to what is in flight, and goes off when a person scales, saying who', async () => {
+		await call('POST', '/__mock/reset');
+		await call('POST', '/__mock/integrations/pricing/load', { inFlight: 35 });
+		const on = await call('PUT', '/api/integrations/pricing/scaling', {
+			minReplicas: 1,
+			maxReplicas: 5,
+			autoscale: { enabled: true, targetInFlight: 10, cooldownSeconds: 30 }
+		});
+		expect(on.status).toBe(200);
+		expect(check(on.body, 'IntegrationSummary')).toEqual([]);
+		expect(on.body).toMatchObject({ scaling: { autoscale: { enabled: true, targetInFlight: 10, cooldownSeconds: 30 } } });
+
+		await expect.poll(async () => (await detailOf('pricing')).replicas.wanted).toBe(4);
+		const stepped = (await call('GET', '/api/integrations/pricing')).body as { scaling: Record<string, unknown> };
+		expect(check(stepped, 'IntegrationDetail')).toEqual([]);
+		expect(stepped.scaling.lastAutoscale).toMatchObject({ from: 2, to: 4, reason: expect.stringContaining('target 10') });
+
+		const scaled = await call('POST', '/api/integrations/pricing/scale', { replicas: 4 });
+		expect(scaled.status).toBe(202);
+		expect(scaled.body).toMatchObject({
+			scaling: { autoscale: { enabled: false, disabled: { cause: 'scale', by: { id: 'local', name: 'local' } } }, lastAutoscale: { to: 4 } }
+		});
+
+		const again = await call('PUT', '/api/integrations/pricing/scaling', {
+			minReplicas: 1,
+			maxReplicas: 5,
+			autoscale: { enabled: true, targetInFlight: 10, cooldownSeconds: 30 }
+		});
+		expect((again.body as { scaling: { autoscale: object } }).scaling.autoscale).toEqual({ enabled: true, targetInFlight: 10, cooldownSeconds: 30 });
+	});
+
+	it('a singleton cannot enable it (409); settings out of bounds are 400 with their field', async () => {
+		await call('POST', '/__mock/reset');
+		const singleton = await call('PUT', '/api/integrations/ticker/scaling', {
+			minReplicas: 1,
+			maxReplicas: 1,
+			autoscale: { enabled: true, targetInFlight: 10, cooldownSeconds: 60 }
+		});
+		expect(singleton.status).toBe(409);
+		expect(singleton.body).toMatchObject({ code: 'singleton' });
+		const bad = await call('PUT', '/api/integrations/pricing/scaling', {
+			minReplicas: 1,
+			maxReplicas: 5,
+			autoscale: { enabled: true, targetInFlight: 10, cooldownSeconds: 5 }
+		});
+		expect(bad.status).toBe(400);
+		expect(bad.body).toMatchObject({ field: 'autoscale.cooldownSeconds' });
+	});
+});
+
+describe('slice 6: the sentinel', () => {
+	it('is off by default; an admin sets it; an operator runs it now; the run is told on the stream and kept as a conversation', async () => {
+		await call('POST', '/__mock/reset');
+		const first = await call('GET', '/api/sentinel');
+		expect(check(first.body, 'SentinelStatus')).toEqual([]);
+		expect(first.body).toEqual({ enabled: false, intervalMinutes: 15, running: false });
+
+		const set = await call('PUT', '/api/sentinel', { enabled: true, intervalMinutes: 30 });
+		expect(check(set.body, 'SentinelStatus')).toEqual([]);
+		expect(set.body).toMatchObject({ enabled: true, intervalMinutes: 30, nextRunAt: expect.any(String) });
+		expect((await call('PUT', '/api/sentinel', { enabled: true, intervalMinutes: 2 })).status).toBe(400);
+
+		const told = events((seen) => seen.filter((event) => event.event === 'sentinel.updated').length >= 2);
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		const run = await call('POST', '/api/sentinel/run');
+		expect(run.status).toBe(202);
+		expect(run.body).toMatchObject({ running: true, lastRunAt: expect.any(String) });
+		const updates = (await told).seen.filter((event) => event.event === 'sentinel.updated');
+		for (const update of updates) expect(check(update.data, 'SentinelStatus')).toEqual([]);
+		expect(updates.at(-1)?.data).toMatchObject({ running: false, lastOutcome: { result: 'triaged', integrations: ['edi-inbound', 'ledger-sync'] } });
+
+		const status = (await call('GET', '/api/sentinel')).body as { sessionId: string; lastOutcome: { notes: number; changes: string[] } };
+		expect(status.lastOutcome.notes).toBe(2);
+		expect(status.lastOutcome.changes).toHaveLength(1);
+		const conversation = await call('GET', `/api/chat/sessions/${status.sessionId}`);
+		expect(check(conversation.body, 'ChatSessionDetail')).toEqual([]);
+		expect(conversation.body).toMatchObject({ kind: 'sentinel', messages: [{ role: 'note' }, { role: 'assistant' }] });
+		expect(conversation.body).not.toHaveProperty('owner');
+		const runs = (await call('GET', '/api/chat/sessions?kind=sentinel')).body as { sessions: { id: string }[] };
+		expect(runs.sessions.map((session) => session.id)).toEqual([status.sessionId]);
+		const change = (await call('GET', `/api/changes/${status.lastOutcome.changes[0]}`)).body;
+		expect(change).toMatchObject({ kind: 'stop', integration: 'edi-inbound', requestedBy: { kind: 'sentinel' }, sessionId: status.sessionId });
+		const notes = (await call('GET', '/api/integrations/edi-inbound/notes')).body as { notes: object[] };
+		expect(notes.notes).toEqual([expect.objectContaining({ author: 'ai', by: 'sentinel' })]);
+
+		// Without the assistant, Run now is refused and nothing runs.
+		await call('POST', '/__mock/assistant', { available: false });
+		expect((await call('POST', '/api/sentinel/run')).status).toBe(503);
+	});
+});
+
+describe('slice 6: the MCP endpoint', () => {
+	async function mcp(token: string | undefined, message: unknown, headers: Record<string, string> = {}) {
+		return callWith({ token, headers: { 'Content-Type': 'application/json', ...headers } }, 'POST', '/mcp', message);
+	}
+
+	it("takes a token only; lists the tools the token's roles allow; a mutate tool makes a change request of kind mcp", async () => {
+		await call('POST', '/__mock/reset');
+		expect((await mcp(undefined, { jsonrpc: '2.0', id: 1, method: 'tools/list' })).status).toBe(401);
+		const viewer = await makeToken({}, ['viewer']);
+		const operator = await makeToken({}, ['operator']);
+
+		const listed = await mcp(viewer.token, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
+		expect(listed.status).toBe(200);
+		expect(check(listed.body, 'McpMessage')).toEqual([]);
+		const tools = (listed.body as { result: { tools: { name: string; _meta: object }[] } }).result.tools;
+		expect(tools.map((tool) => tool.name)).toEqual(['fleet_list']);
+		expect(tools[0]?._meta).toEqual({ 'aif.dev/tier': 'read' });
+
+		const hidden = await mcp(viewer.token, { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'propose_scale', arguments: {} } });
+		expect(hidden.body).toMatchObject({ error: { code: -32602, message: 'unknown tool: propose_scale' } });
+
+		const proposed = await mcp(operator.token, {
+			jsonrpc: '2.0',
+			id: 3,
+			method: 'tools/call',
+			params: { name: 'propose_scale', arguments: { integration: 'pricing', replicas: 3 } }
+		});
+		const changeId = (proposed.body as { result: { structuredContent: { changeId: string } } }).result.structuredContent.changeId;
+		const change = (await call('GET', `/api/changes/${changeId}`)).body;
+		expect(check(change, 'ChangeRequest')).toEqual([]);
+		expect(change).toMatchObject({ kind: 'scale', requestedBy: { kind: 'mcp', user: { id: 'local' } } });
+		expect(change).not.toHaveProperty('sessionId');
+
+		expect((await mcp(viewer.token, { jsonrpc: '2.0', method: 'notifications/initialized' })).status).toBe(202);
+		expect((await mcp(viewer.token, [{ jsonrpc: '2.0', id: 1, method: 'tools/list' }])).status).toBe(400);
+		expect((await mcp(viewer.token, { jsonrpc: '2.0', id: 1, method: 'tools/list' }, { Origin: 'http://evil.example' })).status).toBe(403);
 	});
 });

@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { tick } from 'svelte';
 	import type { Problem } from '#lib/api/types.ts';
+	import { ungrantableOf, ungrantableWarning } from '#lib/capabilities.ts';
+	import CapabilityList from '#lib/components/CapabilityList.svelte';
 	import { changeCount } from '#lib/design/shown.ts';
 	import { describeProblem } from '#lib/problem.ts';
 	import { getDesign, getFleet, getUi } from '#lib/stores/context.ts';
@@ -92,6 +94,10 @@
 	}
 
 	const problem = $derived(draftStore.problem);
+	const denied = $derived(design.denied);
+	/** What the sandbox cannot grant of the draft (valid ones only), and of the version shown. */
+	const draftUngrantable = $derived(draft?.validation.valid ? (draft.ungrantable ?? []) : []);
+	const shownUngrantable = $derived(design.version?.ungrantable ?? []);
 </script>
 
 <section class="bar" aria-labelledby="draft-bar-heading" data-testid="draft-bar" data-draft={showingDraft ? '' : undefined}>
@@ -148,22 +154,41 @@
 					maxlength="500"
 					placeholder="What changed (optional)"
 					bind:value={message}
+					disabled={Boolean(denied)}
+					title={denied}
 					data-testid="save-message"
 				/>
 				<button
 					type="submit"
 					class="btn primary"
-					disabled={!valid || draftStore.saving}
-					title={valid ? undefined : 'A draft with errors cannot be saved'}
+					disabled={!valid || draftStore.saving || Boolean(denied)}
+					title={denied ?? (valid ? undefined : 'A draft with errors cannot be saved')}
 					data-testid="save"
 				>
 					Save as v{next}
 				</button>
-				<button type="button" class="btn quiet" onclick={() => (confirmDiscard = true)} disabled={draftStore.saving} data-testid="discard">
+				<button
+					type="button"
+					class="btn quiet"
+					onclick={() => (confirmDiscard = true)}
+					disabled={draftStore.saving || Boolean(denied)}
+					title={denied}
+					data-testid="discard"
+				>
 					Discard
 				</button>
 			</form>
 		</div>
+
+		{#if denied}
+			<p class="line" data-testid="draft-denied">Read-only: {denied}</p>
+		{/if}
+		{#if valid && draftUngrantable.length > 0}
+			<div class="warn-line" role="status" data-testid="draft-ungrantable">
+				<p>{ungrantableWarning('draft', draftUngrantable)}</p>
+				<CapabilityList capabilities={draft.capabilities ?? draftUngrantable} ungrantable={draftUngrantable} label="Capabilities of the draft" testid="draft-capabilities" />
+			</div>
+		{/if}
 
 		{#if draft.validation.error}
 			<p class="line bad-line">{draft.validation.error}</p>
@@ -206,7 +231,8 @@
 				<button
 					type="button"
 					class="btn"
-					disabled={shown.revision === deployed || integration.deploying !== undefined}
+					disabled={shown.revision === deployed || integration.deploying !== undefined || Boolean(denied)}
+					title={denied}
 					onclick={() => (confirmDeploy = true)}
 					data-testid="deploy-shown"
 				>
@@ -214,6 +240,9 @@
 				</button>
 			</div>
 		</div>
+		{#if shownUngrantable.length > 0}
+			<p class="warn-line" role="status" data-testid="version-ungrantable">{ungrantableWarning(shown.revision, shownUngrantable)}</p>
+		{/if}
 		{#if savedAs === shown.revision}
 			<p class="line" role="status" tabindex="-1" bind:this={savedStatus} data-testid="saved-status">
 				Saved as version {savedAs}. It is not deployed yet.
@@ -268,6 +297,12 @@
 	{#if deployProblem}
 		<div class="problem" role="alert" data-testid="deploy-problem">
 			<p><strong>The deploy did not work: {deployProblem.title}</strong>{#if deployProblem.detail}<span>{deployProblem.detail}</span>{/if}</p>
+			{#if ungrantableOf(deployProblem)?.length}
+				<div class="refused">
+					<p>The sandbox cannot grant:</p>
+					<CapabilityList capabilities={ungrantableOf(deployProblem) ?? []} ungrantable={ungrantableOf(deployProblem) ?? []} testid="deploy-ungrantable" />
+				</div>
+			{/if}
 			{#if deployProblem.diagnostics?.length}
 				<DiagnosticList diagnostics={deployProblem.diagnostics} label="Why the version was refused" testid="deploy-diagnostics" />
 			{/if}
@@ -289,6 +324,9 @@
 	onconfirm={deploy}
 	testid="confirm-deploy"
 >
+	{#if shownUngrantable.length > 0 && typeof shown.revision === 'number'}
+		<p class="confirm-warn" data-testid="confirm-ungrantable"><strong>{ungrantableWarning(shown.revision, shownUngrantable)}</strong></p>
+	{/if}
 	{#if running}
 		<p>The running runtime is replaced: the old one drains and stops, and the new one starts with this version. Counts are kept.</p>
 	{:else}
@@ -423,5 +461,29 @@
 	.problem-actions {
 		display: flex;
 		gap: 6px;
+	}
+
+	.warn-line {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+		padding: 4px 8px;
+		font-size: 0.85rem;
+		overflow-wrap: anywhere;
+		background: var(--warn-wash);
+		border-left: 2px solid var(--warn);
+	}
+
+	.refused {
+		flex-basis: 100%;
+	}
+
+	.confirm-warn {
+		margin-bottom: 8px;
+		padding: 4px 8px;
+		color: var(--ink);
+		background: var(--warn-wash);
+		border-left: 2px solid var(--warn);
+		overflow-wrap: anywhere;
 	}
 </style>

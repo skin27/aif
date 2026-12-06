@@ -31,7 +31,8 @@
 	import { describeProblem } from '#lib/problem.ts';
 	import { scaleFacts } from '#lib/scaling.ts';
 	import { STATE_LABEL } from '#lib/states.ts';
-	import { getChanges, getFleet } from '#lib/stores/context.ts';
+	import { decisionsOf, rationaleCaption, requesterText } from '#lib/roles.ts';
+	import { getChanges, getFleet, getSession } from '#lib/stores/context.ts';
 
 	// A change request as the human decides on it: what it would do, why the
 	// assistant proposes it (in its words, as text), what the integration is
@@ -47,6 +48,10 @@
 
 	const changes = getChanges();
 	const fleet = getFleet();
+	const session = getSession();
+	// What this page may do with it: an approver decides any; an operator
+	// withdraws only what the assistant proposed in their own conversation.
+	const may = $derived(decisionsOf(session.info, change));
 	const uid = $props.id();
 	const ids = { title: `${uid}-title`, reason: `${uid}-reason` };
 
@@ -156,6 +161,8 @@
 		</span>
 	</header>
 
+	<p class="by" data-testid="card-requested-by" data-kind={change.requestedBy?.kind}>Proposed by {requesterText(change)}</p>
+
 	<dl class="facts">
 		<div>
 			<dt>Now</dt>
@@ -229,7 +236,7 @@
 
 	{#if change.rationale}
 		<figure class="rationale">
-			<figcaption>The assistant's words</figcaption>
+			<figcaption>{rationaleCaption(change)}</figcaption>
 			<blockquote data-testid="card-rationale">{change.rationale}</blockquote>
 		</figure>
 	{/if}
@@ -350,9 +357,14 @@
 	{/if}
 
 	{#if pending}
-		{#if rejecting}
+		{#if !may.approve && may.approveWhy}
+			<p class="muted" data-testid="approve-why">{may.approveWhy}{may.withdraw ? ' You can withdraw it: the assistant proposed it in your conversation.' : ''}</p>
+		{/if}
+		{#if !may.approve && !may.reject}
+			<!-- Nothing to decide here: the reason above says why. -->
+		{:else if rejecting}
 			<form class="reject" onsubmit={reject}>
-				<label for={ids.reason}>Why not? <span class="muted">(optional, the assistant is told)</span></label>
+				<label for={ids.reason}>{may.withdraw ? 'Why withdraw it?' : 'Why not?'} <span class="muted">(optional, the assistant is told)</span></label>
 				<textarea
 					id={ids.reason}
 					class="input"
@@ -370,37 +382,44 @@
 				></textarea>
 				<div class="actions">
 					<button type="button" class="btn quiet" onclick={cancelReject}>Cancel</button>
-					<button type="submit" class="btn" disabled={busy !== undefined} aria-busy={busy === 'reject'} data-testid="confirm-reject">Reject</button>
+					<button type="submit" class="btn" disabled={busy !== undefined} aria-busy={busy === 'reject'} data-testid="confirm-reject">{may.withdraw ? 'Withdraw' : 'Reject'}</button>
 				</div>
 			</form>
 		{:else}
 			<div class="actions">
-				<button
-					type="button"
-					class="btn"
-					bind:this={rejectButton}
-					onclick={startReject}
-					disabled={busy !== undefined}
-					data-testid="reject"
-				>
-					Reject…
-				</button>
-				<button
-					type="button"
-					class="btn primary"
-					onclick={approve}
-					disabled={busy !== undefined}
-					aria-busy={busy === 'approve'}
-					data-testid="approve"
-				>
-					{busy === 'approve' ? 'Approving…' : 'Approve'}
-				</button>
+				{#if may.reject}
+					<button
+						type="button"
+						class="btn"
+						bind:this={rejectButton}
+						onclick={startReject}
+						disabled={busy !== undefined}
+						data-testid="reject"
+					>
+						{may.withdraw ? 'Withdraw…' : 'Reject…'}
+					</button>
+				{/if}
+				{#if may.approve}
+					<button
+						type="button"
+						class="btn primary"
+						onclick={approve}
+						disabled={busy !== undefined}
+						aria-busy={busy === 'approve'}
+						data-testid="approve"
+					>
+						{busy === 'approve' ? 'Approving…' : 'Approve'}
+					</button>
+				{/if}
 			</div>
 		{/if}
 	{:else}
 		<p class="outcome" tabindex="-1" bind:this={outcome} data-testid="card-outcome">
 			{CHANGE_STATUS_LABEL[change.status]}{decidedAt ? ` at ${decidedAt.toLocaleTimeString('en-GB')}` : ''}{change.outcome ? `: ${change.outcome}` : '.'}
 		</p>
+		{#if change.decidedBy}
+			<p class="by" data-testid="card-decided-by">Decided by {change.decidedBy.name}</p>
+		{/if}
 	{/if}
 </article>
 
@@ -646,6 +665,12 @@
 
 	.outcome {
 		font-weight: 600;
+		overflow-wrap: anywhere;
+	}
+
+	.by {
+		font-size: 0.8rem;
+		color: var(--ink-2);
 		overflow-wrap: anywhere;
 	}
 </style>

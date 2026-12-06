@@ -9,7 +9,7 @@ const AT = '2026-12-06T10:00:00Z';
 const utf8 = new TextEncoder();
 
 function sessionOf(id: string, changes: Partial<ChatSession> = {}): ChatSession {
-	return { id, title: '', createdAt: AT, updatedAt: AT, running: false, tokensUsed: 0, tokenBudget: 100_000, ...changes };
+	return { id, kind: 'user', title: '', createdAt: AT, updatedAt: AT, running: false, tokensUsed: 0, tokenBudget: 100_000, ...changes };
 }
 
 function detailOf(id: string, messages: ChatSessionDetail['messages'] = [], changes: Partial<ChatSession> = {}): ChatSessionDetail {
@@ -48,6 +48,7 @@ function changeOf(id: string, changes: Partial<ChangeRequest> = {}): ChangeReque
 		review: { state: 'running', capabilities: [], capabilitiesAdded: [] },
 		createdAt: AT,
 		sessionId: 's1',
+		requestedBy: { kind: 'assistant', user: { id: 'local', name: 'local' } },
 		...changes
 	};
 }
@@ -512,5 +513,46 @@ describe('conversations', () => {
 		await flush();
 
 		expect(store.messages.map((message) => [message.role, message.text])).toEqual([['note', 'Stop Ticker was executed.']]);
+	});
+});
+
+describe('whose conversations', () => {
+	const ann = { id: 'ann', name: 'Ann' };
+	const bob = { id: 'bob', name: 'Bob' };
+
+	it("lists one's own by default, everyone's for an admin, and the sentinel's runs", async () => {
+		const listChatSessions = vi.fn(async () => ({ sessions: [] }));
+		const store = new AssistantStore({ api: api({ listChatSessions }), me: () => 'ann' });
+		await store.loadSessions();
+		await store.showScope('everyone');
+		await store.showScope('sentinel');
+		expect(listChatSessions.mock.calls).toEqual([[undefined], [{ user: '*' }], [{ kind: 'sentinel' }]]);
+	});
+
+	it("tells one's own from another user's and from a sentinel run, and writes only to one's own", async () => {
+		const sendChatMessage = vi.fn(async () => handStream().stream);
+		const store = new AssistantStore({
+			api: api({ sendChatMessage, getChatSession: vi.fn(async (id: string) => detailOf(id, [], { owner: bob })) }),
+			me: () => 'ann'
+		});
+		expect(store.own(sessionOf('a', { owner: ann }))).toBe(true);
+		expect(store.own(sessionOf('b', { owner: bob }))).toBe(false);
+		expect(store.own(sessionOf('r', { kind: 'sentinel' }))).toBe(false);
+		// A conversation from before slice 6 has no owner: it is the page's.
+		expect(store.own(sessionOf('old'))).toBe(true);
+
+		await store.pick('b');
+		await store.send('hello');
+		expect(sendChatMessage).not.toHaveBeenCalled();
+	});
+
+	it('keeps the list to its scope when the stream tells of others', () => {
+		const stream = fakeStream();
+		const store = new AssistantStore({ api: api(), me: () => 'ann' });
+		store.connect(stream);
+		stream.emit('chat.updated', sessionOf('mine', { owner: ann }));
+		stream.emit('chat.updated', sessionOf('his', { owner: bob }));
+		stream.emit('chat.updated', sessionOf('run', { kind: 'sentinel' }));
+		expect(store.sessions.map((session) => session.id)).toEqual(['mine']);
 	});
 });

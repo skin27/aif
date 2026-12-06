@@ -9,18 +9,29 @@ import { NotesStore } from './notes.svelte.ts';
 type IntegrationApi = Pick<Api, 'getIntegration' | 'listVersions' | 'getVersion' | 'deploy'>;
 
 function detail(changes: Partial<IntegrationDetail> = {}): IntegrationDetail {
-	return { ...summaryOf('orders'), flows: [], instances: [], createdAt: '2026-12-01T00:00:00Z', ...changes };
+	return { ...summaryOf('orders'), flows: [], instances: [], createdAt: '2026-12-01T00:00:00Z', grants: [], sandboxed: true, ...changes };
 }
 
 function version(number: number, deployed = false): VersionSummary {
-	return { number, createdAt: '2026-12-05T12:00:00Z', author: 'human', flowCount: 4, sha256: 'x', deployed };
+	return { number, createdAt: '2026-12-05T12:00:00Z', author: 'human', by: { id: 'local', name: 'local' }, flowCount: 4, sha256: 'x', deployed };
 }
+
+const OFF = { enabled: false, targetInFlight: 10, cooldownSeconds: 60 };
 
 function api(overrides: Partial<IntegrationApi> = {}): IntegrationApi {
 	return {
 		getIntegration: vi.fn(async () => detail()),
 		listVersions: vi.fn(async () => ({ versions: [version(1, true), version(2)] })),
-		getVersion: vi.fn(async (_id: string, number: number) => ({ ...version(number), source: '', canonical: '', graph: { flows: [], links: [] } }) as VersionDetail),
+		getVersion: vi.fn(
+			async (_id: string, number: number): Promise<VersionDetail> => ({
+				...version(number),
+				source: '',
+				canonical: '',
+				graph: { flows: [], links: [] },
+				capabilities: [],
+				ungrantable: []
+			})
+		),
 		deploy: vi.fn(async () => undefined),
 		...overrides
 	};
@@ -150,8 +161,8 @@ describe('the integration', () => {
 
 describe('the bounds of scaling', () => {
 	it('are set, and the detail is read again', async () => {
-		const setScaling = vi.fn(async () => summaryOf('orders', { scaling: { class: 'scalable', minReplicas: 2, maxReplicas: 3 } }));
-		const getIntegration = vi.fn(async () => detail({ scaling: { class: 'scalable', minReplicas: 2, maxReplicas: 3 } }));
+		const setScaling = vi.fn(async () => summaryOf('orders', { scaling: { class: 'scalable', minReplicas: 2, maxReplicas: 3, autoscale: OFF } }));
+		const getIntegration = vi.fn(async () => detail({ scaling: { class: 'scalable', minReplicas: 2, maxReplicas: 3, autoscale: OFF } }));
 		const store = new IntegrationStore('orders', { ...api({ getIntegration }), setScaling });
 
 		const pending = store.setScaling(2, 3);
@@ -160,12 +171,12 @@ describe('the bounds of scaling', () => {
 
 		expect(setScaling).toHaveBeenCalledWith('orders', { minReplicas: 2, maxReplicas: 3 });
 		expect(getIntegration).toHaveBeenCalled();
-		expect(store.detail?.scaling).toEqual({ class: 'scalable', minReplicas: 2, maxReplicas: 3 });
+		expect(store.detail?.scaling).toEqual({ class: 'scalable', minReplicas: 2, maxReplicas: 3, autoscale: OFF });
 		expect(store.settingScaling).toBe(false);
 	});
 
 	it('take the answer at once, so that nothing shows the old bounds while the detail is read again', async () => {
-		const answer = summaryOf('orders', { scaling: { class: 'scalable', minReplicas: 2, maxReplicas: 4 }, updatedAt: '2026-12-05T12:00:05Z' });
+		const answer = summaryOf('orders', { scaling: { class: 'scalable', minReplicas: 2, maxReplicas: 4, autoscale: OFF }, updatedAt: '2026-12-05T12:00:05Z' });
 		let reads = 0;
 		const getIntegration = vi.fn(async () => {
 			reads += 1;
@@ -176,7 +187,7 @@ describe('the bounds of scaling', () => {
 		await store.refreshDetail();
 
 		expect(await store.setScaling(2, 4)).toBeUndefined();
-		expect(store.detail?.scaling).toEqual({ class: 'scalable', minReplicas: 2, maxReplicas: 4 });
+		expect(store.detail?.scaling).toEqual({ class: 'scalable', minReplicas: 2, maxReplicas: 4, autoscale: OFF });
 		expect(store.detail?.updatedAt).toBe('2026-12-05T12:00:05Z');
 		expect(store.detail?.flows).toEqual([]);
 	});
@@ -236,11 +247,12 @@ describe('the notes', () => {
 			target: body.target,
 			markdown: body.markdown,
 			author: 'human' as const,
+			by: 'local',
 			updatedAt: '2026-12-05T12:00:00Z'
 		}));
 		const deleteNote = vi.fn(async () => undefined);
 		const notes = new NotesStore('orders', {
-			listNotes: vi.fn(async () => ({ notes: [{ target: {}, markdown: 'The example', author: 'ai' as const, updatedAt: 'x' }] })),
+			listNotes: vi.fn(async () => ({ notes: [{ target: {}, markdown: 'The example', author: 'ai' as const, by: 'local', updatedAt: 'x' }] })),
 			putNote,
 			deleteNote
 		});

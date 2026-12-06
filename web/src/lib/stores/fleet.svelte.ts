@@ -21,13 +21,14 @@
 
 import { ApiError, type Api } from '../api/client.ts';
 import type {
+	Capability,
 	DesiredState,
 	FleetDelta,
 	FleetSnapshot,
 	IntegrationSummary,
 	Problem
 } from '../api/types.ts';
-import { wantedOf } from '../scaling.ts';
+import { autoscaleOf, scalingOf, wantedOf } from '../scaling.ts';
 
 /**
  * `connecting`: the first connection is being made.
@@ -53,15 +54,38 @@ export interface CommandProblem {
 	command: FleetCommand;
 	title: string;
 	detail?: string;
+	code?: Problem['code'];
+	/** For a 422 `ungrantable`: the capabilities the sandbox cannot grant. */
+	capabilities?: Capability[];
 }
+
+/** Play was not tried: the deployed version needs capabilities the sandbox cannot grant. */
+export interface PlayWarning {
+	version: number;
+	capabilities: Capability[];
+}
+
+type FleetApi = Pick<Api, 'play' | 'stop'> & Partial<Pick<Api, 'scale' | 'setScaling'>>;
 
 export interface FleetStoreOptions {
 	/** Where the stream is. */
 	url?: string;
 	/** Makes the stream. The default is the browser's `EventSource`. */
 	eventSource?: (url: string) => FleetEventSource;
-	/** Play and Stop, and scale. Without it the store only listens. */
-	api?: Pick<Api, 'play' | 'stop'> & Partial<Pick<Api, 'scale'>>;
+	/** Play and Stop, scale and scaling. Without it the store only listens. */
+	api?: FleetApi;
+	/**
+	 * The capabilities of a version that the sandbox cannot grant, asked
+	 * before a Play; `undefined` when it cannot be told. Versions never
+	 * change, so the store asks once per version.
+	 */
+	ungrantable?: (id: string, version: number) => Promise<Capability[] | undefined>;
+	/**
+	 * The browser gave up on the stream (an answer that is not a stream: a
+	 * proxy's 502, or a 401 once the session ended). The store retries; this
+	 * lets the page ask whether it is still signed in.
+	 */
+	onGaveUp?: () => void;
 	/** The clock, for tests. */
 	now?: () => Date;
 	/** The first and the longest wait before the store opens a stream again, in milliseconds. */
@@ -115,13 +139,21 @@ export class FleetStore {
 	/** Integrations whose scale call is on its way: the stream may still show the number before it. */
 	readonly #scaleSending = new Set<string>();
 	#scaleTimers = new Map<string, ReturnType<typeof setTimeout>>();
+	#warnings = $state.raw<ReadonlyMap<string, PlayWarning>>(new Map());
+	/** Integrations whose deployed version is being checked before a Play. */
+	#checking = $state.raw<ReadonlySet<string>>(new Set());
+	readonly #ungrantableKnown = new Map<string, Capability[]>();
+	#autoscaleBusy = $state.raw<ReadonlySet<string>>(new Set());
+	#autoscaleProblems = $state.raw<ReadonlyMap<string, Problem>>(new Map());
 
 	/** Every integration, sorted by name. */
 	readonly integrations: IntegrationSummary[] = $derived([...this.#byId.values()].sort(compare));
 
 	readonly #url: string;
 	readonly #open: (url: string) => FleetEventSource;
-	readonly #api?: Pick<Api, 'play' | 'stop'> & Partial<Pick<Api, 'scale'>>;
+	readonly #api?: FleetApi;
+	readonly #ungrantable?: (id: string, version: number) => Promise<Capability[] | undefined>;
+	readonly #onGaveUp?: () => void;
 	readonly #now: () => Date;
 	readonly #retry: { first: number; longest: number };
 	readonly #confirmWithin: number;
@@ -142,6 +174,8 @@ export class FleetStore {
 		this.#url = options.url ?? '/api/events';
 		this.#open = options.eventSource ?? ((url) => new EventSource(url));
 		this.#api = options.api;
+		this.#ungrantable = options.ungrantable;
+		this.#onGaveUp = options.onGaveUp;
 		this.#now = options.now ?? (() => new Date());
 		this.#retry = options.retry ?? { first: 1000, longest: 10_000 };
 		this.#confirmWithin = options.confirmWithin ?? 10_000;
@@ -202,11 +236,118 @@ export class FleetStore {
 		this.#synced = false;
 	}
 
-	play(id: string): Promise<void> {
-		return this.#command(id, 'play');
+	/**
+	 * Plays an integration. First, once per version, it asks whether the
+	 * deployed version needs capabilities the sandbox cannot grant: then Play
+	 * is not tried, and the warning says which, until `anyway` asks for it
+	 * all the same (the Factory refuses it with 422, and says so).
+	 */
+	async play(id: string, options: { anyway?: boolean } = {}): Promise<void> {
+		if (!this.#api || this.#pending.has(id) || this.#checking.has(id)) return;
+		this.dismissWarning(id);
+		const version = this.#byId.get(id)?.version;
+		if (options.anyway || !this.#ungrantable || version === undefined) return this.#command(id, 'play');
+		// Busy from the click on: the check, then the command, without a gap between.
+		this.#setChecking(id, true);
+		const capabilities = await this.#checkVersion(id, version);
+		if (capabilities && capabilities.length > 0) {
+			this.dismissProblem(id);
+			this.#warnings = new Map(this.#warnings).set(id, { version, capabilities });
+			this.#setChecking(id, false);
+			return;
+		}
+		// The command marks itself pending before its first wait: then the check ends.
+		const playing = this.#command(id, 'play');
+		this.#setChecking(id, false);
+		return playing;
+	}
+
+	#setChecking(id: string, checking: boolean): void {
+		const next = new Set(this.#checking);
+		if (checking) next.add(id);
+		else next.delete(id);
+		this.#checking = next;
+	}
+
+	/** Why Play was not tried: the deployed version cannot be granted. */
+	warning(id: string): PlayWarning | undefined {
+		return this.#warnings.get(id);
+	}
+
+	dismissWarning(id: string): void {
+		if (!this.#warnings.has(id)) return;
+		const next = new Map(this.#warnings);
+		next.delete(id);
+		this.#warnings = next;
+	}
+
+	/** Whether the deployed version is being checked before a Play. */
+	checking(id: string): boolean {
+		return this.#checking.has(id);
+	}
+
+	async #checkVersion(id: string, version: number): Promise<Capability[] | undefined> {
+		const key = `${id}\u0000${version}`;
+		const known = this.#ungrantableKnown.get(key);
+		if (known) return known;
+		// Not known (a read that failed) is no reason to stop a Play: the Factory decides.
+		const capabilities = await this.#ungrantable?.(id, version).catch(() => undefined);
+		if (capabilities) this.#ungrantableKnown.set(key, capabilities);
+		return capabilities;
+	}
+
+	/**
+	 * Turns autoscaling on again with the settings it had, within the bounds
+	 * it has (`PUT /scaling`). A refusal is kept for the tile.
+	 */
+	async resumeAutoscale(id: string): Promise<void> {
+		const summary = this.#byId.get(id);
+		const scaling = scalingOf(summary);
+		const autoscale = autoscaleOf(scaling);
+		if (!this.#api?.setScaling || !scaling || !autoscale || this.#autoscaleBusy.has(id)) return;
+		this.dismissAutoscaleProblem(id);
+		this.#autoscaleBusy = new Set(this.#autoscaleBusy).add(id);
+		try {
+			const answer = await this.#api.setScaling(id, {
+				minReplicas: scaling.minReplicas,
+				maxReplicas: scaling.maxReplicas,
+				autoscale: { enabled: true, targetInFlight: autoscale.targetInFlight, cooldownSeconds: autoscale.cooldownSeconds }
+			});
+			// The answer is the summary as it is now: shown before the stream says it.
+			const known = this.#byId.get(id);
+			if (answer && typeof answer === 'object' && known && Date.parse(answer.updatedAt) >= Date.parse(known.updatedAt)) {
+				this.#byId = new Map(this.#byId).set(id, answer);
+			}
+		} catch (error) {
+			const problem: Problem =
+				error instanceof ApiError ? error.problem : { title: 'The request failed', status: 0, detail: String(error) };
+			this.#autoscaleProblems = new Map(this.#autoscaleProblems).set(id, problem);
+		} finally {
+			const next = new Set(this.#autoscaleBusy);
+			next.delete(id);
+			this.#autoscaleBusy = next;
+		}
+	}
+
+	/** Whether turning autoscaling on is on its way. */
+	resumingAutoscale(id: string): boolean {
+		return this.#autoscaleBusy.has(id);
+	}
+
+	/** Why autoscaling could not be turned on again. */
+	autoscaleProblem(id: string): Problem | undefined {
+		return this.#autoscaleProblems.get(id);
+	}
+
+	dismissAutoscaleProblem(id: string): void {
+		if (!this.#autoscaleProblems.has(id)) return;
+		const next = new Map(this.#autoscaleProblems);
+		next.delete(id);
+		this.#autoscaleProblems = next;
 	}
 
 	stop(id: string): Promise<void> {
+		this.dismissWarning(id);
 		return this.#command(id, 'stop');
 	}
 
@@ -336,6 +477,7 @@ export class FleetStore {
 			// The watch goes on meanwhile: a reconnect of the browser's that hangs
 			// is silence too, and after 40 seconds of it the store starts over.
 			if (source.readyState !== CLOSED) return;
+			this.#onGaveUp?.();
 			this.#reopenLater(source);
 		});
 
@@ -402,7 +544,11 @@ export class FleetStore {
 				error instanceof ApiError
 					? error.problem
 					: { title: 'The request failed', status: 0, detail: String(error) };
-			this.#setProblem(id, { command, title: problem.title, detail: problem.detail });
+			const kept: CommandProblem = { command, title: problem.title };
+			if (problem.detail) kept.detail = problem.detail;
+			if (problem.code) kept.code = problem.code;
+			if (problem.code === 'ungrantable') kept.capabilities = problem.capabilities ?? [];
+			this.#setProblem(id, kept);
 			return;
 		}
 		// Accepted. The button stays pending until the stream shows the new

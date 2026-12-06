@@ -19,9 +19,11 @@
 		stats: StatsStore;
 		/** The stream is not live. */
 		stale: boolean;
+		/** Why the roles of the page do not allow Play, Stop and scaling; `undefined` when they do. */
+		denied?: string;
 	}
 
-	let { items, fleet, stats, stale }: Props = $props();
+	let { items, fleet, stats, stale, denied }: Props = $props();
 
 	// A tile's sparkline is kept fresh while the tile is on screen, or nearly.
 	const unwatch = new Map<Element, () => void>();
@@ -71,7 +73,16 @@
 				wanted={fleet.wanted(summary.id)}
 				scaleTarget={fleet.scaleTarget(summary.id)}
 				scaleProblem={fleet.scaleProblem(summary.id)}
+				{denied}
+				checking={fleet.checking(summary.id)}
+				warning={fleet.warning(summary.id)}
+				resumingAutoscale={fleet.resumingAutoscale(summary.id)}
+				autoscaleProblem={fleet.autoscaleProblem(summary.id)}
 				onplay={() => fleet.play(summary.id)}
+				onplayanyway={() => fleet.play(summary.id, { anyway: true })}
+				ondismisswarning={() => fleet.dismissWarning(summary.id)}
+				onresumeautoscale={() => fleet.resumeAutoscale(summary.id)}
+				ondismissautoscale={() => fleet.dismissAutoscaleProblem(summary.id)}
 				onstop={() => fleet.stop(summary.id)}
 				ondismiss={() => fleet.dismissProblem(summary.id)}
 				onscale={(replicas) => fleet.scale(summary.id, replicas)}

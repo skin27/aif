@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { getDesign } from '#lib/stores/context.ts';
 	import FlowConfig from './FlowConfig.svelte';
+	import GrantsSection from './GrantsSection.svelte';
 	import ScalingSection from './ScalingSection.svelte';
 	import SourceEditor from './SourceEditor.svelte';
 	import StepConfig from './StepConfig.svelte';
@@ -34,6 +35,7 @@
 	{/if}
 {:else}
 	<ScalingSection />
+	<GrantsSection />
 	<SourceEditor />
 {/if}
 

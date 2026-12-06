@@ -10,6 +10,20 @@ function snapshot(...integrations: IntegrationSummary[]): FleetSnapshot {
 	return { at: AT, integrations };
 }
 
+describe('a stream the browser gave up on', () => {
+	it('is told, so that the page can ask whether its session ended', () => {
+		const streams = fakeEventSources();
+		const onGaveUp = vi.fn();
+		const fleet = new FleetStore({ eventSource: streams.open, onGaveUp });
+		fleet.connect();
+		streams.latest.fail(false);
+		expect(onGaveUp).not.toHaveBeenCalled();
+		streams.latest.fail(true);
+		expect(onGaveUp).toHaveBeenCalledOnce();
+		fleet.disconnect();
+	});
+});
+
 function delta(changed: IntegrationSummary[], removed: string[] = []): FleetDelta {
 	return { at: AT, changed, removed };
 }

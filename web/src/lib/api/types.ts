@@ -84,3 +84,22 @@ export type Scaling = Schemas['Scaling'];
 export type Rollout = Schemas['Rollout'];
 export type ScaleRequest = Schemas['ScaleRequest'];
 export type ScalingRequest = Schemas['ScalingRequest'];
+
+// Slice 6
+export type Role = Schemas['Role'];
+export type Roles = Schemas['Roles'];
+export type UserRef = Schemas['UserRef'];
+export type User = Schemas['User'];
+export type SessionInfo = Schemas['SessionInfo'];
+export type Token = Schemas['Token'];
+export type TokenList = Schemas['TokenList'];
+export type CreateToken = Schemas['CreateToken'];
+export type CreatedToken = Schemas['CreatedToken'];
+export type ChangeRequester = Schemas['ChangeRequester'];
+export type AutoscaleSettings = Schemas['AutoscaleSettings'];
+export type Autoscale = Schemas['Autoscale'];
+export type AutoscaleDisabled = Schemas['AutoscaleDisabled'];
+export type AutoscaleStep = Schemas['AutoscaleStep'];
+export type SentinelSettings = Schemas['SentinelSettings'];
+export type SentinelStatus = Schemas['SentinelStatus'];
+export type SentinelOutcome = Schemas['SentinelOutcome'];

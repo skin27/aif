@@ -9,7 +9,7 @@
 
 import { SvelteMap } from 'svelte/reactivity';
 import { ApiError, type Api } from '../api/client.ts';
-import type { IntegrationDetail, Problem, VersionDetail, VersionSummary } from '../api/types.ts';
+import type { AutoscaleSettings, IntegrationDetail, Problem, VersionDetail, VersionSummary } from '../api/types.ts';
 import { backoff } from '../problem.ts';
 
 type IntegrationApi = Pick<Api, 'getIntegration' | 'listVersions' | 'getVersion' | 'deploy'> &
@@ -152,6 +152,11 @@ export class IntegrationStore {
 		await Promise.all(reads);
 	}
 
+	/** A version already read whole, without reading it. */
+	known(number: number): VersionDetail | undefined {
+		return this.#versions.get(number);
+	}
+
 	versionProblem(number: number): Problem | undefined {
 		return this.#versionProblems.get(number);
 	}
@@ -243,12 +248,14 @@ export class IntegrationStore {
 	 * with its code (`singleton`, `out-of-bounds`) and detail, so that the form
 	 * can say it at the field that caused it.
 	 */
-	async setScaling(minReplicas: number, maxReplicas: number): Promise<Problem | undefined> {
+	async setScaling(minReplicas: number, maxReplicas: number, autoscale?: AutoscaleSettings): Promise<Problem | undefined> {
 		if (!this.#api.setScaling) return { title: 'Scaling cannot be set here', status: 0 };
 		if (this.settingScaling) return { title: 'New bounds are being set', status: 0 };
 		this.settingScaling = true;
 		try {
-			const answer = await this.#api.setScaling(this.id, { minReplicas, maxReplicas });
+			// Without `autoscale`, autoscaling stays as it is.
+			const body = autoscale ? { minReplicas, maxReplicas, autoscale } : { minReplicas, maxReplicas };
+			const answer = await this.#api.setScaling(this.id, body);
 			// The answer is the integration as it is now: taken at once, so that
 			// nothing shows the old bounds while the detail is read again.
 			if (this.detail && answer && typeof answer === 'object') this.detail = { ...this.detail, ...answer };

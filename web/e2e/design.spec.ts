@@ -365,7 +365,8 @@ test.describe('the sidebar', () => {
 		await notes.getByTestId('note-save').click();
 		await expect(notes.getByTestId('note-body')).toHaveText('Ticks **every** second <b>bold?</b>');
 		await expect(notes.locator('b')).toHaveCount(0);
-		await expect(notes.getByTestId('note-author')).toContainText('By a person');
+		// Written by a person: in open mode, the user local.
+		await expect(notes.getByTestId('note-author')).toContainText('By local');
 
 		await notes.getByTestId('note-edit').click();
 		await notes.getByTestId('note-text').fill('Ticks every second.');

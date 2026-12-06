@@ -19,8 +19,9 @@ import {
 } from './scaling.ts';
 import { summaryOf } from './testing.ts';
 
-const SCALABLE: Scaling = { class: 'scalable', minReplicas: 1, maxReplicas: 5 };
-const SINGLETON: Scaling = { class: 'singleton', reason: 'flow intake, source tick (timer)', minReplicas: 1, maxReplicas: 1 };
+const OFF = { enabled: false, targetInFlight: 10, cooldownSeconds: 60 };
+const SCALABLE: Scaling = { class: 'scalable', minReplicas: 1, maxReplicas: 5, autoscale: OFF };
+const SINGLETON: Scaling = { class: 'singleton', reason: 'flow intake, source tick (timer)', minReplicas: 1, maxReplicas: 1, autoscale: OFF };
 
 function instance(id: string, version: number, state: Instance['state'] = 'ready'): Instance {
 	return { id, version, state, restarts: 0 };

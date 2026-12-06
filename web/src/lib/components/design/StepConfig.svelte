@@ -60,7 +60,9 @@
 
 	{#if !editable}
 		<p class="note" data-testid="config-read-only">
-			{#if unparsed}
+			{#if design.denied}
+				Read-only: {design.denied}
+			{:else if unparsed}
 				The draft does not parse, so its steps cannot be edited here. Fix it in the
 				<a href={design.href({ flow: undefined, step: undefined, select: undefined, tab: 'config' })}>source of the integration</a>.
 			{:else if design.draft.draft}

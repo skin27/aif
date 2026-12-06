@@ -7,7 +7,20 @@
 // A Factory of slice 3 sends no `scaling` and no `rollout`: everything here
 // takes them as possibly absent, and then shows nothing rather than guessing.
 
-import type { ChangeRequest, Instance, IntegrationSummary, Problem, Replicas, Rollout, Scaling } from './api/types.ts';
+import type {
+	Autoscale,
+	AutoscaleDisabled,
+	AutoscaleSettings,
+	AutoscaleStep,
+	ChangeRequest,
+	Instance,
+	IntegrationSummary,
+	Problem,
+	Replicas,
+	Rollout,
+	Scaling
+} from './api/types.ts';
+import { formatClock } from './format.ts';
 
 /** The most instances the contract lets anyone ask for. */
 export const MOST_REPLICAS = 100;
@@ -102,11 +115,13 @@ export type ScaleControlState =
  * the number wanted is not known, each step within the bounds. A number
  * outside the bounds (they changed meanwhile) steps back into them.
  */
-export function scaleControl(scaling: Scaling | undefined, value: number | undefined): ScaleControlState {
+export function scaleControl(scaling: Scaling | undefined, value: number | undefined, denied?: string): ScaleControlState {
 	if (!scaling) return { shown: false };
 	const min = Math.max(1, scaling.minReplicas);
 	const max = Math.max(min, Math.min(MOST_REPLICAS, scaling.maxReplicas));
 	if (scaling.class === 'singleton') return { shown: true, value, min, max, disabled: singletonReason(scaling) };
+	// The roles of the page do not allow it: shown, with why.
+	if (denied) return { shown: true, value, min, max, disabled: denied };
 	if (value === undefined) {
 		return { shown: true, min, max, disabled: 'The Factory does not say how many instances it runs.' };
 	}
@@ -279,6 +294,78 @@ export function sortInstances(instances: readonly Instance[]): Instance[] {
 	return [...instances].sort(
 		(a, b) => (b.version ?? 0) - (a.version ?? 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
 	);
+}
+
+// --- autoscaling (slice 6) ---------------------------------------------------
+
+/** The defaults of the contract, for a Factory that sends no autoscale. */
+export const AUTOSCALE_DEFAULTS: AutoscaleSettings = { enabled: false, targetInFlight: 10, cooldownSeconds: 60 };
+
+/** The autoscaling of a scaling, or `undefined` when the Factory sends none (slice 5 and older). */
+export function autoscaleOf(scaling: Scaling | undefined): Autoscale | undefined {
+	const autoscale = (scaling as Partial<Scaling> | undefined)?.autoscale as Partial<Autoscale> | undefined;
+	if (typeof autoscale !== 'object' || autoscale === null || typeof autoscale.enabled !== 'boolean') return undefined;
+	return autoscale as Autoscale;
+}
+
+/** The last step of the autoscaler, or `undefined`. */
+export function lastAutoscaleOf(scaling: Scaling | undefined): AutoscaleStep | undefined {
+	const step = (scaling as Partial<Scaling> | undefined)?.lastAutoscale as Partial<AutoscaleStep> | undefined;
+	if (typeof step !== 'object' || step === null || !isCount(step.from) || !isCount(step.to)) return undefined;
+	return step as AutoscaleStep;
+}
+
+/** A step of the autoscaler in a few words, such as "2 → 3 at 12:01:02". */
+export function autoscaleStepLabel(step: AutoscaleStep): string {
+	return `${step.from} → ${step.to} at ${formatClock(new Date(step.at))}`;
+}
+
+/** The same in a sentence, with the Factory's reason (plain text). */
+export function autoscaleStepSentence(step: AutoscaleStep): string {
+	const direction = step.to > step.from ? 'up' : 'down';
+	return `The autoscaler scaled ${direction} from ${step.from} to ${step.to} at ${formatClock(new Date(step.at))}${step.reason ? `: ${step.reason}` : ''}.`;
+}
+
+/** Why the Factory turned autoscaling off, in a sentence. */
+export function autoscaleOffSentence(disabled: AutoscaleDisabled): string {
+	const at = formatClock(new Date(disabled.at));
+	if (disabled.cause === 'singleton') {
+		return `Autoscaling was turned off at ${at}: a deployed version made the integration a singleton.`;
+	}
+	const who = disabled.by?.name ?? 'someone';
+	return `Autoscaling was turned off at ${at} because ${who} scaled it by hand; the number they chose stays.`;
+}
+
+/** The same in a few words, for a tile. */
+export function autoscaleOffLabel(disabled: AutoscaleDisabled): string {
+	if (disabled.cause === 'singleton') return 'Autoscale off: singleton';
+	return `Autoscale off: scaled by ${disabled.by?.name ?? 'hand'}`;
+}
+
+/** The autoscale form as typed, and what is wrong with it. */
+export interface AutoscaleForm {
+	value?: { targetInFlight: number; cooldownSeconds: number };
+	errors: { target?: string; cooldown?: string };
+}
+
+function readBounded(text: string, name: string, least: number, most: number): { value?: number; error?: string } {
+	const trimmed = text.trim();
+	if (trimmed === '') return { error: `${name} is required.` };
+	if (!/^\d+$/.test(trimmed)) return { error: `${name} is a whole number.` };
+	const value = Number(trimmed);
+	if (value < least || value > most) return { error: `${name} is from ${least} to ${most}.` };
+	return { value };
+}
+
+/** Checks the autoscale settings as typed, as the contract bounds them. */
+export function validateAutoscale(targetText: string, cooldownText: string): AutoscaleForm {
+	const target = readBounded(targetText, 'The target', 1, 10_000);
+	const cooldown = readBounded(cooldownText, 'The cooldown', 30, 3600);
+	const errors: AutoscaleForm['errors'] = {};
+	if (target.error) errors.target = target.error;
+	if (cooldown.error) errors.cooldown = cooldown.error;
+	if (target.value === undefined || cooldown.value === undefined) return { errors };
+	return { value: { targetInFlight: target.value, cooldownSeconds: cooldown.value }, errors };
 }
 
 export const INSTANCE_STATE_LABEL: Record<Instance['state'], string> = {

@@ -12,6 +12,8 @@ import type { CatalogStore } from './catalog.svelte.ts';
 import type { ChangesStore } from './changes.svelte.ts';
 import type { DesignState } from './design.svelte.ts';
 import type { FleetStore } from './fleet.svelte.ts';
+import type { SentinelStore } from './sentinel.svelte.ts';
+import type { SessionStore } from './session.svelte.ts';
 import type { StatsStore } from './stats.svelte.ts';
 import type { UiStore } from './ui.svelte.ts';
 
@@ -23,6 +25,8 @@ export const [getCatalog, setCatalog] = createContext<CatalogStore>();
 export const [getLayouts, setLayouts] = createContext<LayoutCache>();
 export const [getAssistant, setAssistant] = createContext<AssistantStore>();
 export const [getChanges, setChanges] = createContext<ChangesStore>();
+export const [getSession, setSession] = createContext<SessionStore>();
+export const [getSentinel, setSentinel] = createContext<SentinelStore>();
 
 /** The integration that is open: its stores and the view of it. */
 export const [getDesign, setDesign] = createContext<DesignState>();

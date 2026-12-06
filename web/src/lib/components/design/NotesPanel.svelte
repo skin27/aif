@@ -1,7 +1,8 @@
 <script lang="ts">
 	import type { Problem, Target } from '#lib/api/types.ts';
 	import { formatClock } from '#lib/format.ts';
-	import { getDesign } from '#lib/stores/context.ts';
+	import { noteAuthorText } from '#lib/roles.ts';
+	import { getDesign, getSession } from '#lib/stores/context.ts';
 	import { targetKey } from '#lib/stores/notes.svelte.ts';
 	import Confirm from './Confirm.svelte';
 
@@ -9,6 +10,9 @@
 	// rendered in this slice), editable, deletable, with who wrote it.
 	const design = getDesign();
 	const notes = $derived(design.notes);
+	const session = getSession();
+	/** Why the roles of the page do not allow writing notes. */
+	const denied = $derived(session.why('operator', 'Writing notes'));
 
 	const target = $derived.by((): Target => {
 		const subject = design.subject;
@@ -71,19 +75,27 @@
 			</div>
 		</form>
 	{:else if note}
-		<p class="meta" data-testid="note-author">
-			By {note.author === 'ai' ? 'the assistant' : 'a person'} · {new Date(note.updatedAt).toISOString().slice(0, 10)} {formatClock(new Date(note.updatedAt))}
+		<p class="meta" data-testid="note-author" data-author={note.author}>
+			{noteAuthorText(note)} · {new Date(note.updatedAt).toISOString().slice(0, 10)} {formatClock(new Date(note.updatedAt))}
 		</p>
 		<div class="text" data-testid="note-body">{note.markdown}</div>
-		<div class="actions">
-			<button type="button" class="btn" onclick={edit} data-testid="note-edit">Edit</button>
-			<button type="button" class="btn quiet" onclick={() => (confirmDelete = true)} disabled={notes.saving === key} data-testid="note-delete">Delete</button>
-		</div>
+		{#if denied}
+			<p class="hint" data-testid="note-denied">{denied}</p>
+		{:else}
+			<div class="actions">
+				<button type="button" class="btn" onclick={edit} data-testid="note-edit">Edit</button>
+				<button type="button" class="btn quiet" onclick={() => (confirmDelete = true)} disabled={notes.saving === key} data-testid="note-delete">Delete</button>
+			</div>
+		{/if}
 	{:else}
 		<p class="hint">No note on {what}.</p>
-		<div class="actions">
-			<button type="button" class="btn" onclick={edit} data-testid="note-add">Add a note</button>
-		</div>
+		{#if denied}
+			<p class="hint" data-testid="note-denied">{denied}</p>
+		{:else}
+			<div class="actions">
+				<button type="button" class="btn" onclick={edit} data-testid="note-add">Add a note</button>
+			</div>
+		{/if}
 	{/if}
 	{#if problem}
 		<p class="error" role="alert">{problem.title}{problem.detail ? `: ${problem.detail}` : ''}</p>

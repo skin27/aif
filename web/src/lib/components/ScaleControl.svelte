@@ -15,13 +15,22 @@
 		value: number | undefined;
 		/** A number asked for is on its way or not shown by the stream yet. */
 		pending?: boolean;
+		/** Why the roles of the page do not allow scaling; `undefined` when they do. */
+		denied?: string;
+		/** Autoscaling is on: a number set by hand turns it off. */
+		autoscaling?: boolean;
 		onscale: (replicas: number) => void;
 	}
 
-	let { name, scaling, value, pending = false, onscale }: Props = $props();
+	let { name, scaling, value, pending = false, denied, autoscaling = false, onscale }: Props = $props();
 
 	const uid = $props.id();
-	const control = $derived(scaleControl(scaling, value));
+	const control = $derived(scaleControl(scaling, value, denied));
+	const hint = $derived(
+		control.shown && !control.disabled
+			? `From ${control.min} to ${control.max} instances${autoscaling ? '. Autoscaling is on: setting a number by hand turns it off.' : ''}`
+			: undefined
+	);
 	let spin: HTMLElement | undefined = $state();
 
 	/** Puts the focus on the number, as after a problem with it was dismissed. */
@@ -49,7 +58,7 @@
 		data-pending={pending ? '' : undefined}
 		data-disabled={control.disabled ? '' : undefined}
 		data-class={scaling?.class}
-		title={control.disabled ?? `From ${control.min} to ${control.max} instances`}
+		title={control.disabled ?? hint}
 	>
 		<button
 			type="button"

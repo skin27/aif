@@ -18,6 +18,7 @@ function changeOf(id: string, changes: Partial<ChangeRequest> = {}): ChangeReque
 		payloadHash: `hash-${id}`,
 		review: { state: 'running', fromVersion: 1, toVersion: 2, capabilities: [], capabilitiesAdded: [] },
 		createdAt: AT,
+		requestedBy: { kind: 'assistant', user: { id: 'local', name: 'local' } },
 		...changes
 	};
 }

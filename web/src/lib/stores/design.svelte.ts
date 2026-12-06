@@ -33,6 +33,11 @@ export interface DesignStateOptions {
 	navigate: Navigate;
 	/** Where the page is now: its path (the canvas). */
 	where: () => string;
+	/**
+	 * Why the roles of the page do not allow changing the integration (edits,
+	 * save, discard, deploy, notes); `undefined` when they do.
+	 */
+	denied?: () => string | undefined;
 }
 
 /** Text of the source editor that is not applied yet, and what it was made from. */
@@ -51,6 +56,7 @@ export class DesignState {
 	readonly #view: () => View;
 	readonly #navigate: Navigate;
 	readonly #where: () => string;
+	readonly #denied: () => string | undefined;
 	#closed = false;
 
 	/** The text of the source editor; `undefined` while it follows the source shown. */
@@ -58,9 +64,11 @@ export class DesignState {
 
 	readonly view: View = $derived.by(() => this.#view());
 	readonly subject: Subject = $derived.by(() => subjectOf(this.view));
-	readonly shown: Shown = $derived.by(() =>
-		shownOf({ asked: this.view.rev, draft: this.draft.draft, latest: this.integration.latest })
-	);
+	readonly shown: Shown = $derived.by(() => {
+		const shown = shownOf({ asked: this.view.rev, draft: this.draft.draft, latest: this.integration.latest });
+		// What the roles do not allow is shown read-only, as an older version is.
+		return this.denied && shown.editable ? { revision: shown.revision, editable: false } : shown;
+	});
 	// Nothing is shown before the store knows whether there is a draft: the
 	// canvas would show the latest version and then jump to the draft, or,
 	// when the read failed, show a version as if there were no draft.
@@ -81,6 +89,12 @@ export class DesignState {
 		this.#view = options.view;
 		this.#navigate = options.navigate;
 		this.#where = options.where;
+		this.#denied = options.denied ?? (() => undefined);
+	}
+
+	/** Why the roles of the page do not allow changing the integration; `undefined` when they do. */
+	get denied(): string | undefined {
+		return this.#denied();
 	}
 
 	/** Whether the source editor holds text that differs from what it was taken from. */
