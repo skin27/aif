@@ -211,6 +211,10 @@ func TestStatsOfFlows(t *testing.T) {
 			{IntegrationID: "orders", FlowID: "review", Minute: m0, Processed: 2},
 			{IntegrationID: "orders", FlowID: "fulfil", Minute: m1, Processed: 4},
 		},
+		IntegrationCounts: []MinuteCount{
+			{IntegrationID: "orders", Minute: m0, Processed: 5, Failed: 1},
+			{IntegrationID: "orders", Minute: m1, Processed: 4},
+		},
 		Gauges: []MinuteGauge{{IntegrationID: "orders", Minute: m0, InFlightMax: 9}},
 		FlowGauges: []FlowGauge{
 			{IntegrationID: "orders", FlowID: "intake", Minute: m0, InFlightMax: 3},
@@ -223,23 +227,15 @@ func TestStatsOfFlows(t *testing.T) {
 		t.Fatal(err)
 	}
 	to := m1.Add(time.Minute)
-	tests := []struct {
-		name  string
-		flows []string
-		want  []Bucket
-	}{
-		{"all", nil, []Bucket{{Start: m0, Processed: 7, Failed: 1, InFlightMax: 9}, {Start: m1, Processed: 4}}},
-		{"entry", []string{"intake"}, []Bucket{{Start: m0, Processed: 5, Failed: 1, InFlightMax: 9}}},
-		{"two", []string{"intake", "fulfil"}, []Bucket{{Start: m0, Processed: 5, Failed: 1, InFlightMax: 9}, {Start: m1, Processed: 4}}},
-		{"none", []string{}, []Bucket{{Start: m0, InFlightMax: 9}}},
+	// The integration's minutes are its own rollup, not a sum of flows.
+	if err := s.Apply(ctx, Batch{IntegrationCounts: []MinuteCount{{IntegrationID: "orders", Minute: m1, Processed: 2}}}); err != nil {
+		t.Fatal(err)
 	}
-	for _, tt := range tests {
-		got, err := s.Stats(ctx, "orders", tt.flows, m0, to)
-		if err != nil || !sameBuckets(got, tt.want) {
-			t.Errorf("%s: stats = %+v, %v; want %+v", tt.name, got, err, tt.want)
-		}
+	got, err := s.Stats(ctx, "orders", m0, to)
+	if want := []Bucket{{Start: m0, Processed: 5, Failed: 1, InFlightMax: 9}, {Start: m1, Processed: 6}}; err != nil || !sameBuckets(got, want) {
+		t.Errorf("integration stats = %+v, %v; want %+v", got, err, want)
 	}
-	got, err := s.FlowStats(ctx, "orders", "intake", m0, to)
+	got, err = s.FlowStats(ctx, "orders", "intake", m0, to)
 	if err != nil || !sameBuckets(got, []Bucket{{Start: m0, Processed: 5, Failed: 1, InFlightMax: 3}}) {
 		t.Errorf("flow stats = %+v, %v", got, err)
 	}
@@ -255,6 +251,9 @@ func TestStatsOfFlows(t *testing.T) {
 	}
 	if got, _ = s.FlowStats(ctx, "orders", "fulfil", m0, to); len(got) != 0 {
 		t.Errorf("after prune = %+v", got)
+	}
+	if got, _ = s.Stats(ctx, "orders", m0, to); len(got) != 0 {
+		t.Errorf("integration stats after prune = %+v", got)
 	}
 }
 
@@ -289,6 +288,7 @@ func TestUpgradeFromSlice1(t *testing.T) {
 		`INSERT INTO schema_migration VALUES (1, '0001_init.sql', 0)`,
 		`INSERT INTO integration VALUES ('old', 'Old', 'running', 1, 1, 1000, 1000)`,
 		`INSERT INTO version (integration_id, number, source, sha256, created_at) VALUES ('old', 1, 'flow x {}', 'abc', 1000)`,
+		`INSERT INTO stat_rollup VALUES ('old', 'a', 60, 3, 1), ('old', 'b', 60, 4, 0)`,
 	} {
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
 			t.Fatal(err)
@@ -312,5 +312,21 @@ func TestUpgradeFromSlice1(t *testing.T) {
 	}
 	if entries, err := s.VersionEntries(ctx); err != nil || len(entries) != 0 {
 		t.Errorf("entries = %+v, %v", entries, err)
+	}
+	// Slice 1 showed an integration's minutes summed over all its flows.
+	stats, err := s.Stats(ctx, "old", time.Unix(60, 0), time.Unix(120, 0))
+	if err != nil || !sameBuckets(stats, []Bucket{{Start: time.Unix(60, 0).UTC(), Processed: 7, Failed: 1}}) {
+		t.Errorf("minutes of slice 1 = %+v, %v", stats, err)
+	}
+	// A version that counted keeps counting all flows once derived.
+	if err := s.SetDerived(ctx, "old", 1, Derived{Parsed: true, Graph: "{}", EntryFlows: []string{"a"}, CountsAll: true}); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := s.VersionEntries(ctx)
+	if err != nil || len(entries) != 1 || !entries[0].CountsAll || entries[0].Flows[0] != "a" {
+		t.Errorf("entries after derive = %+v, %v", entries, err)
+	}
+	if v, err := s.Version(ctx, "old", 1); err != nil || !v.Derived.CountsAll {
+		t.Errorf("version = %+v, %v", v.Derived, err)
 	}
 }

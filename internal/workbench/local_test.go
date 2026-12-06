@@ -124,9 +124,25 @@ func TestLocalServesAndStops(t *testing.T) {
 
 func TestLocalRestartsAfterAnExit(t *testing.T) {
 	testutil.CheckGoroutines(t)
-	l, dir := startFake(t, runtimetest.WorkbenchScript{ExitRuns: 1, ExitAfterMs: 300})
+	l, dir := startFake(t, runtimetest.WorkbenchScript{ExitRuns: 1, ExitAfterMs: 1500})
 	waitReady(t, l)
 	first := pidOf(t, dir)
+	endpoint := func() endpoint {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		return l.pending
+	}
+	firstEndpoint, firstPort := endpoint(), l.State().Port
+	// The catalog is read from the first run, and kept.
+	if _, err := l.CatalogList(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	l.MCP.mu.Lock()
+	cached, firstGen := l.MCP.list != nil, l.MCP.gen
+	l.MCP.mu.Unlock()
+	if !cached {
+		t.Fatal("the catalog was not kept")
+	}
 
 	// The first run exits; meanwhile nothing serves, then the second run
 	// does, on another port with another token.
@@ -150,6 +166,20 @@ func TestLocalRestartsAfterAnExit(t *testing.T) {
 	}
 	if pidOf(t, dir) == first {
 		t.Error("the second run has the pid of the first")
+	}
+	second := endpoint()
+	if second.token == firstEndpoint.token || len(second.token) != 64 {
+		t.Errorf("the second run has the token of the first, or not 32 bytes of hex: %q", second.token)
+	}
+	if port := l.State().Port; port == firstPort || second.url == firstEndpoint.url {
+		t.Errorf("the second run listens where the first did: port %d, %s", port, second.url)
+	}
+	// What the first run said of the catalog is forgotten.
+	l.MCP.mu.Lock()
+	cached, gen := l.MCP.list != nil, l.MCP.gen
+	l.MCP.mu.Unlock()
+	if cached || gen <= firstGen {
+		t.Errorf("the catalog of the first run is kept (cached %v, generation %d after %d)", cached, gen, firstGen)
 	}
 	if _, err := l.CatalogList(context.Background()); err != nil {
 		t.Errorf("after the restart: %v", err)

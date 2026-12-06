@@ -83,6 +83,8 @@ type NewIntegration struct {
 
 // The limits of what the service takes and gives.
 const (
+	// MaxSourceBytes is the largest document.
+	MaxSourceBytes = 1 << 20
 	// MaxDiagnostics is the most diagnostics in an answer.
 	MaxDiagnostics = 200
 	// MaxEdits is the most edits in one request.

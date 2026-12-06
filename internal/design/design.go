@@ -23,7 +23,7 @@ type Fleet interface {
 	Get(id string) (fleet.Detail, error)
 	Create(ctx context.Context, n fleet.NewIntegration) (fleet.Detail, error)
 	Deploy(ctx context.Context, id string, version int) (fleet.Summary, error)
-	SetEntryFlows(id string, version int, flows []string)
+	SetEntryFlows(id string, version int, flows []string) (countsAll bool)
 	VersionAdded(id string, latest int, flows []string)
 	DraftChanged(id string, has bool)
 }
@@ -66,7 +66,13 @@ func New(cfg Config) (*Service, error) {
 func (s *Service) now() time.Time { return s.cfg.Now().UTC().Truncate(time.Millisecond) }
 
 // lock takes the turn of an integration, waiting for it until ctx is done.
+// It is a NotFoundError for an integration that does not exist, which gets
+// no turn: the turns are kept for as long as the Service lives, and only
+// integrations, which are never deleted, have one.
 func (s *Service) lock(ctx context.Context, id string) (unlock func(), err error) {
+	if _, err := s.integration(id); err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
 	turn, ok := s.locks[id]
 	if !ok {
@@ -90,8 +96,20 @@ var ErrNotFound = store.ErrNotFound
 // workbench when it cannot be reached.
 var ErrUnavailable = workbench.ErrUnavailable
 
+// ErrTimeout is wrapped by the error of an operation the workbench did not
+// finish in time.
+var ErrTimeout = workbench.ErrTimeout
+
+// ErrTooLarge is wrapped by the error for a document that is too large: over
+// MaxSourceBytes, or more than the workbench takes.
+var ErrTooLarge = workbench.ErrTooLarge
+
 // NotFoundError says what does not exist, in words a client may read.
-type NotFoundError struct{ What string }
+// Code tells a client which case it is, where one is defined (CodeNoDraft).
+type NotFoundError struct {
+	What string
+	Code string
+}
 
 func (e *NotFoundError) Error() string { return e.What }
 
@@ -114,9 +132,17 @@ func (e *InvalidError) Error() string {
 type ConflictError struct {
 	Title  string
 	Detail string
+	Code   string // CodeStaleBase or CodeNoChange; "" for the rest
 }
 
 func (e *ConflictError) Error() string { return e.Title + ": " + e.Detail }
+
+// The codes of api/openapi.yaml's Problem that the Design mode decides.
+const (
+	CodeNoDraft  = "no-draft"
+	CodeStale    = "stale-base"
+	CodeNoChange = "no-change"
+)
 
 // The titles of a ConflictError.
 const (

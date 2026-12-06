@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/skin27/aif/internal/dil"
@@ -33,32 +34,107 @@ type analysis struct {
 // forms and its graph. Only a workbench that cannot be reached, or answers
 // what it should not, is an error.
 func (s *Service) analyse(ctx context.Context, source string) (analysis, error) {
-	wb := s.cfg.Workbench
-	checked, err := wb.Validate(ctx, source)
-	if err != nil {
-		return analysis{}, fmt.Errorf("validate: %w", err)
+	if len(source) > MaxSourceBytes {
+		return analysis{}, fmt.Errorf("%w: the document is larger than 1 MiB", ErrTooLarge)
 	}
-	text, canonical, parsed, err := s.canonicalise(ctx, source)
-	if err != nil {
-		return analysis{}, err
+	// Checking and converting are independent; checking is by far the
+	// slower, so they run side by side.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var (
+		wg              sync.WaitGroup
+		text, canonical string
+		parsed          bool
+		convertErr      error
+	)
+	wg.Go(func() { text, canonical, parsed, convertErr = s.canonicalise(ctx, source) })
+	c, checkErr := s.check(ctx, source)
+	if checkErr != nil {
+		cancel() // what is converted is of no use now
 	}
-	a := analysis{validation: validationOf(checked, parsed, s.now())}
+	wg.Wait()
+	if checkErr != nil {
+		return analysis{}, checkErr
+	}
+	if convertErr != nil {
+		return analysis{}, convertErr
+	}
+	a := analysis{validation: validationOf(c.validation, parsed, s.now())}
 	if !parsed {
 		return a, nil
 	}
 	var doc *dil.Node
 	if canonical != "" {
+		var err error
 		if doc, err = dil.Decode([]byte(canonical)); err != nil {
 			return analysis{}, fmt.Errorf("the workbench answered canonical JSON that is not JSON: %w", err)
 		}
 	}
-	g, err := s.deriveGraph(ctx, source, doc, a.validation.Valid)
+	return s.finish(ctx, text, canonical, doc, a.validation, c.links)
+}
+
+// finish derives the graph of a canonical document and what the store keeps
+// of it. links are the workbench's, nil when it could not describe the
+// document.
+func (s *Service) finish(ctx context.Context, text, canonical string, doc *dil.Node, v Validation, links []dil.FlowLink) (analysis, error) {
+	if !v.Valid {
+		links = nil
+	}
+	g, err := s.deriveGraph(ctx, doc, links)
 	if err != nil {
 		return analysis{}, err
 	}
-	a.graph = g
+	a := analysis{validation: v, graph: g}
 	a.derived, err = derivedOf(text, canonical, g)
 	return a, err
+}
+
+// checked is what the workbench says of a document: its validation and,
+// when it can describe it, the links between its flows.
+type checked struct {
+	validation workbench.Validation
+	links      []dil.FlowLink // nil when it was not described
+}
+
+// check validates and describes a document at once: they are the slowest
+// operations of the workbench and do not depend on each other. A document
+// that does not validate is not described; that failure is no error.
+func (s *Service) check(ctx context.Context, source string) (checked, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var (
+		wg          sync.WaitGroup
+		links       []dil.FlowLink
+		describeErr error
+	)
+	wg.Go(func() {
+		d, err := s.cfg.Workbench.Describe(ctx, source)
+		var te *runtime.ToolError
+		switch {
+		case errors.As(err, &te):
+			// Not valid, or valid and still not describable: the links
+			// are derived from the document.
+		case err != nil:
+			describeErr = fmt.Errorf("describe: %w", err)
+		default:
+			links = d.Links
+			if links == nil {
+				links = []dil.FlowLink{}
+			}
+		}
+	})
+	v, err := s.cfg.Workbench.Validate(ctx, source)
+	if err != nil {
+		cancel()
+	}
+	wg.Wait()
+	if err != nil {
+		return checked{}, fmt.Errorf("validate: %w", err)
+	}
+	if describeErr != nil {
+		return checked{}, describeErr
+	}
+	return checked{validation: v, links: links}, nil
 }
 
 // canonicalise turns a document into canonical DIL text and JSON. DIL text
@@ -102,29 +178,16 @@ func (s *Service) canonicalise(ctx context.Context, source string) (text, canoni
 	return text, canonical, true, nil
 }
 
-// deriveGraph derives the graph of a canonical document. The links between
-// flows are the workbench's for a valid document, which it can describe,
-// and derived from the document otherwise.
-func (s *Service) deriveGraph(ctx context.Context, source string, doc *dil.Node, valid bool) (*dil.Graph, error) {
+// deriveGraph derives the graph of a canonical document. links are the
+// workbench's for a valid document it could describe; nil derives them from
+// the document.
+func (s *Service) deriveGraph(ctx context.Context, doc *dil.Node, links []dil.FlowLink) (*dil.Graph, error) {
 	items, err := s.cfg.Workbench.CatalogList(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("catalog: %w", err)
 	}
-	var links []dil.FlowLink
-	if valid && doc != nil {
-		d, err := s.cfg.Workbench.Describe(ctx, source)
-		var te *runtime.ToolError
-		switch {
-		case errors.As(err, &te):
-			// It validated, yet cannot be described: the links are derived.
-		case err != nil:
-			return nil, fmt.Errorf("describe: %w", err)
-		default:
-			links = d.Links
-			if links == nil {
-				links = []dil.FlowLink{}
-			}
-		}
+	if doc == nil {
+		links = nil
 	}
 	g, err := dil.Derive(doc, workbench.Catalog(items), links)
 	if err != nil {

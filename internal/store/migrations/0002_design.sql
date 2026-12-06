@@ -17,6 +17,10 @@ ALTER TABLE version ADD COLUMN canonical_json TEXT NOT NULL DEFAULT '';
 ALTER TABLE version ADD COLUMN graph TEXT NOT NULL DEFAULT '';
 ALTER TABLE version ADD COLUMN flow_count INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE version ADD COLUMN entry_flows TEXT NOT NULL DEFAULT '[]';
+-- counts_all: every flow of the version counts for the integration, not
+-- only its entry flows, because it was counted before its structure was
+-- known (a version of slice 1 that ran). Counts never go down.
+ALTER TABLE version ADD COLUMN counts_all INTEGER NOT NULL DEFAULT 0;
 
 -- At most one draft per integration, kept until it is saved or discarded.
 -- validation is its JSON.
@@ -55,3 +59,21 @@ CREATE TABLE stat_flow_gauge (
 );
 
 CREATE INDEX stat_flow_gauge_minute ON stat_flow_gauge (minute);
+
+-- What an integration processed per minute, counted as its counters are
+-- when the minute is counted (the flows that count for the version that
+-- ran), so that a deploy never changes a minute that is past.
+CREATE TABLE stat_integration_rollup (
+    integration_id TEXT NOT NULL REFERENCES integration (id) ON DELETE CASCADE,
+    minute         INTEGER NOT NULL,
+    processed      INTEGER NOT NULL,
+    failed         INTEGER NOT NULL,
+    PRIMARY KEY (integration_id, minute)
+);
+
+CREATE INDEX stat_integration_rollup_minute ON stat_integration_rollup (minute);
+
+-- Slice 1 counted an integration over all its flows: its minutes stay as
+-- they were shown.
+INSERT INTO stat_integration_rollup (integration_id, minute, processed, failed)
+    SELECT integration_id, minute, SUM(processed), SUM(failed) FROM stat_rollup GROUP BY integration_id, minute;

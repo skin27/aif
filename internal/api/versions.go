@@ -68,7 +68,7 @@ func (s *server) putDraft(w http.ResponseWriter, r *http.Request) {
 		s.problem(w, http.StatusBadRequest, "source is required")
 		return
 	case len(*req.Source) > maxSourceBytes:
-		s.problem(w, http.StatusRequestEntityTooLarge, "source is larger than 4 MiB")
+		s.problem(w, http.StatusRequestEntityTooLarge, "source is larger than 1 MiB")
 		return
 	}
 	if status, detail := baseVersion(req.BaseVersion); status != 0 {

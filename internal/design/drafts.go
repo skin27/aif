@@ -15,7 +15,7 @@ import (
 func (s *Service) draft(ctx context.Context, id string) (store.Draft, error) {
 	d, err := s.cfg.Store.Draft(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
-		return store.Draft{}, notFound("integration %s has no draft", id)
+		return store.Draft{}, &NotFoundError{What: "integration " + id + " has no draft", Code: CodeNoDraft}
 	}
 	return d, err
 }
@@ -39,12 +39,12 @@ func (s *Service) view(ctx context.Context, id string, d store.Draft) (Draft, er
 	if err != nil {
 		return Draft{}, err
 	}
+	// A base of slice 1 is derived now, which needs the workbench.
 	_, baseGraph, err := s.derive(ctx, id, &base)
-	switch {
-	case err != nil:
-		// The changes are a view; the draft is there without them.
-		s.log.Warn("changes of a draft not computed", "integration", id, "error", err)
-	case baseGraph != nil:
+	if err != nil {
+		return Draft{}, err
+	}
+	if baseGraph != nil {
 		c := dil.Compare(baseGraph, g)
 		out.Changes = &c
 	}
@@ -115,13 +115,9 @@ func (s *Service) PutDraft(ctx context.Context, id, source string, base *int) (D
 
 // store keeps a draft and tells the fleet it is there.
 func (s *Service) store(ctx context.Context, id string, base int, source string, a analysis) (Draft, error) {
-	validation, err := json.Marshal(a.validation)
+	d, err := s.draftOf(id, base, source, a)
 	if err != nil {
-		return Draft{}, fmt.Errorf("encode the validation: %w", err)
-	}
-	d := store.Draft{
-		IntegrationID: id, BaseVersion: base, Source: source,
-		Derived: a.derived, Validation: string(validation), UpdatedAt: s.now(),
+		return Draft{}, err
 	}
 	if err := s.cfg.Store.PutDraft(ctx, d); err != nil {
 		return Draft{}, err
@@ -130,11 +126,25 @@ func (s *Service) store(ctx context.Context, id string, base int, source string,
 	return s.view(ctx, id, d)
 }
 
+// draftOf is the draft a document would make, as the store keeps it.
+func (s *Service) draftOf(id string, base int, source string, a analysis) (store.Draft, error) {
+	validation, err := json.Marshal(a.validation)
+	if err != nil {
+		return store.Draft{}, fmt.Errorf("encode the validation: %w", err)
+	}
+	return store.Draft{
+		IntegrationID: id, BaseVersion: base, Source: source,
+		Derived: a.derived, Validation: string(validation), UpdatedAt: s.now(),
+	}, nil
+}
+
 // EditDraft applies edits to the canonical form of the draft, all or none,
 // prints it as the draft's source and validates it. Without a draft, one is
 // made from base, or the latest version. An edit that names a flow or step
 // the document does not have is a *RefusedError; a draft that does not
-// parse a *ConflictError.
+// parse a *ConflictError. Edits that change nothing make no draft: without
+// one, the answer is the draft the base version would make, and nothing is
+// kept.
 func (s *Service) EditDraft(ctx context.Context, id string, base *int, edits []dil.Edit) (Draft, error) {
 	unlock, err := s.lock(ctx, id)
 	if err != nil {
@@ -146,6 +156,7 @@ func (s *Service) EditDraft(ctx context.Context, id string, base *int, edits []d
 	}
 	var canonical string
 	baseVersion := 0
+	fresh := false // no draft exists
 	if existing, err := s.draft(ctx, id); err == nil {
 		if !existing.Derived.Parsed {
 			return Draft{}, &ConflictError{Title: TitleUnparsed, Detail: "the draft does not parse, so it has no structure to edit: fix its source, or discard it"}
@@ -165,7 +176,7 @@ func (s *Service) EditDraft(ctx context.Context, id string, base *int, edits []d
 		if !derived.Parsed {
 			return Draft{}, &ConflictError{Title: TitleUnparsed, Detail: fmt.Sprintf("version %d does not parse, so it has no structure to edit", v.Number)}
 		}
-		canonical, baseVersion = derived.CanonicalJSON, v.Number
+		canonical, baseVersion, fresh = derived.CanonicalJSON, v.Number, true
 	}
 
 	var doc *dil.Node
@@ -190,16 +201,20 @@ func (s *Service) EditDraft(ctx context.Context, id string, base *int, edits []d
 	if err != nil {
 		return Draft{}, fmt.Errorf("print the edited document: %w", err)
 	}
-	checked, err := s.cfg.Workbench.Validate(ctx, text)
+	c, err := s.check(ctx, text)
 	if err != nil {
-		return Draft{}, fmt.Errorf("validate: %w", err)
-	}
-	a := analysis{validation: validationOf(checked, true, s.now())}
-	if a.graph, err = s.deriveGraph(ctx, text, edited, a.validation.Valid); err != nil {
 		return Draft{}, err
 	}
-	if a.derived, err = derivedOf(text, canonicalJSON, a.graph); err != nil {
+	a, err := s.finish(ctx, text, canonicalJSON, edited, validationOf(c.validation, true, s.now()), c.links)
+	if err != nil {
 		return Draft{}, err
+	}
+	if fresh && canonicalJSON == canonical {
+		d, err := s.draftOf(id, baseVersion, text, a)
+		if err != nil {
+			return Draft{}, err
+		}
+		return s.view(ctx, id, d)
 	}
 	return s.store(ctx, id, baseVersion, text, a)
 }
@@ -243,7 +258,7 @@ func (s *Service) SaveDraft(ctx context.Context, id, message string) (Version, e
 		return Version{}, err
 	}
 	if detail.LatestVersion != d.BaseVersion {
-		return Version{}, &ConflictError{Title: TitleStale, Detail: fmt.Sprintf("the draft is based on version %d; version %d was saved since", d.BaseVersion, detail.LatestVersion)}
+		return Version{}, &ConflictError{Title: TitleStale, Code: CodeStale, Detail: fmt.Sprintf("the draft is based on version %d; version %d was saved since", d.BaseVersion, detail.LatestVersion)}
 	}
 	a, err := s.analyse(ctx, d.Source)
 	if err != nil {
@@ -261,13 +276,13 @@ func (s *Service) SaveDraft(ctx context.Context, id, message string) (Version, e
 		return Version{}, err
 	}
 	if base.Source == d.Source || (baseDerived.Parsed && baseDerived.CanonicalText == a.derived.CanonicalText) {
-		return Version{}, &ConflictError{Title: TitleUnchanged, Detail: fmt.Sprintf("the draft reads as version %d does", d.BaseVersion)}
+		return Version{}, &ConflictError{Title: TitleUnchanged, Code: CodeNoChange, Detail: fmt.Sprintf("the draft reads as version %d does", d.BaseVersion)}
 	}
 	number, err := s.cfg.Store.AddVersion(ctx, id, d.BaseVersion, store.NewVersion{
 		Source: d.Source, Author: "human", Message: message, CreatedAt: s.now(), Derived: &a.derived,
 	})
 	if errors.Is(err, store.ErrStale) {
-		return Version{}, &ConflictError{Title: TitleStale, Detail: "another version was saved since the draft was made"}
+		return Version{}, &ConflictError{Title: TitleStale, Code: CodeStale, Detail: "another version was saved since the draft was made"}
 	}
 	if err != nil {
 		return Version{}, err

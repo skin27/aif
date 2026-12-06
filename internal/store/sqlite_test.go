@@ -164,7 +164,7 @@ func TestApplyMinutesAndStats(t *testing.T) {
 
 	batches := []Batch{
 		{
-			Counts: []MinuteCount{
+			IntegrationCounts: []MinuteCount{
 				{IntegrationID: "orders", FlowID: "a", Minute: m0.Add(10 * time.Second), Processed: 2, Failed: 1},
 				{IntegrationID: "orders", FlowID: "b", Minute: m0, Processed: 3},
 				{IntegrationID: "orders", FlowID: "a", Minute: m2, Processed: 7},
@@ -173,7 +173,7 @@ func TestApplyMinutesAndStats(t *testing.T) {
 			Gauges: []MinuteGauge{{IntegrationID: "orders", Minute: m0, InFlightMax: 4}},
 		},
 		{
-			Counts: []MinuteCount{{IntegrationID: "orders", FlowID: "a", Minute: m0.Add(50 * time.Second), Processed: 1}},
+			IntegrationCounts: []MinuteCount{{IntegrationID: "orders", FlowID: "a", Minute: m0.Add(50 * time.Second), Processed: 1}},
 			Gauges: []MinuteGauge{
 				{IntegrationID: "orders", Minute: m0, InFlightMax: 2}, // lower: kept at 4
 				{IntegrationID: "orders", Minute: m1, InFlightMax: 5}, // a minute with a gauge only
@@ -186,7 +186,7 @@ func TestApplyMinutesAndStats(t *testing.T) {
 		}
 	}
 
-	got, err := s.Stats(ctx, "orders", nil, m0, m2.Add(time.Minute))
+	got, err := s.Stats(ctx, "orders", m0, m2.Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +206,7 @@ func TestApplyMinutesAndStats(t *testing.T) {
 	}
 
 	// [from, to): the minute that starts at to is out.
-	got, err = s.Stats(ctx, "orders", nil, m0, m2)
+	got, err = s.Stats(ctx, "orders", m0, m2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +217,7 @@ func TestApplyMinutesAndStats(t *testing.T) {
 	if err := s.PruneStats(ctx, m2); err != nil {
 		t.Fatal(err)
 	}
-	got, err = s.Stats(ctx, "orders", nil, m0, m2.Add(time.Minute))
+	got, err = s.Stats(ctx, "orders", m0, m2.Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -326,10 +326,10 @@ func TestEverythingSurvivesReopen(t *testing.T) {
 	s, path := openTemp(t)
 	create(t, s, "orders", "Orders")
 	if err := s.Apply(ctx, Batch{
-		Totals:      []FlowTotal{{IntegrationID: "orders", Version: 1, FlowID: "a", Processed: 41, Failed: 2, LastProcessedAt: t0, LastFailedAt: t0}},
-		Counts:      []MinuteCount{{IntegrationID: "orders", FlowID: "a", Minute: t0, Processed: 41, Failed: 2}},
-		Gauges:      []MinuteGauge{{IntegrationID: "orders", Minute: t0, InFlightMax: 3}},
-		Checkpoints: []Checkpoint{{IntegrationID: "orders", InstanceID: "orders-0", FlowID: "a", RunStartedAt: t0, Completed: 41, Failed: 2}},
+		Totals:            []FlowTotal{{IntegrationID: "orders", Version: 1, FlowID: "a", Processed: 41, Failed: 2, LastProcessedAt: t0, LastFailedAt: t0}},
+		IntegrationCounts: []MinuteCount{{IntegrationID: "orders", FlowID: "a", Minute: t0, Processed: 41, Failed: 2}},
+		Gauges:            []MinuteGauge{{IntegrationID: "orders", Minute: t0, InFlightMax: 3}},
+		Checkpoints:       []Checkpoint{{IntegrationID: "orders", InstanceID: "orders-0", FlowID: "a", RunStartedAt: t0, Completed: 41, Failed: 2}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -350,7 +350,7 @@ func TestEverythingSurvivesReopen(t *testing.T) {
 	if err != nil || len(cps) != 1 || cps[0].Completed != 41 || !cps[0].RunStartedAt.Equal(t0) {
 		t.Errorf("checkpoints after reopen = %+v, %v", cps, err)
 	}
-	stats, err := s.Stats(ctx, "orders", nil, t0, t0.Add(time.Minute))
+	stats, err := s.Stats(ctx, "orders", t0, t0.Add(time.Minute))
 	if err != nil || len(stats) != 1 || stats[0].Processed != 41 || stats[0].InFlightMax != 3 {
 		t.Errorf("stats after reopen = %+v, %v", stats, err)
 	}

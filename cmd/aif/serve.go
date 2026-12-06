@@ -28,7 +28,7 @@ import (
 const (
 	httpShutdownTimeout    = 5 * time.Second
 	runtimeShutdownTimeout = 15 * time.Second
-	maxSeedBytes           = 4 << 20
+	maxSeedBytes           = design.MaxSourceBytes
 	// workbenchStartTimeout is how long the workbench may take to serve
 	// before the Factory gives up starting.
 	workbenchStartTimeout = 60 * time.Second
@@ -258,7 +258,7 @@ func readSeed(path string) (string, error) {
 		return "", fmt.Errorf("read %s: %w", path, err)
 	}
 	if len(data) > maxSeedBytes {
-		return "", fmt.Errorf("%s is larger than 4 MiB", path)
+		return "", fmt.Errorf("%s is larger than 1 MiB", path)
 	}
 	if len(data) == 0 {
 		return "", fmt.Errorf("%s is empty", path)

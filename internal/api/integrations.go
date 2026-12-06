@@ -90,7 +90,7 @@ func (s *server) createIntegration(w http.ResponseWriter, r *http.Request) {
 		s.problem(w, http.StatusBadRequest, "source is required")
 		return
 	case len(*req.Source) > maxSourceBytes:
-		s.problem(w, http.StatusRequestEntityTooLarge, "source is larger than 4 MiB")
+		s.problem(w, http.StatusRequestEntityTooLarge, "source is larger than 1 MiB")
 		return
 	}
 	var id string
@@ -171,7 +171,7 @@ func bodyError(err error) (status int, detail string) {
 	var mistyped *json.UnmarshalTypeError
 	switch {
 	case errors.As(err, &tooLarge):
-		return http.StatusRequestEntityTooLarge, "the body is too large: a source may be at most 4 MiB"
+		return http.StatusRequestEntityTooLarge, "the body is too large: a source may be at most 1 MiB"
 	case errors.Is(err, io.EOF):
 		return http.StatusBadRequest, "the body is empty"
 	case errors.As(err, &mistyped):

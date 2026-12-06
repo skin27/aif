@@ -8,18 +8,24 @@ import (
 	"github.com/skin27/aif/internal/store"
 )
 
-// SetEntryFlows records the entry flows of a version of an integration, once
-// its structure is known, and publishes the summary when its counts change.
-func (f *Fleet) SetEntryFlows(id string, version int, flows []string) {
+// SetEntryFlows records the entry flows of a version of an integration,
+// once its structure is known, and reports whether all its flows count all
+// the same: they do when the version counted before its entry flows were
+// known, so that what it counted does not go down. The caller keeps that
+// with the version.
+func (f *Fleet) SetEntryFlows(id string, version int, flows []string) (countsAll bool) {
 	now := f.now()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	e := f.entries[id]
 	if e == nil {
-		return
+		return false
 	}
-	e.entries[version] = slices.Clone(flows)
+	c := e.entries[version]
+	c.entry = slices.Clone(flows)
+	e.entries[version] = c
 	f.refresh(e, now)
+	return c.all
 }
 
 // VersionAdded records that an integration has a new latest version, saved
@@ -33,7 +39,7 @@ func (f *Fleet) VersionAdded(id string, latest int, flows []string) {
 		return
 	}
 	if flows != nil {
-		e.entries[latest] = slices.Clone(flows)
+		e.entries[latest] = counting{entry: slices.Clone(flows)}
 	}
 	e.in.Latest = max(e.in.Latest, latest)
 	e.in.HasDraft = false

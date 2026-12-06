@@ -20,6 +20,9 @@ type Derived struct {
 	Graph         string // JSON
 	FlowCount     int
 	EntryFlows    []string
+	// CountsAll: every flow of the version counts for the integration,
+	// because it was counted before its entry flows were known.
+	CountsAll bool
 }
 
 // NewVersion is a version to store.
@@ -53,11 +56,13 @@ type Version struct {
 	Derived *Derived // nil until it was derived
 }
 
-// VersionEntries are the entry flows of one version whose document parsed.
+// VersionEntries are the entry flows of one version whose document parsed,
+// and whether all its flows count all the same (see Derived.CountsAll).
 type VersionEntries struct {
 	IntegrationID string
 	Version       int
 	Flows         []string
+	CountsAll     bool
 }
 
 // Draft is the draft of an integration.

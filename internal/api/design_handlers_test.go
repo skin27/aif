@@ -157,9 +157,18 @@ func TestDesignErrorsAreAnswered(t *testing.T) {
 					t.Error("a refused edit has diagnostics")
 				}
 			}},
-		{"stale", &design.ConflictError{Title: design.TitleStale, Detail: "d"}, http.StatusConflict, design.TitleStale, nil},
-		{"unchanged", &design.ConflictError{Title: design.TitleUnchanged, Detail: "d"}, http.StatusConflict, design.TitleUnchanged, nil},
+		{"no draft", &design.NotFoundError{What: "integration orders has no draft", Code: design.CodeNoDraft}, http.StatusNotFound, "Not Found", nil},
+		{"stale", &design.ConflictError{Title: design.TitleStale, Code: design.CodeStale, Detail: "d"}, http.StatusConflict, design.TitleStale, nil},
+		{"unchanged", &design.ConflictError{Title: design.TitleUnchanged, Code: design.CodeNoChange, Detail: "d"}, http.StatusConflict, design.TitleUnchanged, nil},
+		{"unparsed", &design.ConflictError{Title: design.TitleUnparsed, Detail: "d"}, http.StatusConflict, design.TitleUnparsed, nil},
 		{"unavailable", fmt.Errorf("validate: %w", design.ErrUnavailable), http.StatusServiceUnavailable, "Service Unavailable", nil},
+		{"timeout", fmt.Errorf("validate: %w", design.ErrTimeout), http.StatusServiceUnavailable, "Service Unavailable",
+			func(t *testing.T, m map[string]any) {
+				if !strings.Contains(m["detail"].(string), "took too long") {
+					t.Errorf("detail = %v", m["detail"])
+				}
+			}},
+		{"too large", fmt.Errorf("convert: %w", design.ErrTooLarge), http.StatusRequestEntityTooLarge, "Request Entity Too Large", nil},
 		{"internal", errors.New("disk on fire at /secret/path"), http.StatusInternalServerError, "Internal Server Error",
 			func(t *testing.T, m map[string]any) {
 				if strings.Contains(fmt.Sprint(m), "secret") {
@@ -184,6 +193,10 @@ func TestDesignErrorsAreAnswered(t *testing.T) {
 		{http.MethodGet, "/api/catalog/setbody", ""},
 		{http.MethodPost, "/api/integrations", `{"name":"New","source":"x"}`},
 	}
+	codes := map[string]string{
+		"no draft": "no-draft", "invalid": "invalid-document", "stale": "stale-base", "unchanged": "no-change",
+		"unavailable": "workbench-unavailable",
+	}
 	for _, tt := range tests {
 		for _, route := range routes {
 			t.Run(tt.name+" "+route.method+" "+route.path, func(t *testing.T) {
@@ -193,6 +206,9 @@ func TestDesignErrorsAreAnswered(t *testing.T) {
 				m := problemOf(t, rec, tt.status)
 				if m["title"] != tt.title {
 					t.Errorf("title = %v, want %s", m["title"], tt.title)
+				}
+				if code, _ := m["code"].(string); code != codes[tt.name] {
+					t.Errorf("code = %q, want %q", code, codes[tt.name])
 				}
 				if tt.check != nil {
 					tt.check(t, m)

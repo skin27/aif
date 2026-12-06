@@ -20,6 +20,14 @@ import (
 // cannot be reached.
 var ErrUnavailable = runtime.ErrUnavailable
 
+// ErrTooLarge is wrapped by the error of an operation whose document the
+// workbench refuses as too large.
+var ErrTooLarge = runtime.ErrTooLarge
+
+// ErrTimeout is wrapped by the error of an operation the workbench did not
+// finish in time.
+var ErrTimeout = runtime.ErrTimeout
+
 // ErrUnknownStep is wrapped by the error of CatalogGet for a name the
 // catalog does not have.
 var ErrUnknownStep = errors.New("no such step in the catalog")

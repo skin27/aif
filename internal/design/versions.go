@@ -37,17 +37,28 @@ func (s *Service) derive(ctx context.Context, id string, v *store.Version) (stor
 		g, err := graphOf(*v.Derived)
 		return *v.Derived, g, err
 	}
+	return s.deriveNow(ctx, id, v, false)
+}
+
+// deriveNow asks the workbench for what a version is made of and keeps it.
+// counted says that the version has counted already (what Prime reads in
+// the store, before the fleet knows it): then all its flows go on counting,
+// as they did, and so does a version the fleet says has counted.
+func (s *Service) deriveNow(ctx context.Context, id string, v *store.Version, counted bool) (store.Derived, *dil.Graph, error) {
 	a, err := s.analyse(ctx, v.Source)
 	if err != nil {
 		return store.Derived{}, nil, err
 	}
-	if err := s.cfg.Store.SetDerived(ctx, id, v.Number, a.derived); err != nil {
-		return store.Derived{}, nil, err
-	}
 	if a.derived.Parsed {
-		s.cfg.Fleet.SetEntryFlows(id, v.Number, a.derived.EntryFlows)
+		// The fleet decides first, so that it never counts by one rule
+		// and the store keeps another.
+		countsAll := s.cfg.Fleet.SetEntryFlows(id, v.Number, a.derived.EntryFlows)
+		a.derived.CountsAll = countsAll || counted
 	} else {
 		s.log.Warn("a version does not parse: it has no structure", "integration", id, "version", v.Number)
+	}
+	if err := s.cfg.Store.SetDerived(ctx, id, v.Number, a.derived); err != nil {
+		return store.Derived{}, nil, err
 	}
 	v.Derived = &a.derived
 	v.IsDerived, v.Parsed, v.FlowCount = true, a.derived.Parsed, a.derived.FlowCount
@@ -56,8 +67,9 @@ func (s *Service) derive(ctx context.Context, id string, v *store.Version) (stor
 
 // Prime derives, through the workbench, the versions the fleet counts by
 // before it loads: the deployed version of every integration and every
-// version that has counts. What cannot be derived now (the workbench is
-// down) is derived when it is first needed; until then its flows all count.
+// version that has counts. A version that counted before (a version of
+// slice 1) goes on counting all its flows, so that its counts do not go
+// down. What cannot be derived now is derived when it is first needed.
 func (s *Service) Prime(ctx context.Context) error {
 	integrations, err := s.cfg.Store.Integrations(ctx)
 	if err != nil {
@@ -72,6 +84,7 @@ func (s *Service) Prime(ctx context.Context) error {
 		version int
 	}
 	need := make(map[key]bool)
+	counted := make(map[key]bool)
 	var order []key
 	add := func(k key) {
 		if !need[k] {
@@ -84,6 +97,7 @@ func (s *Service) Prime(ctx context.Context) error {
 	}
 	for _, t := range totals {
 		add(key{t.IntegrationID, t.Version})
+		counted[key{t.IntegrationID, t.Version}] = true
 	}
 	for _, k := range order {
 		v, err := s.cfg.Store.Version(ctx, k.id, k.version)
@@ -96,7 +110,7 @@ func (s *Service) Prime(ctx context.Context) error {
 		if v.Derived != nil {
 			continue
 		}
-		if _, _, err := s.derive(ctx, k.id, &v); err != nil {
+		if _, _, err := s.deriveNow(ctx, k.id, &v, counted[k]); err != nil {
 			s.log.Warn("version not derived, it will be when it is needed", "integration", k.id, "version", k.version, "error", err)
 		}
 	}

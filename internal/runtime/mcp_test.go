@@ -161,6 +161,28 @@ func TestMCPTimeout(t *testing.T) {
 	if took := time.Since(start); took > 2*time.Second {
 		t.Errorf("the timeout held for %v", took)
 	}
+	err := c.Discover(context.Background())
+	if !errors.Is(err, ErrTimeout) || errors.Is(err, ErrUnavailable) {
+		t.Errorf("a timeout is %v, want ErrTimeout and not ErrUnavailable", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if err := c.Discover(ctx); !errors.Is(err, ErrTimeout) {
+		t.Errorf("a deadline of the caller is %v, want ErrTimeout", err)
+	}
+}
+
+func TestMCPTooLarge(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "too large", http.StatusRequestEntityTooLarge)
+	}))
+	defer srv.Close()
+	c := NewMCPClient(MCPConfig{Timeout: 5 * time.Second})
+	defer c.Close()
+	c.SetEndpoint(srv.URL+"/mcp", testToken)
+	if _, err := c.CallTool(context.Background(), "dif_convert", map[string]any{}); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("413 is %v, want ErrTooLarge", err)
+	}
 }
 
 func TestMCPAtMostEightAtOnce(t *testing.T) {

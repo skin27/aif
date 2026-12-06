@@ -42,6 +42,8 @@ type fakeFleet struct {
 	details  map[string]fleet.Detail
 	entries  map[string][]string // "id/version" -> entry flows
 	deployed []int
+	// countsAll is what SetEntryFlows answers: the version counted before.
+	countsAll bool
 }
 
 func (f *fakeFleet) Get(id string) (fleet.Detail, error) {
@@ -83,10 +85,11 @@ func (f *fakeFleet) Deploy(ctx context.Context, id string, version int) (fleet.S
 	return d.Summary, nil
 }
 
-func (f *fakeFleet) SetEntryFlows(id string, version int, flows []string) {
+func (f *fakeFleet) SetEntryFlows(id string, version int, flows []string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.entries[fmt.Sprintf("%s/%d", id, version)] = flows
+	return f.countsAll
 }
 
 func (f *fakeFleet) VersionAdded(id string, latest int, flows []string) {

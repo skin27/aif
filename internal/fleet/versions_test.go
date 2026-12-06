@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -105,12 +106,113 @@ func TestCountsOverAllFlowsWhenNoneIsKnown(t *testing.T) {
 			if got := r.summary("orders").Counters.Processed; got != 10 {
 				t.Errorf("processed = %d, want 10", got)
 			}
-			// Once the structure is known, it counts.
-			r.f.SetEntryFlows("orders", 1, []string{"fulfil"})
-			if got := r.summary("orders").Counters.Processed; got != 7 {
-				t.Errorf("processed with an entry flow = %d, want 7", got)
-			}
 		})
+	}
+}
+
+// TestCountsNeverGoDownWhenAVersionIsDerivedLate: a version that counted
+// before its entry flows were known goes on counting all its flows once
+// they are, also after a restart, so that nothing it counted is taken back.
+func TestCountsNeverGoDownWhenAVersionIsDerivedLate(t *testing.T) {
+	client := newFlowsClient()
+	r := newRigWith(t, client)
+	r.createOrders(nil)
+	r.event("orders", instanceOf(1, "http://v1", r.clock.Now()))
+	client.set("http://v1", "review", 3, 0)
+	client.set("http://v1", "fulfil", 7, 0)
+	r.poll()
+
+	if countsAll := r.f.SetEntryFlows("orders", 1, []string{"fulfil"}); !countsAll {
+		t.Error("a version that counted is not said to count all its flows")
+	}
+	if got := r.summary("orders").Counters.Processed; got != 10 {
+		t.Errorf("processed after the entry flows became known = %d, want 10", got)
+	}
+	client.set("http://v1", "review", 5, 0)
+	r.poll()
+	if got := r.summary("orders").Counters.Processed; got != 12 {
+		t.Errorf("processed = %d, want 12: review still counts", got)
+	}
+	for _, fl := range r.detail("orders").Flows {
+		if fl.Entry != (fl.ID == "fulfil") {
+			t.Errorf("flow %s: entry %v", fl.ID, fl.Entry)
+		}
+	}
+	r.reopen()
+	if got := r.summary("orders").Counters.Processed; got != 12 {
+		t.Errorf("processed after a restart = %d, want 12", got)
+	}
+
+	// A version that did not count yet counts by its entry flows.
+	r2 := newRigWith(t, client)
+	r2.createOrders(nil)
+	if countsAll := r2.f.SetEntryFlows("orders", 1, []string{"fulfil"}); countsAll {
+		t.Error("a version that never counted counts all its flows")
+	}
+	r2.event("orders", instanceOf(1, "http://v1", r2.clock.Now()))
+	r2.poll()
+	if got := r2.summary("orders").Counters.Processed; got != 7 {
+		t.Errorf("processed = %d, want 7: fulfil only", got)
+	}
+}
+
+// TestStatsBucketsKeepWhatWasCounted: the buckets of an integration are
+// counted as its counters are, minute by minute; a deploy that changes the
+// entry flows changes no minute that is past, and the buckets add up to the
+// counters.
+func TestStatsBucketsKeepWhatWasCounted(t *testing.T) {
+	client := newFlowsClient()
+	r := newRigWith(t, client)
+	ctx := context.Background()
+	r.createOrders([]string{"intake"})
+	r.event("orders", instanceOf(1, "http://v1", r.clock.Now()))
+	client.set("http://v1", "intake", 0, 0)
+	client.set("http://v1", "review", 0, 0)
+	r.poll()
+	client.set("http://v1", "intake", 5, 0)
+	client.set("http://v1", "review", 3, 0)
+	r.poll()
+
+	buckets := func() []store.Bucket {
+		t.Helper()
+		b, err := r.f.Stats(ctx, "orders", "", 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	first := buckets()[2]
+	if first.Processed != 5 {
+		t.Fatalf("bucket of the first minute = %+v, want 5", first)
+	}
+
+	// Version 2 has review as its entry flow; it runs in the next minute.
+	for i, entry := range [][]string{{"review"}, {"intake"}} {
+		version := i + 2
+		if _, err := r.db.AddVersion(ctx, "orders", version-1, store.NewVersion{Source: "v"}); err != nil {
+			t.Fatal(err)
+		}
+		r.f.VersionAdded("orders", version, entry)
+		if _, err := r.f.Deploy(ctx, "orders", version); err != nil {
+			t.Fatal(err)
+		}
+		r.clock.advance(time.Minute)
+		url := "http://v" + strconv.Itoa(version)
+		r.event("orders", instanceOf(version, url, r.clock.Now()))
+		client.set(url, "intake", 0, 0)
+		client.set(url, "review", 0, 0)
+		r.poll()
+		client.set(url, "intake", 2, 0)
+		client.set(url, "review", 4, 0)
+		r.poll()
+	}
+	b := buckets()
+	if b[0].Processed != 5 || b[1].Processed != 4 || b[2].Processed != 2 {
+		t.Errorf("buckets = %d, %d, %d; want 5 (intake of v1), 4 (review of v2), 2 (intake of v3)", b[0].Processed, b[1].Processed, b[2].Processed)
+	}
+	sum := b[0].Processed + b[1].Processed + b[2].Processed
+	if got := r.summary("orders").Counters.Processed; got != sum {
+		t.Errorf("processed %d, the buckets add up to %d", got, sum)
 	}
 }
 

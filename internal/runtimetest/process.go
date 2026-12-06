@@ -82,12 +82,17 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	watch := flags.Bool("watch", false, "")
 	sandbox := flags.Bool("sandbox", false, "")
 	mcpAddr := flags.String("mcp-address", "", "")
+	maxBytes := flags.Int64("max-bytes", 4<<20, "")
 	flags.String("log-format", "json", "")
 	flags.Duration("shutdown-timeout", 0, "")
 	if err := flags.Parse(args[1:]); err != nil {
 		return 2
 	}
 	if *mcpAddr != "" {
+		if *maxBytes != 64<<20 {
+			fmt.Fprintln(stderr, "Error: a workbench takes documents of up to 64 MiB (--max-bytes 67108864)")
+			return 2
+		}
 		return mainWorkbench(*dir, *mcpAddr, *watch, *sandbox, args, stdout, stderr)
 	}
 	raw, err := os.ReadFile(*file)

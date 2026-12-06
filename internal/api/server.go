@@ -70,7 +70,10 @@ type Config struct {
 	// WriteTimeout bounds the writing of one answer, and of one event on a
 	// stream. Default 30s.
 	WriteTimeout time.Duration
-	Logger       *slog.Logger // default slog.Default()
+	// SlowWriteTimeout bounds the answer of a route that waits for the
+	// workbench, which can take minutes for a large document. Default 5m.
+	SlowWriteTimeout time.Duration
+	Logger           *slog.Logger // default slog.Default()
 }
 
 type server struct {
@@ -83,7 +86,7 @@ type server struct {
 // which escaping can make one byte six (\u0000), with room for the other
 // fields.
 const (
-	maxSourceBytes  = 4 << 20
+	maxSourceBytes  = design.MaxSourceBytes
 	maxBodyBytes    = 6*maxSourceBytes + 64<<10
 	maxNameRunes    = 100
 	maxMessageRunes = 500
@@ -101,6 +104,9 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	if cfg.WriteTimeout <= 0 {
 		cfg.WriteTimeout = 30 * time.Second
 	}
+	if cfg.SlowWriteTimeout <= 0 {
+		cfg.SlowWriteTimeout = 5 * time.Minute
+	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
@@ -110,30 +116,30 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	api.Handle("/api/health", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.getHealth}))
 	api.Handle("/api/integrations", s.methods(map[string]http.HandlerFunc{
 		http.MethodGet:  s.listIntegrations,
-		http.MethodPost: s.createIntegration,
+		http.MethodPost: s.slow(s.createIntegration),
 	}))
 	api.Handle("/api/integrations/{id}", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.getIntegration}))
 	api.Handle("/api/integrations/{id}/play", s.methods(map[string]http.HandlerFunc{http.MethodPost: s.playIntegration}))
 	api.Handle("/api/integrations/{id}/stop", s.methods(map[string]http.HandlerFunc{http.MethodPost: s.stopIntegration}))
 	api.Handle("/api/integrations/{id}/stats", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.getStats}))
-	api.Handle("/api/integrations/{id}/versions", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.listVersions}))
-	api.Handle("/api/integrations/{id}/versions/{version}", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.getVersion}))
+	api.Handle("/api/integrations/{id}/versions", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.slow(s.listVersions)}))
+	api.Handle("/api/integrations/{id}/versions/{version}", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.slow(s.getVersion)}))
 	api.Handle("/api/integrations/{id}/draft", s.methods(map[string]http.HandlerFunc{
-		http.MethodGet:    s.getDraft,
-		http.MethodPut:    s.putDraft,
+		http.MethodGet:    s.slow(s.getDraft),
+		http.MethodPut:    s.slow(s.putDraft),
 		http.MethodDelete: s.discardDraft,
 	}))
-	api.Handle("/api/integrations/{id}/draft/edits", s.methods(map[string]http.HandlerFunc{http.MethodPost: s.editDraft}))
-	api.Handle("/api/integrations/{id}/draft/save", s.methods(map[string]http.HandlerFunc{http.MethodPost: s.saveDraft}))
-	api.Handle("/api/integrations/{id}/deploy", s.methods(map[string]http.HandlerFunc{http.MethodPost: s.deployVersion}))
-	api.Handle("/api/integrations/{id}/diff", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.getDiff}))
+	api.Handle("/api/integrations/{id}/draft/edits", s.methods(map[string]http.HandlerFunc{http.MethodPost: s.slow(s.editDraft)}))
+	api.Handle("/api/integrations/{id}/draft/save", s.methods(map[string]http.HandlerFunc{http.MethodPost: s.slow(s.saveDraft)}))
+	api.Handle("/api/integrations/{id}/deploy", s.methods(map[string]http.HandlerFunc{http.MethodPost: s.slow(s.deployVersion)}))
+	api.Handle("/api/integrations/{id}/diff", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.slow(s.getDiff)}))
 	api.Handle("/api/integrations/{id}/notes", s.methods(map[string]http.HandlerFunc{
 		http.MethodGet:    s.listNotes,
 		http.MethodPut:    s.putNote,
 		http.MethodDelete: s.deleteNote,
 	}))
-	api.Handle("/api/catalog", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.listCatalog}))
-	api.Handle("/api/catalog/{name}", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.getCatalogEntry}))
+	api.Handle("/api/catalog", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.slow(s.listCatalog)}))
+	api.Handle("/api/catalog/{name}", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.slow(s.getCatalogEntry)}))
 	api.Handle("/api/events", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.streamEvents}))
 	api.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		s.problem(w, http.StatusNotFound, "the API has no such route")
@@ -163,6 +169,17 @@ func (s *server) methods(byMethod map[string]http.HandlerFunc) http.Handler {
 		}
 		h(w, r)
 	})
+}
+
+// slow gives a route that waits for the workbench the time it may take
+// before its answer is written.
+func (s *server) slow(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(s.cfg.SlowWriteTimeout)); err != nil {
+			s.log.Debug("no write deadline", "error", err)
+		}
+		h(w, r)
+	}
 }
 
 // noStore puts `Cache-Control: no-store` on every answer, of the API and of

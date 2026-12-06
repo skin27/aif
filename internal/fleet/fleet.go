@@ -183,7 +183,14 @@ func (f *Fleet) Load(ctx context.Context) error {
 	}
 	for _, v := range entries {
 		if e := f.entries[v.IntegrationID]; e != nil {
-			e.entries[v.Version] = v.Flows
+			e.entries[v.Version] = counting{entry: v.Flows, all: v.CountsAll}
+		}
+	}
+	// A version that counted and whose structure is not known counts all
+	// its flows, as it did.
+	for _, t := range totals {
+		if e := f.entries[t.IntegrationID]; e != nil {
+			e.decide(t.Version)
 		}
 	}
 	for _, c := range checkpoints {
@@ -309,7 +316,7 @@ func (f *Fleet) Create(ctx context.Context, n NewIntegration) (Detail, error) {
 	f.mu.Lock()
 	e := newEntry(in)
 	if d := version.Derived; d != nil && d.Parsed {
-		e.entries[in.Version] = d.EntryFlows
+		e.entries[in.Version] = counting{entry: d.EntryFlows, all: d.CountsAll}
 	}
 	f.entries[in.ID] = e
 	e.summary = f.summarize(e, now)
@@ -386,15 +393,11 @@ func (f *Fleet) setDesired(ctx context.Context, id string, desired store.Desired
 
 // Stats returns one bucket for each of the last minutes of an integration,
 // or of one flow of it when flow is not empty, oldest first, the last being
-// the minute that runs now. The buckets of the integration are summed over
-// the entry flows of its deployed version, as its counts are.
+// the minute that runs now. The buckets of the integration were counted as
+// its counters are, minute by minute.
 func (f *Fleet) Stats(ctx context.Context, id, flow string, minutes int) ([]store.Bucket, error) {
 	f.mu.Lock()
-	e, ok := f.entries[id]
-	var flows []string
-	if ok {
-		flows = e.statsFlows()
-	}
+	_, ok := f.entries[id]
 	f.mu.Unlock()
 	if !ok {
 		return nil, fmt.Errorf("integration %q: %w", id, ErrNotFound)
@@ -410,7 +413,7 @@ func (f *Fleet) Stats(ctx context.Context, id, flow string, minutes int) ([]stor
 	if flow != "" {
 		rows, err = f.cfg.Store.FlowStats(ctx, id, flow, from, to)
 	} else {
-		rows, err = f.cfg.Store.Stats(ctx, id, flows, from, to)
+		rows, err = f.cfg.Store.Stats(ctx, id, from, to)
 	}
 	if err != nil {
 		return nil, err

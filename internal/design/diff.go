@@ -2,6 +2,7 @@ package design
 
 import (
 	"context"
+	"errors"
 	"strconv"
 
 	"github.com/skin27/aif/internal/dil"
@@ -17,6 +18,9 @@ type revision struct {
 func (s *Service) revisionOf(ctx context.Context, id, rev string) (revision, error) {
 	if rev == RevisionDraft {
 		d, err := s.draft(ctx, id)
+		if errors.Is(err, ErrNotFound) {
+			return revision{}, notFound("integration %s has no draft", id)
+		}
 		if err != nil {
 			return revision{}, err
 		}

@@ -121,6 +121,9 @@ func TestTheFlowOfSlice2(t *testing.T) {
 	// Create validates: an invalid document is refused with its diagnostics.
 	bad := jsonOf(t, map[string]string{"id": "bad", "name": "Bad", "source": string(fixture(t, "orders-bad-options.dil"))})
 	p := problemOf(t, do(t, env.h, http.MethodPost, "/api/integrations", bad), http.StatusUnprocessableEntity)
+	if p["code"] != "invalid-document" {
+		t.Errorf("code = %v", p["code"])
+	}
 	var want struct {
 		Diagnostics any `json:"diagnostics"`
 	}
@@ -159,7 +162,9 @@ func TestTheFlowOfSlice2(t *testing.T) {
 	}
 
 	// No draft yet; an edit makes one.
-	wantProblem(t, do(t, env.h, http.MethodGet, "/api/integrations/orders/draft", ""), http.StatusNotFound)
+	if p := problemOf(t, do(t, env.h, http.MethodGet, "/api/integrations/orders/draft", ""), http.StatusNotFound); p["code"] != "no-draft" {
+		t.Errorf("no draft: %v", p)
+	}
 	teach(t, env.fake, orders)
 	d := wantJSON(t, do(t, env.h, http.MethodPost, "/api/integrations/orders/draft/edits",
 		`{"edits":[{"op":"setOption","flow":"intake","step":"tick","option":"period","value":500}]}`), http.StatusOK)
@@ -195,7 +200,12 @@ func TestTheFlowOfSlice2(t *testing.T) {
 	if saved["number"] != float64(2) || saved["message"] != "twice as fast" || saved["deployed"] != false {
 		t.Errorf("saved = %v", saved)
 	}
-	problemOf(t, do(t, env.h, http.MethodPost, "/api/integrations/orders/draft/save", `{}`), http.StatusNotFound)
+	if p := problemOf(t, do(t, env.h, http.MethodPost, "/api/integrations/orders/draft/save", `{}`), http.StatusNotFound); p["code"] != "no-draft" {
+		t.Errorf("save without a draft: %v", p)
+	}
+	if p := problemOf(t, do(t, env.h, http.MethodGet, "/api/integrations/orders/diff?from=draft&to=1", ""), http.StatusNotFound); p["code"] != nil {
+		t.Errorf("a diff is not a draft operation: %v", p)
+	}
 
 	s := wantJSON(t, do(t, env.h, http.MethodPost, "/api/integrations/orders/deploy", `{"version":2}`), http.StatusAccepted)
 	if s["version"] != float64(2) || s["latestVersion"] != float64(2) || s["hasDraft"] != false {
@@ -219,7 +229,9 @@ func TestTheFlowOfSlice2(t *testing.T) {
 
 	// Without the workbench, what needs it answers 503.
 	env.fake.Fail(http.StatusServiceUnavailable)
-	problemOf(t, do(t, env.h, http.MethodPut, "/api/integrations/orders/draft", jsonOf(t, map[string]string{"source": orders})), http.StatusServiceUnavailable)
+	if p := problemOf(t, do(t, env.h, http.MethodPut, "/api/integrations/orders/draft", jsonOf(t, map[string]string{"source": orders})), http.StatusServiceUnavailable); p["code"] != "workbench-unavailable" {
+		t.Errorf("unavailable: %v", p)
+	}
 	problemOf(t, do(t, env.h, http.MethodGet, "/api/catalog/timer", ""), http.StatusServiceUnavailable)
 	// The catalog was read before: it is kept until the workbench restarts.
 	wantJSON(t, do(t, env.h, http.MethodGet, "/api/catalog", ""), http.StatusOK)

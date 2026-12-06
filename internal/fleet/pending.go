@@ -64,7 +64,8 @@ func (p *pending) total(t store.FlowTotal) {
 	p.totals[totalKey{t.IntegrationID, t.Version, t.FlowID}] = t
 }
 
-// count adds to what a flow processed in the minute of at.
+// count adds to what a flow processed in the minute of at; flow "" is the
+// integration as a whole.
 func (p *pending) count(integration, flow string, at time.Time, processed, failed int64) {
 	minute := minuteStart(at)
 	k := minuteKey{integration, flow, minute.Unix()}
@@ -120,7 +121,11 @@ func (p *pending) batch() store.Batch {
 		b.Totals = append(b.Totals, t)
 	}
 	for _, c := range p.counts {
-		if c.Processed != 0 || c.Failed != 0 {
+		switch {
+		case c.Processed == 0 && c.Failed == 0:
+		case c.FlowID == "":
+			b.IntegrationCounts = append(b.IntegrationCounts, c)
+		default:
 			b.Counts = append(b.Counts, c)
 		}
 	}

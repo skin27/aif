@@ -103,9 +103,12 @@ type Batch struct {
 	// Totals are absolute values. A total in the store never goes down.
 	Totals []FlowTotal
 	// Counts are deltas per minute.
-	Counts     []MinuteCount
-	Gauges     []MinuteGauge
-	FlowGauges []FlowGauge
+	Counts []MinuteCount
+	// IntegrationCounts are deltas per minute of the integration as a
+	// whole, counted by the rule of its counters; FlowID is empty.
+	IntegrationCounts []MinuteCount
+	Gauges            []MinuteGauge
+	FlowGauges        []FlowGauge
 	// DropInstances removes the checkpoints of instances that are gone. It is
 	// applied before Checkpoints.
 	DropInstances []InstanceKey
@@ -116,7 +119,7 @@ type Batch struct {
 
 // Empty reports whether the batch holds nothing to write.
 func (b *Batch) Empty() bool {
-	return len(b.Totals) == 0 && len(b.Counts) == 0 && len(b.Gauges) == 0 && len(b.FlowGauges) == 0 &&
+	return len(b.Totals) == 0 && len(b.Counts) == 0 && len(b.IntegrationCounts) == 0 && len(b.Gauges) == 0 && len(b.FlowGauges) == 0 &&
 		len(b.DropInstances) == 0 && len(b.Checkpoints) == 0 && len(b.Touches) == 0
 }
 
@@ -183,11 +186,10 @@ type Store interface {
 	Checkpoints(ctx context.Context) ([]Checkpoint, error)
 	// Apply stores a batch in one transaction.
 	Apply(ctx context.Context, b Batch) error
-	// Stats returns the minutes of [from, to) in which something was
-	// recorded, oldest first, summed over the given flows of the
-	// integration, or over all of them when flows is nil. The in-flight
-	// gauge is the integration's.
-	Stats(ctx context.Context, id string, flows []string, from, to time.Time) ([]Bucket, error)
+	// Stats returns the minutes of [from, to) of an integration in which
+	// something was recorded, oldest first: its IntegrationCounts and its
+	// in-flight gauge.
+	Stats(ctx context.Context, id string, from, to time.Time) ([]Bucket, error)
 	// FlowStats returns the minutes of [from, to) of one flow in which
 	// something was recorded, oldest first.
 	FlowStats(ctx context.Context, id, flow string, from, to time.Time) ([]Bucket, error)

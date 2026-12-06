@@ -9,13 +9,19 @@ import (
 	"github.com/skin27/aif/internal/fleet"
 )
 
+// The codes of a Problem that the API decides itself.
+const (
+	codeInvalidDocument      = "invalid-document"
+	codeWorkbenchUnavailable = "workbench-unavailable"
+)
+
 // problemWith answers with a Problem whose title is not the status text, or
-// that carries diagnostics.
-func (s *server) problemWith(w http.ResponseWriter, status int, title, detail string, diagnostics []diagnostic) {
+// that carries a code or diagnostics.
+func (s *server) problemWith(w http.ResponseWriter, status int, title, detail, code string, diagnostics []diagnostic) {
 	if title == "" {
 		title = http.StatusText(status)
 	}
-	s.writeJSON(w, status, "application/problem+json", problem{Title: title, Status: status, Detail: detail, Diagnostics: diagnostics})
+	s.writeJSON(w, status, "application/problem+json", problem{Title: title, Status: status, Detail: detail, Code: code, Diagnostics: diagnostics})
 }
 
 // designError answers for an error of the Design mode:
@@ -24,7 +30,8 @@ func (s *server) problemWith(w http.ResponseWriter, status int, title, detail st
 //   - 422 with the diagnostics for a document that does not pass, and for
 //     an edit that names what the draft does not have;
 //   - 409, titled with the reason, for a change the state refuses;
-//   - 503 when the workbench cannot be reached;
+//   - 413 for a document larger than the workbench takes;
+//   - 503 when the workbench cannot be reached, or took too long;
 //   - 500 for the rest, which the log explains.
 func (s *server) designError(w http.ResponseWriter, r *http.Request, err error) {
 	var (
@@ -35,11 +42,11 @@ func (s *server) designError(w http.ResponseWriter, r *http.Request, err error) 
 	)
 	switch {
 	case errors.As(err, &missing):
-		s.problem(w, http.StatusNotFound, missing.What)
+		s.problemWith(w, http.StatusNotFound, "", missing.What, missing.Code, nil)
 	case errors.Is(err, fleet.ErrNotFound):
 		s.problem(w, http.StatusNotFound, "there is no integration "+strconv.Quote(r.PathValue("id")))
 	case errors.As(err, &invalid):
-		s.problemWith(w, http.StatusUnprocessableEntity, "", invalidDetail(invalid.Validation), diagnosticViews(invalid.Validation.Diagnostics))
+		s.problemWith(w, http.StatusUnprocessableEntity, "", invalidDetail(invalid.Validation), codeInvalidDocument, diagnosticViews(invalid.Validation.Diagnostics))
 	case errors.As(err, &refused):
 		detail := refused.Op
 		if refused.Detail != "" {
@@ -47,9 +54,13 @@ func (s *server) designError(w http.ResponseWriter, r *http.Request, err error) 
 		}
 		s.problem(w, http.StatusUnprocessableEntity, detail)
 	case errors.As(err, &conflict):
-		s.problemWith(w, http.StatusConflict, conflict.Title, conflict.Detail, nil)
+		s.problemWith(w, http.StatusConflict, conflict.Title, conflict.Detail, conflict.Code, nil)
+	case errors.Is(err, design.ErrTooLarge):
+		s.problem(w, http.StatusRequestEntityTooLarge, "the document is too large: it may be at most 1 MiB")
+	case errors.Is(err, design.ErrTimeout):
+		s.problem(w, http.StatusServiceUnavailable, "the workbench, which reads DIL documents, took too long with this document; a smaller one may pass")
 	case errors.Is(err, design.ErrUnavailable):
-		s.problem(w, http.StatusServiceUnavailable, "the workbench, which reads DIL documents, cannot be reached now; try again shortly")
+		s.problemWith(w, http.StatusServiceUnavailable, "", "the workbench, which reads DIL documents, cannot be reached now; try again shortly", codeWorkbenchUnavailable, nil)
 	default:
 		s.internal(w, r, err)
 	}

@@ -21,7 +21,7 @@ type flowKey struct {
 type entry struct {
 	in         store.Integration
 	totals     map[flowKey]*store.FlowTotal // every flow ever reported, of every version
-	entries    map[int][]string             // the entry flows of a version, when known
+	entries    map[int]counting             // how a version counts, once that is decided
 	instances  map[string]*instance         // by instance id
 	ran        bool                         // see observation.Ran
 	failure    string                       // see observation.Failure
@@ -45,7 +45,7 @@ func newEntry(in store.Integration) *entry {
 	return &entry{
 		in:        in,
 		totals:    make(map[flowKey]*store.FlowTotal),
-		entries:   make(map[int][]string),
+		entries:   make(map[int]counting),
 		instances: make(map[string]*instance),
 	}
 }
@@ -186,25 +186,37 @@ func (f *Fleet) refresh(e *entry, now time.Time) {
 	f.cfg.Sink.Publish(s)
 }
 
+// counting is how the flows of one version count for the integration.
+// It is decided once: when the version's structure becomes known, or when
+// it first counts something, whichever comes first, and never changes
+// after, so that what an integration counted never goes down.
+type counting struct {
+	// entry are the entry flows of the version, when known.
+	entry []string
+	// all: every flow counts, because the version counted before its entry
+	// flows were known.
+	all bool
+}
+
 // counts reports whether the totals of a flow of a version count for the
-// integration.
+// integration: its entry flows; all its flows when it has none, or when it
+// counted before they were known.
 func (e *entry) counts(k flowKey) bool {
-	entry := e.entries[k.version]
-	return len(entry) == 0 || slices.Contains(entry, k.flow)
+	c, decided := e.entries[k.version]
+	return !decided || c.all || len(c.entry) == 0 || slices.Contains(c.entry, k.flow)
+}
+
+// decide fixes how a version counts, when it was not decided yet: by all
+// its flows, as its entry flows are not known.
+func (e *entry) decide(version int) {
+	if _, decided := e.entries[version]; !decided {
+		e.entries[version] = counting{all: true}
+	}
 }
 
 // isEntry reports whether a flow is an entry flow of the deployed version.
 func (e *entry) isEntry(flow string) bool {
-	return slices.Contains(e.entries[e.in.Version], flow)
-}
-
-// statsFlows are the flows whose rollups make the buckets of the
-// integration: the entry flows of the deployed version, or nil for all.
-func (e *entry) statsFlows() []string {
-	if entry := e.entries[e.in.Version]; len(entry) > 0 {
-		return slices.Clone(entry)
-	}
-	return nil
+	return slices.Contains(e.entries[e.in.Version].entry, flow)
 }
 
 func sameSummary(a, b Summary) bool {

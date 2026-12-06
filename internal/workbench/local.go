@@ -25,7 +25,8 @@ type LocalConfig struct {
 	// Dir holds what the workbench needs: flows (an empty directory it
 	// watches), work (its working directory) and runtime.log.
 	Dir string
-	// CallTimeout bounds one call. Default 30s.
+	// CallTimeout bounds one call. Default 60s: what a document of 1 MiB
+	// may take.
 	CallTimeout time.Duration
 	// Daemon timings; see process.DaemonConfig. Defaults as there.
 	BackoffMin    time.Duration
@@ -56,6 +57,10 @@ type Local struct {
 	state   process.DaemonState
 }
 
+// MaxRequestBytes is the most the workbench takes in one request, set with
+// --max-bytes: DIF's largest.
+const MaxRequestBytes = 64 << 20
+
 type endpoint struct {
 	url, token string
 }
@@ -69,7 +74,7 @@ func NewLocal(cfg LocalConfig) (*Local, error) {
 		return nil, errors.New("workbench: no directory given")
 	}
 	if cfg.CallTimeout <= 0 {
-		cfg.CallTimeout = 30 * time.Second
+		cfg.CallTimeout = 60 * time.Second
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
@@ -129,7 +134,10 @@ func (l *Local) start(flows string, port int) (args, env []string, err error) {
 	l.mu.Lock()
 	l.pending = endpoint{url: "http://" + addr + "/mcp", token: token}
 	l.mu.Unlock()
-	args = []string{"run", "--dir", flows, "--watch", "--mcp-address", addr, "--sandbox", "--log-format", "json"}
+	// --max-bytes is DIF's largest: the canonical JSON of a document, which
+	// the Factory sends back to be printed, is about ten times its text.
+	args = []string{"run", "--dir", flows, "--watch", "--mcp-address", addr, "--sandbox", "--log-format", "json",
+		"--max-bytes", strconv.Itoa(MaxRequestBytes)}
 	return args, []string{"DIF_MCP_TOKEN=" + token}, nil
 }
 

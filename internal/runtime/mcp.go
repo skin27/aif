@@ -30,6 +30,14 @@ const MaxToolMessageRunes = 1000
 // endpoint is busy or refuses the token.
 var ErrUnavailable = errors.New("mcp endpoint unavailable")
 
+// ErrTooLarge is wrapped by an MCP error when the endpoint refuses a request
+// as too large (HTTP 413).
+var ErrTooLarge = errors.New("mcp request too large for the endpoint")
+
+// ErrTimeout is wrapped by an MCP error when the endpoint did not answer in
+// time: it can be reached, but took too long.
+var ErrTimeout = errors.New("mcp endpoint took too long")
+
 // ToolError is a tool call that the endpoint answered as failed (isError):
 // the tool ran and said no. Message is its text, shortened.
 type ToolError struct {
@@ -54,8 +62,9 @@ func (e *ProtocolError) Error() string {
 type MCPConfig struct {
 	// Timeout bounds one call, connection and answer included. Default 30s.
 	Timeout time.Duration
-	// MaxAnswerBytes bounds one answer. Default 64 MiB: a converted 4 MiB
-	// document comes back twice, as text and as structured content.
+	// MaxAnswerBytes bounds one answer. Default 128 MiB: the canonical JSON
+	// of a 1 MiB document is about ten times its size, and comes back twice,
+	// as text and as structured content, escaped.
 	MaxAnswerBytes int64
 	// MaxConcurrent is how many calls run at once; more wait for a turn.
 	// Default 8, the most DIF serves at once.
@@ -84,7 +93,7 @@ func NewMCPClient(cfg MCPConfig) *MCPClient {
 		cfg.Timeout = 30 * time.Second
 	}
 	if cfg.MaxAnswerBytes <= 0 {
-		cfg.MaxAnswerBytes = 64 << 20
+		cfg.MaxAnswerBytes = 128 << 20
 	}
 	if cfg.MaxConcurrent <= 0 {
 		cfg.MaxConcurrent = 8
@@ -204,13 +213,24 @@ func (c *MCPClient) call(ctx context.Context, method, name string, params map[st
 	resp, err := c.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return nil, fmt.Errorf("%s: %w: %w", method, ErrTimeout, ctx.Err())
+			}
 			return nil, fmt.Errorf("%s: %w", method, ctx.Err())
+		}
+		var timeout interface{ Timeout() bool }
+		if errors.As(err, &timeout) && timeout.Timeout() {
+			return nil, fmt.Errorf("%s: %w: %w", method, ErrTimeout, unwrapURLError(err))
 		}
 		return nil, fmt.Errorf("%s: %w: %w", method, ErrUnavailable, unwrapURLError(err))
 	}
 	defer resp.Body.Close()
 	answer, err := io.ReadAll(io.LimitReader(resp.Body, c.maxAnswer+1))
 	if err != nil {
+		var timeout interface{ Timeout() bool }
+		if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &timeout) && timeout.Timeout()) {
+			return nil, fmt.Errorf("%s: read answer: %w: %w", method, ErrTimeout, err)
+		}
 		return nil, fmt.Errorf("%s: read answer: %w", method, err)
 	}
 	if int64(len(answer)) > c.maxAnswer {
@@ -219,6 +239,8 @@ func (c *MCPClient) call(ctx context.Context, method, name string, params map[st
 	switch resp.StatusCode {
 	case http.StatusOK, http.StatusBadRequest:
 		// A JSON-RPC answer: a result, or an error that says why.
+	case http.StatusRequestEntityTooLarge:
+		return nil, fmt.Errorf("%s: %w", method, ErrTooLarge)
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusServiceUnavailable,
 		http.StatusBadGateway, http.StatusGatewayTimeout, http.StatusTooManyRequests:
 		return nil, fmt.Errorf("%s: %w: HTTP %d", method, ErrUnavailable, resp.StatusCode)

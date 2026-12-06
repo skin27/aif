@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -230,6 +229,9 @@ func (s *SQLite) Apply(ctx context.Context, b Batch) (err error) {
 	if err = applyFlowGauges(ctx, tx, b.FlowGauges); err != nil {
 		return err
 	}
+	if err = applyIntegrationCounts(ctx, tx, b.IntegrationCounts); err != nil {
+		return err
+	}
 	if err = applyCheckpoints(ctx, tx, b.DropInstances, b.Checkpoints); err != nil {
 		return err
 	}
@@ -343,23 +345,35 @@ func applyFlowGauges(ctx context.Context, tx *sql.Tx, gauges []FlowGauge) error 
 	return nil
 }
 
-// Stats implements Store.
-func (s *SQLite) Stats(ctx context.Context, id string, flows []string, from, to time.Time) ([]Bucket, error) {
-	// The flows are given as a JSON array, which json_each turns into rows:
-	// one statement for any number of flows.
-	filter, err := json.Marshal(flows)
-	if err != nil {
-		return nil, fmt.Errorf("read stats: %w", err)
+func applyIntegrationCounts(ctx context.Context, tx *sql.Tx, counts []MinuteCount) error {
+	if len(counts) == 0 {
+		return nil
 	}
+	stmt, err := tx.PrepareContext(ctx, `INSERT INTO stat_integration_rollup (integration_id, minute, processed, failed) VALUES (?, ?, ?, ?)
+		ON CONFLICT (integration_id, minute) DO UPDATE SET
+			processed = processed + excluded.processed, failed = failed + excluded.failed`)
+	if err != nil {
+		return fmt.Errorf("apply batch: integration rollups: %w", err)
+	}
+	defer stmt.Close()
+	for _, c := range counts {
+		if _, err := stmt.ExecContext(ctx, c.IntegrationID, minuteOf(c.Minute), c.Processed, c.Failed); err != nil {
+			return fmt.Errorf("apply batch: integration rollups: %w", err)
+		}
+	}
+	return nil
+}
+
+// Stats implements Store.
+func (s *SQLite) Stats(ctx context.Context, id string, from, to time.Time) ([]Bucket, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT minute, SUM(processed), SUM(failed), SUM(in_flight_max) FROM (
-			SELECT minute, processed, failed, 0 AS in_flight_max FROM stat_rollup
+			SELECT minute, processed, failed, 0 AS in_flight_max FROM stat_integration_rollup
 				WHERE integration_id = ?1 AND minute >= ?2 AND minute < ?3
-				AND (?4 = 'null' OR flow_id IN (SELECT value FROM json_each(?4)))
 			UNION ALL
 			SELECT minute, 0, 0, in_flight_max FROM stat_gauge
 				WHERE integration_id = ?1 AND minute >= ?2 AND minute < ?3
-		) GROUP BY minute ORDER BY minute`, id, minuteOf(from), to.Unix(), string(filter))
+		) GROUP BY minute ORDER BY minute`, id, minuteOf(from), to.Unix())
 	if err != nil {
 		return nil, fmt.Errorf("read stats: %w", err)
 	}
@@ -402,7 +416,7 @@ func scanBuckets(rows *sql.Rows) ([]Bucket, error) {
 
 // PruneStats implements Store.
 func (s *SQLite) PruneStats(ctx context.Context, before time.Time) error {
-	for _, table := range []string{"stat_rollup", "stat_gauge", "stat_flow_gauge"} {
+	for _, table := range []string{"stat_rollup", "stat_integration_rollup", "stat_gauge", "stat_flow_gauge"} {
 		if _, err := s.db.ExecContext(ctx, `DELETE FROM `+table+` WHERE minute < ?`, minuteOf(before)); err != nil {
 			return fmt.Errorf("prune %s: %w", table, err)
 		}

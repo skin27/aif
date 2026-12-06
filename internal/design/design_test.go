@@ -403,21 +403,3 @@ func TestCatalog(t *testing.T) {
 		t.Errorf("unknown step = %v", err)
 	}
 }
-
-func TestOneChangeAtATime(t *testing.T) {
-	r := newRig(t)
-	r.createOrders()
-	unlock, err := r.s.lock(context.Background(), "orders")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if _, err := r.s.PutDraft(ctx, "orders", r.orders(), nil); !errors.Is(err, context.Canceled) {
-		t.Errorf("a second change did not wait: %v", err)
-	}
-	unlock()
-	if _, err := r.s.PutDraft(context.Background(), "orders", r.orders(), nil); err != nil {
-		t.Errorf("after the first change: %v", err)
-	}
-}

@@ -29,6 +29,7 @@ type problem struct {
 	Title       string       `json:"title"`
 	Status      int          `json:"status"`
 	Detail      string       `json:"detail,omitempty"`
+	Code        string       `json:"code,omitempty"`
 	Diagnostics []diagnostic `json:"diagnostics,omitempty"`
 }
 
