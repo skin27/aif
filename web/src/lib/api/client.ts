@@ -152,6 +152,50 @@ export interface Api {
 	getSentinel(): Promise<Answer<'/api/sentinel', 'get', 200>>;
 	setSentinel(body: BodyOf<'/api/sentinel', 'put'>): Promise<Answer<'/api/sentinel', 'put', 200>>;
 	runSentinel(): Promise<Answer<'/api/sentinel/run', 'post', 202>>;
+
+	/** Sets the trace profile; every runtime of the integration is restarted with it. */
+	setTracing(id: string, body: BodyOf<P<'/tracing'>, 'put'>): Promise<Answer<P<'/tracing'>, 'put', 200>>;
+	/** The executions that ended, newest first, merged over the instances. Transitions only. */
+	listTraces(id: string, query?: QueryOf<P<'/traces'>>, signal?: AbortSignal): Promise<Answer<P<'/traces'>, 'get', 200>>;
+	/** One execution with its transitions; with `related`, every execution of its message on its instance. */
+	getTrace(
+		id: string,
+		traceId: string,
+		query?: QueryOf<P<'/traces/{traceId}'>>,
+		signal?: AbortSignal
+	): Promise<Answer<P<'/traces/{traceId}'>, 'get', 200>>;
+	/** The message at a state (and with `parent`, at its parent): needs access to payloads. */
+	getTraceState(
+		id: string,
+		traceId: string,
+		stateId: string,
+		query?: QueryOf<P<'/traces/{traceId}/states/{stateId}'>>,
+		signal?: AbortSignal
+	): Promise<Answer<P<'/traces/{traceId}/states/{stateId}'>, 'get', 200>>;
+	/** A dry run (`dryRun: true`) or, with the hash of one, a replay. */
+	replayTrace(
+		id: string,
+		traceId: string,
+		body: BodyOf<P<'/traces/{traceId}/replay'>, 'post'>
+	): Promise<Answer<P<'/traces/{traceId}/replay'>, 'post', 200>>;
+	/** Runs one message through a flow in the workbench's sandbox, not in a runtime. */
+	runInSandbox(id: string, body: BodyOf<P<'/sandbox-runs'>, 'post'>): Promise<Answer<P<'/sandbox-runs'>, 'post', 200>>;
+	/** Shares the message at a state with the assistant, in a conversation of one's own. */
+	sharePayload(
+		sessionId: string,
+		body: BodyOf<'/api/chat/sessions/{sessionId}/shares', 'post'>
+	): Promise<Answer<'/api/chat/sessions/{sessionId}/shares', 'post', 201>>;
+}
+
+/** The URL of the live stream of executions of an integration, with the filters it takes. */
+export function traceEventsUrl(id: string, filter: { flow?: string; step?: string; status?: string } = {}): string {
+	const search = new URLSearchParams();
+	for (const key of ['flow', 'step', 'status'] as const) {
+		const value = filter[key];
+		if (value) search.set(key, value);
+	}
+	const query = search.toString();
+	return `/api/integrations/${encodeURIComponent(id)}/trace-events${query ? `?${query}` : ''}`;
 }
 
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
@@ -454,6 +498,38 @@ export function createApi(
 				timeout: commandTimeout
 			});
 			return (await response.json()) as Answer<'/api/sentinel/run', 'post', 202>;
+		},
+
+		async setTracing(id, body) {
+			const response = await call('PUT', '/api/integrations/{id}/tracing', { id }, {
+				body,
+				signal: AbortSignal.timeout(commandTimeout),
+				timeout: commandTimeout
+			});
+			return (await response.json()) as Answer<P<'/tracing'>, 'put', 200>;
+		},
+		listTraces: (id, query, signal) => get('/api/integrations/{id}/traces', { id }, query, signal),
+		getTrace: (id, traceId, query, signal) => get('/api/integrations/{id}/traces/{traceId}', { id, traceId }, query, signal),
+		getTraceState: (id, traceId, stateId, query, signal) =>
+			get('/api/integrations/{id}/traces/{traceId}/states/{stateId}', { id, traceId, stateId }, query, signal),
+		async replayTrace(id, traceId, body) {
+			// The outcome is waited for up to `timeoutMs` on the Factory: this waits a little longer.
+			const timeout = (body.timeoutMs ?? 30_000) + commandTimeout;
+			const response = await call('POST', '/api/integrations/{id}/traces/{traceId}/replay', { id, traceId }, {
+				body,
+				signal: AbortSignal.timeout(timeout),
+				timeout
+			});
+			return (await response.json()) as Answer<P<'/traces/{traceId}/replay'>, 'post', 200>;
+		},
+		runInSandbox: (id, body) => change('POST', '/api/integrations/{id}/sandbox-runs', { id }, body),
+		async sharePayload(sessionId, body) {
+			const response = await call('POST', '/api/chat/sessions/{sessionId}/shares', { sessionId }, {
+				body,
+				signal: AbortSignal.timeout(commandTimeout),
+				timeout: commandTimeout
+			});
+			return (await response.json()) as Answer<'/api/chat/sessions/{sessionId}/shares', 'post', 201>;
 		}
 	};
 }

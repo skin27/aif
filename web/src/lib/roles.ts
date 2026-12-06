@@ -46,6 +46,28 @@ export function refusal(roles: readonly Role[] | undefined, role: Role, what: st
 	return `${what} needs the role ${role}; ${yours}.`;
 }
 
+/**
+ * Why a session without access to payloads cannot do `what`, in one
+ * sentence; `undefined` when it has access. Access to payloads is held
+ * beside the roles, by no role implied, and never by a token.
+ */
+export function payloadRefusal(payloads: boolean | undefined, what: string): string | undefined {
+	if (payloads) return undefined;
+	return `${what} needs access to payloads, which you do not have. It is granted apart from the roles (in the identity provider's payload group), never to a token.`;
+}
+
+/**
+ * Why `what`, which needs `role` and access to payloads, is not allowed; the
+ * role is said first. `undefined` when it is allowed.
+ */
+export function payloadActionRefusal(
+	session: Pick<SessionInfo, 'roles' | 'payloads'> | undefined,
+	role: Role,
+	what: string
+): string | undefined {
+	return refusal(session?.roles, role, what) ?? payloadRefusal(session?.payloads, what);
+}
+
 /** Whether two user references name the same user. */
 export function sameUser(a: UserRef | undefined, b: UserRef | undefined): boolean {
 	return a !== undefined && b !== undefined && a.id === b.id;

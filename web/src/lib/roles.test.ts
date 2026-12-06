@@ -5,6 +5,8 @@ import {
 	hasRole,
 	highestRole,
 	noteAuthorText,
+	payloadActionRefusal,
+	payloadRefusal,
 	rationaleCaption,
 	refusal,
 	requesterText,
@@ -13,7 +15,7 @@ import {
 } from './roles.ts';
 
 function sessionAs(id: string, roles: SessionInfo['roles']): SessionInfo {
-	return { mode: 'oidc', authenticated: true, user: { id, name: id.toUpperCase() }, roles };
+	return { mode: 'oidc', authenticated: true, user: { id, name: id.toUpperCase() }, roles, payloads: false };
 }
 
 const ann = { id: 'ann', name: 'Ann' };
@@ -73,5 +75,19 @@ describe('attribution in words', () => {
 		expect(noteAuthorText({ author: 'ai', by: 'Ann' })).toBe('By an agent (AI), for Ann');
 		expect(versionAuthorText({ author: 'human', by: ann })).toBe('by Ann');
 		expect(versionAuthorText({ author: 'ai', by: ann })).toBe('by an agent (AI), for Ann');
+	});
+});
+
+describe('access to payloads', () => {
+	it('is held beside the roles: an admin without it is refused, a viewer with it is not', () => {
+		expect(payloadRefusal(true, 'Reading a payload')).toBeUndefined();
+		expect(payloadRefusal(false, 'Reading a payload')).toBe(
+			"Reading a payload needs access to payloads, which you do not have. It is granted apart from the roles (in the identity provider's payload group), never to a token."
+		);
+		expect(payloadRefusal(undefined, 'Sharing')).toContain('needs access to payloads');
+		expect(payloadActionRefusal({ roles: ['viewer', 'operator', 'approver', 'admin'], payloads: false }, 'operator', 'Edit and replay')).toContain('needs access to payloads');
+		expect(payloadActionRefusal({ roles: ['viewer'], payloads: true }, 'operator', 'Edit and replay')).toBe('Edit and replay needs the role operator; your highest role is viewer.');
+		expect(payloadActionRefusal({ roles: ['viewer', 'operator'], payloads: true }, 'operator', 'Edit and replay')).toBeUndefined();
+		expect(payloadActionRefusal(undefined, 'viewer', 'Reading')).toBe('Reading needs the role viewer; you have no role.');
 	});
 });
