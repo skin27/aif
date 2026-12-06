@@ -1,7 +1,9 @@
 <script lang="ts">
 	import type { Attachment } from 'svelte/attachments';
 	import type { IntegrationSummary } from '#lib/api/types.ts';
+	import { untrack } from 'svelte';
 	import type { FleetStore } from '#lib/stores/fleet.svelte.ts';
+	import type { InstancesStore } from '#lib/stores/instances.svelte.ts';
 	import type { StatsStore } from '#lib/stores/stats.svelte.ts';
 	import Tile from './Tile.svelte';
 
@@ -17,11 +19,22 @@
 		items: IntegrationSummary[];
 		fleet: FleetStore;
 		stats: StatsStore;
+		instances: InstancesStore;
 		/** The stream is not live. */
 		stale: boolean;
 	}
 
-	let { items, fleet, stats, stale }: Props = $props();
+	let { items, fleet, stats, instances, stale }: Props = $props();
+
+	// A rollout under way: its instances are read, so that the tile can say how
+	// many of the new version are ready. Read again whenever the summary changes.
+	$effect(() => {
+		const rolling = items
+			.filter((summary) => summary.rollout?.phase === 'progressing')
+			.map((summary) => ({ id: summary.id, updatedAt: summary.updatedAt }));
+		untrack(() => instances.follow(rolling));
+	});
+	$effect(() => () => instances.follow([]));
 
 	// A tile's sparkline is kept fresh while the tile is on screen, or nearly.
 	const unwatch = new Map<Element, () => void>();
@@ -68,9 +81,16 @@
 				series={stats.get(summary.id)}
 				pending={fleet.pending(summary.id)}
 				problem={fleet.problem(summary.id)}
+				wanted={fleet.wanted(summary.id)}
+				scaleTarget={fleet.scaleTarget(summary.id)}
+				scaleProblem={fleet.scaleProblem(summary.id)}
+				rollout={fleet.rollout(summary.id)}
+				instances={summary.rollout?.phase === 'progressing' ? instances.get(summary.id) : undefined}
 				onplay={() => fleet.play(summary.id)}
 				onstop={() => fleet.stop(summary.id)}
 				ondismiss={() => fleet.dismissProblem(summary.id)}
+				onscale={(replicas) => fleet.scale(summary.id, replicas)}
+				ondismissscale={() => fleet.dismissScaleProblem(summary.id)}
 			/>
 		</li>
 	{/each}

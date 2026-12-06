@@ -11,12 +11,13 @@
 
 import type { Revision } from '../api/types.ts';
 
-export const TABS = ['config', 'stats', 'version', 'notes'] as const;
+export const TABS = ['config', 'stats', 'instances', 'version', 'notes'] as const;
 export type Tab = (typeof TABS)[number];
 
 export const TAB_LABEL: Record<Tab, string> = {
 	config: 'Config',
 	stats: 'Stats',
+	instances: 'Instances',
 	version: 'Version',
 	notes: 'Notes'
 };

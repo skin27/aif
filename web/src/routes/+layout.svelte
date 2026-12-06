@@ -16,11 +16,13 @@
 		setCatalog,
 		setChanges,
 		setFleet,
+		setInstances,
 		setLayouts,
 		setStats,
 		setUi
 	} from '#lib/stores/context.ts';
 	import { FleetStore } from '#lib/stores/fleet.svelte.ts';
+	import { InstancesStore } from '#lib/stores/instances.svelte.ts';
 	import { StatsStore } from '#lib/stores/stats.svelte.ts';
 	import { UiStore } from '#lib/stores/ui.svelte.ts';
 
@@ -31,6 +33,7 @@
 	const fleet = setFleet(new FleetStore({ api }));
 	const ui = setUi(new UiStore(addressBar()));
 	setStats(new StatsStore({ api, hidden: () => document.hidden }));
+	setInstances(new InstancesStore({ api }));
 	setCatalog(new CatalogStore(api));
 	setLayouts(new LayoutCache(workerEngine()));
 	const changes = setChanges(new ChangesStore(api));

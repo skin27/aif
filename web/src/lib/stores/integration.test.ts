@@ -148,6 +148,31 @@ describe('the integration', () => {
 	});
 });
 
+describe('the bounds of scaling', () => {
+	it('are set, and the detail is read again', async () => {
+		const setScaling = vi.fn(async () => summaryOf('orders', { scaling: { class: 'scalable', minReplicas: 2, maxReplicas: 3 } }));
+		const getIntegration = vi.fn(async () => detail({ scaling: { class: 'scalable', minReplicas: 2, maxReplicas: 3 } }));
+		const store = new IntegrationStore('orders', { ...api({ getIntegration }), setScaling });
+
+		const pending = store.setScaling(2, 3);
+		expect(store.settingScaling).toBe(true);
+		expect(await pending).toBeUndefined();
+
+		expect(setScaling).toHaveBeenCalledWith('orders', { minReplicas: 2, maxReplicas: 3 });
+		expect(getIntegration).toHaveBeenCalled();
+		expect(store.detail?.scaling).toEqual({ class: 'scalable', minReplicas: 2, maxReplicas: 3 });
+		expect(store.settingScaling).toBe(false);
+	});
+
+	it('answer a refusal with its code and detail, for the field it belongs to', async () => {
+		const refusal = new ApiError({ title: 'Conflict', status: 409, code: 'singleton', detail: 'ticker runs one instance only.' });
+		const store = new IntegrationStore('orders', { ...api(), setScaling: vi.fn(async () => Promise.reject(refusal)) });
+
+		expect(await store.setScaling(1, 3)).toEqual({ title: 'Conflict', status: 409, code: 'singleton', detail: 'ticker runs one instance only.' });
+		expect(store.settingScaling).toBe(false);
+	});
+});
+
 describe('the catalog', () => {
 	it('fetches an entry once, and knows a step it does not have', async () => {
 		const getCatalogEntry = vi.fn(async (name: string) => {

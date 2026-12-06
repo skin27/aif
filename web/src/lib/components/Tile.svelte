@@ -1,12 +1,21 @@
 <script lang="ts">
-	import type { IntegrationSummary, StatsSeries } from '#lib/api/types.ts';
+	import type { Instance, IntegrationSummary, Problem, Rollout, StatsSeries } from '#lib/api/types.ts';
+	import {
+		progressLabel,
+		progressSentence,
+		rolloutOutcome,
+		rolloutProgress,
+		scalingOf
+	} from '#lib/scaling.ts';
 	import type { CommandProblem, FleetCommand } from '#lib/stores/fleet.svelte.ts';
 	import Count from './Count.svelte';
+	import ScaleControl from './ScaleControl.svelte';
 	import Sparkline from './Sparkline.svelte';
 	import StateBadge from './StateBadge.svelte';
 
 	// A tile is a function of what it is given: one summary of the fleet, the
-	// series behind its sparkline, and what hangs on its button.
+	// series behind its sparkline, what hangs on its buttons, and for a
+	// rollout under way the instances (only they say which version each runs).
 	interface Props {
 		summary: IntegrationSummary;
 		series?: StatsSeries;
@@ -16,13 +25,45 @@
 		problem?: CommandProblem;
 		/** The stream is not live: what the tile shows is the last known state. */
 		stale?: boolean;
+		/** How many instances should run, when known (see FleetStore.wanted). */
+		wanted?: number;
+		/** The number of instances asked for that the stream has not shown yet. */
+		scaleTarget?: number;
+		/** Why the last scale did not work. */
+		scaleProblem?: Problem;
+		/** The rollout to show (the summary's, or one that completed since). */
+		rollout?: Rollout;
+		/** The instances, while a rollout is under way. */
+		instances?: Instance[];
 		onplay: () => void;
 		onstop: () => void;
 		ondismiss: () => void;
+		onscale?: (replicas: number) => void;
+		ondismissscale?: () => void;
 	}
 
-	let { summary, series, pending, problem, stale = false, onplay, onstop, ondismiss }: Props =
-		$props();
+	let {
+		summary,
+		series,
+		pending,
+		problem,
+		stale = false,
+		wanted,
+		scaleTarget,
+		scaleProblem,
+		rollout,
+		instances,
+		onplay,
+		onstop,
+		ondismiss,
+		onscale,
+		ondismissscale
+	}: Props = $props();
+
+	const scaling = $derived(scalingOf(summary));
+	const progress = $derived(rolloutProgress(rollout, summary.replicas, instances));
+	// After a rollout that did not complete, until the next deploy.
+	const outcome = $derived(rolloutOutcome(rollout));
 
 	// The button follows what is wanted, not what is observed: an integration
 	// that is wanted running offers Stop, also while it starts or has failed.
@@ -97,6 +138,25 @@
 			<p class="reason" data-testid="reason" title={reason}>{reason}</p>
 		{/if}
 
+		{#if outcome}
+			<!-- The reason may quote a runtime's error: text, never markup. -->
+			<p class="reason outcome" data-testid="rollout-reason" data-phase={rollout?.phase} title={outcome}>{outcome}</p>
+		{/if}
+
+		{#if scaleProblem}
+			<div class="problem" role="alert" data-testid="scale-problem" data-code={scaleProblem.code}>
+				<p>
+					<strong>Scale did not work: {scaleProblem.title}</strong>
+					{#if scaleProblem.detail}<span class="detail">{scaleProblem.detail}</span>{/if}
+				</p>
+				<button type="button" class="dismiss" aria-label="Dismiss the scale problem of {summary.name}" onclick={ondismissscale}>
+					<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+						<path d="m3.5 3.5 9 9m0-9-9 9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+					</svg>
+				</button>
+			</div>
+		{/if}
+
 		{#if problem}
 			<div class="problem" role="alert" data-testid="problem">
 				<p>
@@ -119,6 +179,33 @@
 			<Count label="Failed" name="failed" value={summary.counters.failed} emphasis="every" />
 		</dl>
 
+		<div class="instances">
+			<span class="ready" title="{summary.replicas.ready} of {summary.replicas.desired} instances ready" data-testid="replicas">
+				{summary.replicas.ready}/{summary.replicas.desired}
+				<span class="unit">ready</span>
+			</span>
+			{#if progress}
+				<span class="rollout" data-testid="rollout-progress" title={progressSentence(progress)}>
+					<svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
+						<path d="M2 8h9M8 4.5 11.5 8 8 11.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+					</svg>
+					<span aria-hidden="true">{progressLabel(progress)}</span>
+					<span class="sr-only">{progressSentence(progress)}</span>
+				</span>
+			{/if}
+			{#if onscale}
+				<span class="scale-at">
+					<ScaleControl
+						name={summary.name}
+						{scaling}
+						value={scaleTarget ?? wanted}
+						pending={scaleTarget !== undefined}
+						onscale={(replicas) => onscale?.(replicas)}
+					/>
+				</span>
+			{/if}
+		</div>
+
 		<p class="foot">
 			<span class="id" title="The id of the integration">{summary.id}</span>
 			<span class="deploy">
@@ -129,11 +216,6 @@
 				{#if summary.hasDraft}
 					<span class="mark draft" data-testid="draft-mark" title="The integration has a draft that is not saved">draft</span>
 				{/if}
-				<span aria-hidden="true">·</span>
-				<span title="{summary.replicas.ready} of {summary.replicas.desired} replicas ready" data-testid="replicas">
-					{summary.replicas.ready}/{summary.replicas.desired}
-					<span class="unit">ready</span>
-				</span>
 			</span>
 		</p>
 	</div>
@@ -222,6 +304,7 @@
 	.problem,
 	.reason,
 	.counts,
+	.instances,
 	.foot,
 	.tile :global(.chart) {
 		position: relative;
@@ -229,14 +312,65 @@
 	}
 
 	.counts,
+	.instances,
 	.foot,
 	.reason {
 		pointer-events: none;
 	}
 
 	.counts :global([title]),
+	.instances [title],
+	.scale-at,
 	.foot [title] {
 		pointer-events: auto;
+	}
+
+	.instances {
+		display: flex;
+		align-items: center;
+		gap: 4px 10px;
+		min-height: 1.45rem;
+		font-size: 0.78rem;
+		color: var(--ink-2);
+		font-variant-numeric: tabular-nums;
+		white-space: nowrap;
+	}
+
+	.ready {
+		color: var(--ink);
+	}
+
+	.unit {
+		color: var(--ink-2);
+	}
+
+	.rollout {
+		display: inline-flex;
+		align-items: center;
+		gap: 3px;
+		min-width: 0;
+		overflow: hidden;
+		padding: 0 5px;
+		font-weight: 600;
+		color: var(--ink);
+		text-overflow: ellipsis;
+		border: 1px dashed var(--line-strong);
+		border-radius: 4px;
+	}
+
+	.rollout svg {
+		flex: none;
+		color: var(--series);
+	}
+
+	.scale-at {
+		margin-left: auto;
+	}
+
+	/* A rollout that went back: as loud as a failure, framed the same way. */
+	.reason.outcome {
+		background: var(--bad-wash);
+		border-left-color: var(--bad);
 	}
 
 	.mark {

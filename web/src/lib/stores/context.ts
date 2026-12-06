@@ -12,6 +12,7 @@ import type { CatalogStore } from './catalog.svelte.ts';
 import type { ChangesStore } from './changes.svelte.ts';
 import type { DesignState } from './design.svelte.ts';
 import type { FleetStore } from './fleet.svelte.ts';
+import type { InstancesStore } from './instances.svelte.ts';
 import type { StatsStore } from './stats.svelte.ts';
 import type { UiStore } from './ui.svelte.ts';
 
@@ -19,6 +20,7 @@ export const [getApi, setApi] = createContext<Api>();
 export const [getFleet, setFleet] = createContext<FleetStore>();
 export const [getUi, setUi] = createContext<UiStore>();
 export const [getStats, setStats] = createContext<StatsStore>();
+export const [getInstances, setInstances] = createContext<InstancesStore>();
 export const [getCatalog, setCatalog] = createContext<CatalogStore>();
 export const [getLayouts, setLayouts] = createContext<LayoutCache>();
 export const [getAssistant, setAssistant] = createContext<AssistantStore>();
