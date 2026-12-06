@@ -3,8 +3,8 @@ import { ApiError, createApi } from '../api/client.ts';
 import type { SessionInfo } from '../api/types.ts';
 import { SessionStore, authErrorText, loginHref, returnPath } from './session.svelte.ts';
 
-const ANN: SessionInfo = { mode: 'oidc', authenticated: true, user: { id: 'ann', name: 'Ann' }, roles: ['viewer', 'operator'] };
-const OUT: SessionInfo = { mode: 'oidc', authenticated: false, roles: [] };
+const ANN: SessionInfo = { mode: 'oidc', authenticated: true, user: { id: 'ann', name: 'Ann' }, roles: ['viewer', 'operator'], payloads: false };
+const OUT: SessionInfo = { mode: 'oidc', authenticated: false, roles: [], payloads: false };
 
 function api(answers: (SessionInfo | Error)[]) {
 	const getSession = vi.fn(async () => {
@@ -22,7 +22,7 @@ afterEach(() => {
 describe('the session', () => {
 	it('in open mode: local with every role, ready at once', async () => {
 		const store = new SessionStore(
-			api([{ mode: 'open', authenticated: true, user: { id: 'local', name: 'local' }, roles: ['viewer', 'operator', 'approver', 'admin'] }])
+			api([{ mode: 'open', authenticated: true, user: { id: 'local', name: 'local' }, roles: ['viewer', 'operator', 'approver', 'admin'], payloads: true }])
 		);
 		expect(store.loaded).toBe(false);
 		await store.load();
@@ -50,7 +50,7 @@ describe('the session', () => {
 	});
 
 	it('signed in without a role: not ready, and told so', async () => {
-		const store = new SessionStore(api([{ mode: 'oidc', authenticated: true, user: { id: 'cy', name: 'Cy' }, roles: [] }]));
+		const store = new SessionStore(api([{ mode: 'oidc', authenticated: true, user: { id: 'cy', name: 'Cy' }, roles: [], payloads: false }]));
 		await store.load();
 		expect(store.ready).toBe(false);
 		expect(store.roleless).toBe(true);
@@ -194,5 +194,23 @@ describe('the client and a 401', () => {
 			['GET', '/api/chat/sessions?kind=sentinel'],
 			['POST', '/auth/logout']
 		]);
+	});
+});
+
+describe('access to payloads', () => {
+	it('is read from the session, and refused with the role first', async () => {
+		const store = new SessionStore(api([ANN]));
+		await store.load();
+		expect(store.payloads).toBe(false);
+		expect(store.whyPayloads('Reading a payload')).toContain('needs access to payloads');
+		expect(store.whyPayloads('Edit and replay', 'approver')).toBe('Edit and replay needs the role approver; your highest role is operator.');
+		const pat = new SessionStore(api([{ ...ANN, payloads: true }]));
+		await pat.load();
+		expect(pat.payloads).toBe(true);
+		expect(pat.whyPayloads('Reading a payload')).toBeUndefined();
+		// Signed out, nobody has it.
+		const out = new SessionStore(api([{ ...OUT, payloads: true }]));
+		await out.load();
+		expect(out.payloads).toBe(false);
 	});
 });

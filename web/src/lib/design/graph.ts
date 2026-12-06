@@ -17,6 +17,8 @@ import type {
 	StepLink,
 	StepNode
 } from '../api/types.ts';
+import { formatDuration } from '../trace/list.ts';
+import { flowLinkKey, litSentence, type LitNode } from '../trace/path.ts';
 import type { Route } from './layout.ts';
 
 /** How a node differs from the base version of a draft. */
@@ -33,6 +35,9 @@ export interface FlowNodeData extends Record<string, unknown> {
 	counters?: Counters;
 	diagnostics: DiagnosticCount;
 	change?: ChangeMark;
+	/** In Trace mode: whether the path of an execution is shown, and how it went through this flow. */
+	tracing?: boolean;
+	lit?: LitNode;
 }
 
 export interface StepNodeData extends Record<string, unknown> {
@@ -42,6 +47,9 @@ export interface StepNodeData extends Record<string, unknown> {
 	change?: ChangeMark;
 	/** For a changed step: the names of the options that changed. */
 	changedOptions?: string[];
+	/** In Trace mode: whether the path of an execution is shown, and how it went through this step. */
+	tracing?: boolean;
+	lit?: LitNode;
 }
 
 export type EdgeKind = StepLink['kind'];
@@ -56,6 +64,8 @@ export interface StepEdgeData extends Record<string, unknown> {
 	short?: string;
 	/** Where the layout routed the edge. */
 	route?: Route;
+	/** In Trace mode: the execution took this link (a transition came along it). */
+	lit?: boolean;
 }
 
 export interface FlowEdgeData extends Record<string, unknown> {
@@ -66,6 +76,7 @@ export interface FlowEdgeData extends Record<string, unknown> {
 	/** The id of the step that sends. */
 	step: string;
 	route?: Route;
+	lit?: boolean;
 }
 
 export type FlowCanvasNode = Node<FlowNodeData, 'flow'>;
@@ -76,7 +87,10 @@ export type StepCanvasEdge = Edge<StepEdgeData, 'steplink'>;
 /** The size every node of a canvas has: the layout needs it before anything is drawn. */
 export const NODE_SIZE = {
 	flow: { width: 224, height: 120 },
-	step: { width: 200, height: 84 }
+	step: { width: 200, height: 84 },
+	// In Trace mode a node also says how the execution went there, and a failed one its error.
+	flowTrace: { width: 224, height: 156 },
+	stepTrace: { width: 220, height: 128 }
 } as const;
 
 /** The head of every edge: it says which way messages go. */
@@ -143,6 +157,10 @@ export interface IntegrationCanvasInput {
 	changes?: Changes;
 	/** The id of the selected flow. */
 	selected?: string;
+	/** In Trace mode: the flows the selected execution went through (empty when none is selected). */
+	lit?: ReadonlyMap<string, LitNode>;
+	/** In Trace mode: the message paths the execution took, by `flowLinkKey`. */
+	taken?: ReadonlySet<string>;
 }
 
 /** The integration canvas: one node per flow, one edge per message path between flows. */
@@ -151,7 +169,9 @@ export function integrationCanvas({
 	flows = [],
 	diagnostics = [],
 	changes,
-	selected
+	selected,
+	lit,
+	taken
 }: IntegrationCanvasInput): { nodes: FlowCanvasNode[]; edges: FlowCanvasEdge[] } {
 	const live = new Map(flows.map((flow) => [flow.id, flow]));
 	const ids = new Set(graph.flows.map((flow) => flow.id));
@@ -164,11 +184,16 @@ export function integrationCanvas({
 		};
 		const change = flowMark(changes, flow.id);
 		if (change) data.change = change;
+		if (lit && lit.size > 0) {
+			data.tracing = true;
+			const node = lit.get(flow.id);
+			if (node) data.lit = node;
+		}
 		return {
 			id: flow.id,
 			type: 'flow',
 			position: { x: 0, y: 0 },
-			...NODE_SIZE.flow,
+			...(lit ? NODE_SIZE.flowTrace : NODE_SIZE.flow),
 			data,
 			selected: flow.id === selected,
 			draggable: false,
@@ -190,7 +215,7 @@ export function integrationCanvas({
 				type: 'flowlink',
 				source: link.from,
 				target: link.to,
-				data: { kind: link.kind, uri, step: link.step },
+				data: { kind: link.kind, uri, step: link.step, ...(taken?.has(flowLinkKey(link.from, link.step, link.to)) ? { lit: true } : {}) },
 				label: flowEdgeWords(link.kind, uri),
 				markerEnd: ARROW,
 				deletable: false,
@@ -211,6 +236,7 @@ function flowLabel(data: FlowNodeData): string {
 	const problems = describeDiagnostics(data.diagnostics);
 	if (problems) parts.push(problems);
 	if (data.change) parts.push(data.change);
+	if (data.tracing) parts.push(data.lit ? `the execution ${litSentence(data.lit, formatDuration)}` : 'not on the path of the execution');
 	return parts.join(', ');
 }
 
@@ -220,6 +246,10 @@ export interface FlowCanvasInput {
 	changes?: Changes;
 	/** The id of the selected step. */
 	selected?: string;
+	/** In Trace mode: the steps the selected execution went through (empty when none is selected). */
+	lit?: ReadonlyMap<string, LitNode>;
+	/** In Trace mode: the links the execution took, by edge id (`step->target#index`). */
+	taken?: ReadonlySet<string>;
 }
 
 /** The flow canvas: one node per step, one edge per link between steps. */
@@ -227,7 +257,9 @@ export function flowCanvas({
 	flow,
 	diagnostics = [],
 	changes,
-	selected
+	selected,
+	lit,
+	taken
 }: FlowCanvasInput): { nodes: StepCanvasNode[]; edges: StepCanvasEdge[] } {
 	const flowAdded = changes?.flowsAdded.includes(flow.id) ?? false;
 	const stepChanges = new Map(
@@ -249,11 +281,16 @@ export function flowCanvas({
 			data.change = 'changed';
 			if (change.options?.length) data.changedOptions = [...change.options];
 		}
+		if (lit && lit.size > 0) {
+			data.tracing = true;
+			const node = lit.get(step.id);
+			if (node) data.lit = node;
+		}
 		return {
 			id: step.id,
 			type: 'step',
 			position: { x: 0, y: 0 },
-			...NODE_SIZE.step,
+			...(lit ? NODE_SIZE.stepTrace : NODE_SIZE.step),
 			data,
 			selected: step.id === selected,
 			draggable: false,
@@ -268,6 +305,7 @@ export function flowCanvas({
 		step.links.forEach((link, index) => {
 			if (!ids.has(link.target)) return;
 			const data: StepEdgeData = { kind: link.kind };
+			if (taken?.has(`${step.id}->${link.target}#${index}`)) data.lit = true;
 			if (link.rule) data.rule = link.rule;
 			if (link.expression) {
 				data.condition = link.language ? `${link.language} ${link.expression}` : link.expression;
@@ -298,6 +336,7 @@ function stepLabel(data: StepNodeData): string {
 	const problems = describeDiagnostics(data.diagnostics);
 	if (problems) parts.push(problems);
 	if (data.change) parts.push(data.change);
+	if (data.tracing) parts.push(data.lit ? `the execution ${litSentence(data.lit, formatDuration)}` : 'not on the path of the execution');
 	return parts.join(', ');
 }
 

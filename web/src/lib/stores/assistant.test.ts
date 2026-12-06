@@ -556,3 +556,57 @@ describe('whose conversations', () => {
 		expect(store.sessions.map((session) => session.id)).toEqual(['mine']);
 	});
 });
+
+describe('sharing a payload', () => {
+	const shareMessage = {
+		id: 'm9',
+		role: 'share' as const,
+		createdAt: AT,
+		text: 'Shared the input of orders/fulfil/ask-price',
+		share: {
+			integration: 'orders',
+			traceId: 't1',
+			state: 's7',
+			side: 'parent' as const,
+			message: { headers: {}, bodyType: 'none' as const, masked: [], incomplete: [], truncated: [] }
+		}
+	};
+
+	it('starts a conversation when none of the user is open, posts the share, and opens the dock', async () => {
+		const sharePayload = vi.fn(async () => shareMessage);
+		const calls = api({ sharePayload });
+		const store = new AssistantStore({ api: calls, open: false });
+		const problem = await store.share({ integration: 'orders', traceId: 't1', state: 's7', side: 'parent' });
+		expect(problem).toBeUndefined();
+		expect(calls.createChatSession).toHaveBeenCalledTimes(1);
+		expect(sharePayload).toHaveBeenCalledWith('s1', { integration: 'orders', traceId: 't1', state: 's7', side: 'parent' });
+		expect(store.session?.id).toBe('s1');
+		expect(store.messages.map((message) => message.role)).toEqual(['share']);
+		expect(store.open).toBe(true);
+	});
+
+	it("shares into the open conversation when it is the user's own, and not into another's", async () => {
+		const sharePayload = vi.fn(async () => shareMessage);
+		const calls = api({ sharePayload, getChatSession: vi.fn(async (id: string) => detailOf(id, [], { owner: { id: 'ann', name: 'Ann' } })) });
+		const store = new AssistantStore({ api: calls, me: () => 'ann' });
+		await store.pick('s5');
+		await store.share({ integration: 'orders', traceId: 't1', state: 's7', side: 'state' });
+		expect(calls.createChatSession).not.toHaveBeenCalled();
+		expect(sharePayload).toHaveBeenCalledWith('s5', expect.anything());
+
+		const other = new AssistantStore({ api: { ...calls, createChatSession: vi.fn(async () => sessionOf('s8')) }, me: () => 'bob' });
+		await other.pick('s5');
+		await other.share({ integration: 'orders', traceId: 't1', state: 's7', side: 'state' });
+		expect(sharePayload).toHaveBeenLastCalledWith('s8', expect.anything());
+	});
+
+	it('says why when a turn runs', async () => {
+		const sharePayload = vi.fn(async () => {
+			throw new ApiError({ title: 'Conflict', status: 409 });
+		});
+		const store = new AssistantStore({ api: api({ sharePayload }) });
+		const problem = await store.share({ integration: 'orders', traceId: 't1', state: 's7', side: 'state' });
+		expect(problem).toMatchObject({ kind: 'busy', detail: 'Share it once the turn ended.' });
+		expect(store.sharing).toBe(false);
+	});
+});

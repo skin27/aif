@@ -5,6 +5,8 @@ import {
 	hasRole,
 	highestRole,
 	noteAuthorText,
+	payloadActionRefusal,
+	payloadRefusal,
 	rationaleCaption,
 	refusal,
 	requesterText,
@@ -13,7 +15,7 @@ import {
 } from './roles.ts';
 
 function sessionAs(id: string, roles: SessionInfo['roles']): SessionInfo {
-	return { mode: 'oidc', authenticated: true, user: { id, name: id.toUpperCase() }, roles };
+	return { mode: 'oidc', authenticated: true, user: { id, name: id.toUpperCase() }, roles, payloads: false };
 }
 
 const ann = { id: 'ann', name: 'Ann' };
@@ -73,5 +75,43 @@ describe('attribution in words', () => {
 		expect(noteAuthorText({ author: 'ai', by: 'Ann' })).toBe('By an agent (AI), for Ann');
 		expect(versionAuthorText({ author: 'human', by: ann })).toBe('by Ann');
 		expect(versionAuthorText({ author: 'ai', by: ann })).toBe('by an agent (AI), for Ann');
+	});
+});
+
+describe('approving a replay with corrections', () => {
+	const replay = (set: Record<string, string> | undefined, unset?: string[]) => ({
+		...byAssistant(),
+		kind: 'replay' as const,
+		replay: { traceId: 't', state: 's', ...(set ? { set } : {}), ...(unset ? { unset } : {}) }
+	});
+	const approver = (payloads: boolean): SessionInfo => ({ ...sessionAs('ann', ['viewer', 'operator', 'approver']), payloads });
+
+	it('needs access to payloads as well as the role approver, and says why; rejecting does not', () => {
+		expect(decisionsOf(approver(false), replay({ amount: '70' }))).toEqual({
+			approve: false,
+			reject: true,
+			withdraw: false,
+			approveWhy:
+				"Approving a replay that sets or removes headers needs access to payloads, which you do not have. It is granted apart from the roles (in the identity provider's payload group), never to a token."
+		});
+		expect(decisionsOf(approver(false), replay(undefined, ['X-Customer'])).approve).toBe(false);
+		expect(decisionsOf(approver(true), replay({ amount: '70' })).approve).toBe(true);
+		// A replay as it was, and any other change, need the role only.
+		expect(decisionsOf(approver(false), replay({})).approve).toBe(true);
+		expect(decisionsOf(approver(false), { ...byAssistant(), kind: 'deploy' }).approve).toBe(true);
+	});
+});
+
+describe('access to payloads', () => {
+	it('is held beside the roles: an admin without it is refused, a viewer with it is not', () => {
+		expect(payloadRefusal(true, 'Reading a payload')).toBeUndefined();
+		expect(payloadRefusal(false, 'Reading a payload')).toBe(
+			"Reading a payload needs access to payloads, which you do not have. It is granted apart from the roles (in the identity provider's payload group), never to a token."
+		);
+		expect(payloadRefusal(undefined, 'Sharing')).toContain('needs access to payloads');
+		expect(payloadActionRefusal({ roles: ['viewer', 'operator', 'approver', 'admin'], payloads: false }, 'operator', 'Edit and replay')).toContain('needs access to payloads');
+		expect(payloadActionRefusal({ roles: ['viewer'], payloads: true }, 'operator', 'Edit and replay')).toBe('Edit and replay needs the role operator; your highest role is viewer.');
+		expect(payloadActionRefusal({ roles: ['viewer', 'operator'], payloads: true }, 'operator', 'Edit and replay')).toBeUndefined();
+		expect(payloadActionRefusal(undefined, 'viewer', 'Reading')).toBe('Reading needs the role viewer; you have no role.');
 	});
 });

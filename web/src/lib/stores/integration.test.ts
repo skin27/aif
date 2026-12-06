@@ -8,8 +8,10 @@ import { NotesStore } from './notes.svelte.ts';
 
 type IntegrationApi = Pick<Api, 'getIntegration' | 'listVersions' | 'getVersion' | 'deploy'>;
 
+const TRACING = { profile: 'all' as const, maxBytes: 536870912, retentionMs: 86400000, maxValueBytes: 262144, instances: [] };
+
 function detail(changes: Partial<IntegrationDetail> = {}): IntegrationDetail {
-	return { ...summaryOf('orders'), flows: [], instances: [], createdAt: '2026-12-01T00:00:00Z', grants: [], sandboxed: true, ...changes };
+	return { ...summaryOf('orders'), flows: [], instances: [], createdAt: '2026-12-01T00:00:00Z', grants: [], sandboxed: true, tracing: TRACING, ...changes };
 }
 
 function version(number: number, deployed = false): VersionSummary {

@@ -46,6 +46,28 @@ export function refusal(roles: readonly Role[] | undefined, role: Role, what: st
 	return `${what} needs the role ${role}; ${yours}.`;
 }
 
+/**
+ * Why a session without access to payloads cannot do `what`, in one
+ * sentence; `undefined` when it has access. Access to payloads is held
+ * beside the roles, by no role implied, and never by a token.
+ */
+export function payloadRefusal(payloads: boolean | undefined, what: string): string | undefined {
+	if (payloads) return undefined;
+	return `${what} needs access to payloads, which you do not have. It is granted apart from the roles (in the identity provider's payload group), never to a token.`;
+}
+
+/**
+ * Why `what`, which needs `role` and access to payloads, is not allowed; the
+ * role is said first. `undefined` when it is allowed.
+ */
+export function payloadActionRefusal(
+	session: Pick<SessionInfo, 'roles' | 'payloads'> | undefined,
+	role: Role,
+	what: string
+): string | undefined {
+	return refusal(session?.roles, role, what) ?? payloadRefusal(session?.payloads, what);
+}
+
 /** Whether two user references name the same user. */
 export function sameUser(a: UserRef | undefined, b: UserRef | undefined): boolean {
 	return a !== undefined && b !== undefined && a.id === b.id;
@@ -66,9 +88,22 @@ export interface Decisions {
 	approveWhy?: string;
 }
 
-export function decisionsOf(session: SessionInfo | undefined, change: Pick<ChangeRequest, 'requestedBy'>): Decisions {
+/** Whether a change request is a replay that sets or removes headers: its approver must see what is set. */
+export function correctsPayload(change: Pick<ChangeRequest, 'kind' | 'replay'>): boolean {
+	return change.kind === 'replay' && (Object.keys(change.replay?.set ?? {}).length > 0 || (change.replay?.unset?.length ?? 0) > 0);
+}
+
+export function decisionsOf(
+	session: SessionInfo | undefined,
+	change: Pick<ChangeRequest, 'requestedBy'> & Partial<Pick<ChangeRequest, 'kind' | 'replay'>>
+): Decisions {
 	const roles = session?.roles;
-	if (hasRole(roles, 'approver')) return { approve: true, reject: true, withdraw: false };
+	if (hasRole(roles, 'approver')) {
+		// A replay with corrections: approving it needs access to payloads too. Rejecting does not.
+		const corrections = change.kind !== undefined && correctsPayload({ kind: change.kind, replay: change.replay });
+		const why = corrections ? payloadRefusal(session?.payloads, 'Approving a replay that sets or removes headers') : undefined;
+		return why ? { approve: false, reject: true, withdraw: false, approveWhy: why } : { approve: true, reject: true, withdraw: false };
+	}
 	const why = refusal(roles, 'approver', 'Approving a change request');
 	const own =
 		hasRole(roles, 'operator') && change.requestedBy?.kind === 'assistant' && sameUser(change.requestedBy.user, session?.user);

@@ -136,14 +136,20 @@ test.describe('the canvases', () => {
 		for (const url of workers) expect(new URL(url).host).toBe(new URL(page.url()).host);
 	});
 
-	test('the Trace switch is there and disabled, saying it comes later', async ({ page }) => {
+	test('the Design / Trace switch is mirrored in the URL, and back and forward follow it', async ({ page }) => {
 		await open(page, '/i/orders');
 
 		await expect(page.getByTestId('mode-design')).toHaveAttribute('aria-pressed', 'true');
 		const trace = page.getByTestId('mode-trace');
-		await expect(trace).toBeVisible();
-		await expect(trace).toBeDisabled();
-		await expect(trace).toHaveAccessibleDescription('Trace arrives in a later slice');
+		await expect(trace).toBeEnabled();
+		await trace.click();
+		await expect(page).toHaveURL(/\/i\/orders\?mode=trace$/);
+		await expect(trace).toHaveAttribute('aria-pressed', 'true');
+		await expect(page.getByTestId('trace-panel')).toBeVisible();
+		await page.goBack();
+		await expect(page).toHaveURL(/\/i\/orders$/);
+		await expect(page.getByTestId('mode-design')).toHaveAttribute('aria-pressed', 'true');
+		await expect(page.getByTestId('sidebar')).toBeVisible();
 	});
 });
 

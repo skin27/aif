@@ -33,6 +33,11 @@
 	import { STATE_LABEL } from '#lib/states.ts';
 	import { decisionsOf, rationaleCaption, requesterText } from '#lib/roles.ts';
 	import { getChanges, getFleet, getSession } from '#lib/stores/context.ts';
+	import { hrefOf } from '#lib/design/view.ts';
+	import { entrySentence } from '#lib/trace/replay.svelte.ts';
+
+	/** An opaque trace id, short enough to read. */
+	const shortId = (id: string) => (id.length > 16 ? `${id.slice(0, 12)}…` : id);
 
 	// A change request as the human decides on it: what it would do, why the
 	// assistant proposes it (in its words, as text), what the integration is
@@ -64,6 +69,7 @@
 	const capabilities = $derived(markCapabilities(review.capabilities, review.capabilitiesAdded));
 	const failures = $derived((review.tests?.results ?? []).filter((result) => !result.passed));
 	const target = $derived(change.kind === 'play' ? 'running' : change.kind === 'stop' ? 'stopped' : undefined);
+	const replaySet = $derived(Object.entries(change.replay?.set ?? {}));
 	// For a scale: the replicas from and to, and the class and bounds, as the Factory reviewed them.
 	const scale = $derived(change.kind === 'scale' ? scaleFacts(change) : undefined);
 
@@ -232,6 +238,59 @@
 		<p class="plain" data-testid="card-outside">
 			{scale.to} is outside the bounds shown ({scale.scaling?.minReplicas} to {scale.scaling?.maxReplicas}): the Factory would refuse it.
 		</p>
+	{/if}
+
+	{#if change.kind === 'replay'}
+		<!-- What would be replayed, and the dry run the Factory made when it was proposed: an approval replays exactly that. -->
+		<section class="section" data-testid="card-replay" aria-label="What would be replayed">
+			<h4>Replay</h4>
+			{#if change.replay}
+				<p>
+					The message of execution
+					<a href={hrefOf({ id: change.integration, mode: 'trace', trace: change.replay.traceId, tab: 'config' })} data-testid="card-replay-trace"><code>{shortId(change.replay.traceId)}</code></a>
+					from state <code>{change.replay.state}</code>{#if change.replay.from}, entering at step <code>{change.replay.from}</code>{#if change.replay.after} (after it){/if}{/if}.
+				</p>
+				{#if replaySet.length > 0}
+					<ul class="capabilities" data-testid="card-replay-set">
+						{#each replaySet as [name, value] (name)}
+							<li>
+								<span class="new">set</span> <code>{name}</code>
+								{#if value === '***'}
+									<!-- A value from a payload, hidden from a reader without access to payloads: never shown as a value. -->
+									<span class="muted" data-testid="card-replay-hidden">value hidden: it needs access to payloads</span>
+								{:else}
+									<span class="target">{value}</span>
+								{/if}
+							</li>
+						{/each}
+					</ul>
+				{/if}
+				{#if change.replay.unset?.length}
+					<ul class="capabilities" data-testid="card-replay-unset">
+						{#each change.replay.unset as name (name)}
+							<li><span class="new">remove</span> <code>{name}</code></li>
+						{/each}
+					</ul>
+				{/if}
+				{#if replaySet.length === 0 && !change.replay.unset?.length}<p class="muted" data-testid="card-replay-unchanged">No header is changed.</p>{/if}
+				<p class="muted">The body is not changed: the assistant sets or removes headers only.</p>
+			{:else}
+				<p class="absent">The change request does not say what it replays.</p>
+			{/if}
+		</section>
+		<section class="section" data-testid="card-dry-run" aria-label="The dry run">
+			<h4>Dry run</h4>
+			{#if review.dryRun}
+				<p data-testid="card-dry-run-entry">{entrySentence(review.dryRun)} Message <code>{review.dryRun.messageId}</code>.</p>
+				{#each review.dryRun.warnings ?? [] as warning, index (index)}
+					<p class="plain" data-testid="card-dry-run-warning">Warning: {warning}</p>
+				{/each}
+				{#if review.dryRun.skipped}<p class="plain" data-testid="card-dry-run-skipped">Skipped: {review.dryRun.skipped}</p>{/if}
+				{#if review.dryRun.error}<p class="plain" data-testid="card-dry-run-error">Cannot replay: {review.dryRun.error}</p>{/if}
+			{:else}
+				<p class="absent" data-testid="card-dry-run-none">The review holds no dry run.</p>
+			{/if}
+		</section>
 	{/if}
 
 	{#if change.rationale}

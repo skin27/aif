@@ -1,8 +1,11 @@
 <script lang="ts">
 	import type { FlowNode } from '#lib/api/types.ts';
+	import SandboxDialog from '#lib/components/trace/SandboxDialog.svelte';
 	import { display } from '#lib/design/form.ts';
+	import { getSession } from '#lib/stores/context.ts';
 
-	// A flow's facts and options, read-only in this slice.
+	// A flow's facts and options, read-only in this slice, and a run of it in
+	// the workbench's sandbox with a message of one's own.
 	interface Props {
 		flow: FlowNode;
 	}
@@ -10,6 +13,9 @@
 	let { flow }: Props = $props();
 
 	const options = $derived(Object.entries(flow.options ?? {}));
+	const session = getSession();
+	const sandboxWhy = $derived(session.why('operator', 'Running a flow in the sandbox'));
+	let sandboxOpen = $state(false);
 </script>
 
 <dl class="facts" data-testid="flow-config">
@@ -48,6 +54,15 @@
 {/if}
 <p class="note">The options of a flow are read-only in this slice; change them in the source of the integration.</p>
 
+<h3>Try it</h3>
+{#if sandboxWhy}
+	<p class="note" data-testid="sandbox-denied">{sandboxWhy}</p>
+{:else}
+	<p class="note">Run one message of your own through this flow in the workbench's sandbox: nothing that runs is touched.</p>
+	<p><button type="button" class="btn small" onclick={() => (sandboxOpen = true)} data-testid="flow-run-sandbox">Run in sandbox</button></p>
+	<SandboxDialog bind:open={sandboxOpen} flow={flow.id} />
+{/if}
+
 <style>
 	.facts {
 		display: flex;
@@ -68,7 +83,7 @@
 	}
 
 	h3 {
-		margin: 0 0 6px;
+		margin: 14px 0 6px;
 		font-size: 0.9rem;
 	}
 

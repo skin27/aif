@@ -11,6 +11,10 @@
 // integration that was left, or another canvas, means they went elsewhere.
 // A change of selection or tab meanwhile is not elsewhere: such a navigation
 // only changes the revision of the view as it is then.
+//
+// In Trace mode nothing is editable, and the canvas shows a version, never
+// the draft: the one the selected execution ran when it is known, else the
+// deployed one (or the one the URL asks for).
 
 import type { Edit, StepNode, FlowNode, VersionDetail } from '../api/types.ts';
 import { contentOf, shownOf, type Shown, type ShownContent } from '../design/shown.ts';
@@ -18,6 +22,7 @@ import { hrefOf, subjectOf, type Subject, type View } from '../design/view.ts';
 import type { DraftStore } from './draft.svelte.ts';
 import type { IntegrationStore } from './integration.svelte.ts';
 import type { NotesStore } from './notes.svelte.ts';
+import type { TraceStore } from './trace.svelte.ts';
 
 export interface Navigate {
 	(href: string, options?: { replace?: boolean }): void;
@@ -27,6 +32,8 @@ export interface DesignStateOptions {
 	integration: IntegrationStore;
 	draft: DraftStore;
 	notes: NotesStore;
+	/** Trace mode's store of the integration. */
+	trace?: TraceStore;
 	/** The view the URL says. */
 	view: () => View;
 	/** Goes to another URL of the app. */
@@ -53,6 +60,7 @@ export class DesignState {
 	readonly integration: IntegrationStore;
 	readonly draft: DraftStore;
 	readonly notes: NotesStore;
+	readonly trace?: TraceStore;
 	readonly #view: () => View;
 	readonly #navigate: Navigate;
 	readonly #where: () => string;
@@ -65,6 +73,11 @@ export class DesignState {
 	readonly view: View = $derived.by(() => this.#view());
 	readonly subject: Subject = $derived.by(() => subjectOf(this.view));
 	readonly shown: Shown = $derived.by(() => {
+		if (this.view.mode === 'trace') {
+			const asked = this.view.rev && this.view.rev !== 'draft' ? Number(this.view.rev) : undefined;
+			const ran = this.trace?.selectedSummary?.version;
+			return { revision: asked ?? ran ?? this.integration.deployed, editable: false };
+		}
 		const shown = shownOf({ asked: this.view.rev, draft: this.draft.draft, latest: this.integration.latest });
 		// What the roles do not allow is shown read-only, as an older version is.
 		return this.denied && shown.editable ? { revision: shown.revision, editable: false } : shown;
@@ -86,10 +99,16 @@ export class DesignState {
 		this.integration = options.integration;
 		this.draft = options.draft;
 		this.notes = options.notes;
+		this.trace = options.trace;
 		this.#view = options.view;
 		this.#navigate = options.navigate;
 		this.#where = options.where;
 		this.#denied = options.denied ?? (() => undefined);
+	}
+
+	/** Whether the view is in Trace mode: read-only, with the execution list. */
+	get tracing(): boolean {
+		return this.view.mode === 'trace';
 	}
 
 	/** Why the roles of the page do not allow changing the integration; `undefined` when they do. */

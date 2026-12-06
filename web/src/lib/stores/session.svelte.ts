@@ -13,7 +13,7 @@
 import { ApiError, type Api } from '../api/client.ts';
 import type { Problem, Role, SessionInfo } from '../api/types.ts';
 import { backoff } from '../problem.ts';
-import { ROLES, hasRole, refusal } from '../roles.ts';
+import { ROLES, hasRole, payloadRefusal, refusal } from '../roles.ts';
 
 type SessionApi = Pick<Api, 'getSession' | 'logout'>;
 
@@ -25,7 +25,7 @@ export interface SessionStoreOptions {
 }
 
 /** What a Factory without `/api/session` is: open, as before slice 6. */
-const OPEN: SessionInfo = { mode: 'open', authenticated: true, user: { id: 'local', name: 'local' }, roles: [...ROLES] };
+const OPEN: SessionInfo = { mode: 'open', authenticated: true, user: { id: 'local', name: 'local' }, roles: [...ROLES], payloads: true };
 
 function problemOf(error: unknown): Problem {
 	return error instanceof ApiError ? error.problem : { title: 'The session cannot be read', status: 0, detail: String(error) };
@@ -128,6 +128,19 @@ export class SessionStore {
 		return refusal(this.roles, role, what);
 	}
 
+	/** Whether the page has access to payloads (`SessionInfo.payloads`). */
+	get payloads(): boolean {
+		return this.info?.authenticated === true && this.info.payloads === true;
+	}
+
+	/**
+	 * Why `what`, which reads or changes a payload, is not allowed: the role
+	 * it needs first, then access to payloads. `undefined` when it is.
+	 */
+	whyPayloads(what: string, role: Role = 'viewer'): string | undefined {
+		return refusal(this.roles, role, what) ?? payloadRefusal(this.payloads, what);
+	}
+
 	/** Reads the session; a failure is tried again after a growing wait. */
 	load(): Promise<void> {
 		this.#reading ??= this.#read().finally(() => (this.#reading = undefined));
@@ -168,7 +181,7 @@ export class SessionStore {
 	expire(): void {
 		if (this.info?.mode === 'oidc') {
 			if (this.info.authenticated) this.ended = true;
-			this.info = { mode: 'oidc', authenticated: false, roles: [] };
+			this.info = { mode: 'oidc', authenticated: false, roles: [], payloads: false };
 			return;
 		}
 		// In open mode a browser sends no token: what changed is asked.

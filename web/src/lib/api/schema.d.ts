@@ -337,6 +337,163 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/integrations/{id}/tracing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IntegrationId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /** Sets what the integration's runtimes record in their message history: its trace profile (see Tracing). Every runtime of the integration is restarted with it, one instance at a time for a scalable integration, as a rollout of its version onto itself; what an instance recorded before stays readable while the instance lives, unless the profile is `off`. Setting the profile it has changes nothing. */
+        put: operations["setTracing"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integrations/{id}/traces": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IntegrationId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * The executions of messages that ended, newest first, from the message history of every instance of the integration, merged by the time they ended. Transitions only: never a header value or a body.
+         * @description The Factory asks every instance that runs (ready or not) for the executions it retained that match, and merges them; it stores none. An execution ends with one of DIF's `exchange.*` transitions; one still running is not listed (it appears in `trace-events` when it ends). `instances` says, per instance, whether it answered: an instance that is unreachable, keeps no history, or did not answer within 5 seconds is listed with why, and the answer is still 200 with what the others gave (`complete: false`). When the integration records nothing (profile `off`), the list is empty and every instance says `no-history`.
+         */
+        get: operations["listTraces"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integrations/{id}/traces/{traceId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IntegrationId"];
+                /** @description A trace's `id`, as `GET /traces` gives it. */
+                traceId: components["parameters"]["TraceId"];
+            };
+            cookie?: never;
+        };
+        /** One execution: every transition it made, in the order its instance logged them, with the state ids that its payloads and replays are read by. Transitions only: never a header value or a body. */
+        get: operations["getTrace"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integrations/{id}/traces/{traceId}/states/{stateId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IntegrationId"];
+                /** @description A trace's `id`, as `GET /traces` gives it. */
+                traceId: components["parameters"]["TraceId"];
+                /** @description A state id of a transition of the trace, as `TraceTransition.state` gives it. */
+                stateId: string;
+            };
+            cookie?: never;
+        };
+        /** The message as it was at a state of the trace, and with `parent=true` at its parent state too: a step's output and input. It holds payloads: it needs access to payloads (see "Trace mode and replay"), each read is audited, and nothing of it is stored in the Factory. */
+        get: operations["getTraceState"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integrations/{id}/traces/{traceId}/replay": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IntegrationId"];
+                /** @description A trace's `id`, as `GET /traces` gives it. */
+                traceId: components["parameters"]["TraceId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Replays the message of the trace from one of its states, on the instance that holds it: the message is put together as it was there and continues its flow, after the step that made the state or at `from`. With `dryRun: true` it plans and reports, and replays nothing. A replay that is not a dry run must send the `dryRunHash` of a dry run of the same request, made by the same user less than 10 minutes before (409 with `code: no-dry-run` otherwise): a person always sees the dry run first.
+         * @description Corrections (`set`, `unset`, `body`) change the message before it continues; a request with any of them needs access to payloads too (the corrections are made by someone who read the message). A state whose message has `incomplete` keys (values the history did not store) cannot be replayed: the dry run says so in its item's `error`, and the replay is refused with 422 and `code: incomplete`. A message whose last execution completed (or whose replay completed) is not replayed again: the dry run's item says so in `skipped`, and a client offers no replay after such a dry run. The replay runs in the runtime as DIF's replay does: it is a new execution of the same `Message-Id`, whose first transition is `replayed`, so the trace with `related=true` then shows both. Each replay and each dry run is audited, without the values of the corrections.
+         */
+        post: operations["replayTrace"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integrations/{id}/trace-events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IntegrationId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * The executions of the integration as they end, as server-sent events.
+         * @description A `text/event-stream`, for Trace mode's live list. While at least one stream of an integration is open, the Factory follows the message history of each of its instances (DIF's `/history?after=`, about every 2 seconds) from the moment the stream opened; it follows none otherwise. Nothing before the stream opened is sent: a client reads `GET /traces` first, then appends what this stream sends, keyed by `id`. The same filters as `GET /traces` (`flow`, `step`, `status`). An event `ping` every 15 seconds, as on `/api/events`. The stream is closed as `/api/events` is, when its session or token ends.
+         *
+         *     Event `trace.appended`: data is a TraceSummary.
+         *     Event `trace.gap`: data is a TraceGap: some executions of an instance were not seen (its history dropped them before they were read, or the instance was replaced). A client shows the gap; it is not an error.
+         *     Event `ping`: data is a Ping.
+         */
+        get: operations["streamTraceEvents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integrations/{id}/sandbox-runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IntegrationId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Runs one message through one flow of the integration's draft or of a version, in the workbench, not in a runtime: DIF's `dif_trace`, under an empty sandbox, step by step. Labelled as a sandbox run wherever it is shown. Nothing that runs is touched, and nothing is recorded.
+         * @description A flow whose steps (other than its source) reach outside their process cannot run here: 422 with `code: not-hermetic`, whose `capabilities` lists what it needs. The message is the request's: a client may prefill it from a state it read (which needs access to payloads to read), but this operation itself reads no history.
+         */
+        post: operations["runInSandbox"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/catalog": {
         parameters: {
             query?: never;
@@ -445,6 +602,25 @@ export interface paths {
          * @description Events, each with a ChatEvent as data, in this order: one `turn.start`; then any number of `text.delta`, `tool.start`, `tool.end`, `ui.directive` and `change.created`, interleaved as the turn goes; then exactly one `turn.end` (also after an error, with `stopReason: error`). An event `ping` every 15 seconds while the turn runs.
          */
         post: operations["sendChatMessage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/chat/sessions/{sessionId}/shares": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sessionId: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Shares the message at one state of a trace with the assistant, in a conversation of the caller's own: the only way a payload reaches the assistant. The Factory reads the state (as `GET .../states/{stateId}` does, masked and capped the same way, and audited), and adds it to the conversation as a message of role `share`. The assistant reads it at its next turn as untrusted data the user gave it; it is stored with the conversation and deleted with it. Not while a turn runs (409). */
+        post: operations["sharePayload"];
         delete?: never;
         options?: never;
         head?: never;
@@ -725,13 +901,13 @@ export interface components {
             /** @description The name of the request's field the problem is about, when one is (such as `maxReplicas`). */
             field?: string;
             /**
-             * @description A stable word for the cases a client tells apart, where one status has several meanings; absent elsewhere. `no-draft`: the 404 of a draft operation on an integration that exists but has no draft. `stale-base`: the 409 of a save whose draft is not based on the latest version. `no-change`: the 409 of a save whose draft does not differ from its base. `invalid-document`: every 422 that refuses a document (with `diagnostics`). `workbench-unavailable`: a 503 because the workbench cannot be reached. `workbench-timeout`: a 503 because the workbench did not answer in time (a large document; trying again later may work). `singleton`: a 409 because the integration may run only one instance. `out-of-bounds`: a 400 because a number of replicas is outside the scaling bounds. `ungrantable`: a 422 because a version needs a capability the sandbox cannot grant (with `capabilities`). `unauthenticated`: every 401, there is no valid session or token. `forbidden`: a 403 because the caller lacks the role the operation needs, or a rule other than a role refuses it; `detail` says which.
+             * @description A stable word for the cases a client tells apart, where one status has several meanings; absent elsewhere. `no-draft`: the 404 of a draft operation on an integration that exists but has no draft. `stale-base`: the 409 of a save whose draft is not based on the latest version. `no-change`: the 409 of a save whose draft does not differ from its base. `invalid-document`: every 422 that refuses a document (with `diagnostics`). `workbench-unavailable`: a 503 because the workbench cannot be reached. `workbench-timeout`: a 503 because the workbench did not answer in time (a large document; trying again later may work). `singleton`: a 409 because the integration may run only one instance. `out-of-bounds`: a 400 because a number of replicas is outside the scaling bounds. `ungrantable`: a 422 because a version needs a capability the sandbox cannot grant (with `capabilities`). `unauthenticated`: every 401, there is no valid session or token. `forbidden`: a 403 because the caller lacks the role the operation needs, or a rule other than a role refuses it; `detail` says which. Of trace mode: `expired`: a 410 because the instance's history no longer holds what was asked for. `instance-gone`: a 410 because the instance that held it is gone. `instance-unavailable`: a 503 because that instance could not be asked. `trace-timeout`: a 503 because it did not answer in time. `no-dry-run`: a 409 because a replay came without the hash of a matching dry run. `incomplete`: a 422 because the message at the state is not whole and cannot be replayed. `not-hermetic`: a 422 because a flow needs capabilities the sandbox run does not grant (with `capabilities`).
              * @enum {string}
              */
-            code?: "no-draft" | "stale-base" | "no-change" | "invalid-document" | "workbench-unavailable" | "workbench-timeout" | "singleton" | "out-of-bounds" | "ungrantable" | "unauthenticated" | "forbidden";
+            code?: "no-draft" | "stale-base" | "no-change" | "invalid-document" | "workbench-unavailable" | "workbench-timeout" | "singleton" | "out-of-bounds" | "ungrantable" | "unauthenticated" | "forbidden" | "expired" | "instance-gone" | "instance-unavailable" | "trace-timeout" | "no-dry-run" | "incomplete" | "not-hermetic";
             /** @description Only on a 422 that refuses a document; at most 200. */
             diagnostics?: components["schemas"]["Diagnostic"][];
-            /** @description Only with `code: ungrantable`: the capabilities of the version that the sandbox cannot grant. */
+            /** @description Only with `code: ungrantable`: the capabilities of the version that the sandbox cannot grant. With `code: not-hermetic`: those the flow needs, which a sandbox run does not grant. */
             capabilities?: components["schemas"]["Capability"][];
         };
         /** @enum {string} */
@@ -847,6 +1023,7 @@ export interface components {
             reason?: string;
         };
         IntegrationDetail: components["schemas"]["IntegrationSummary"] & {
+            tracing: components["schemas"]["Tracing"];
             /** @description Sorted by id. Every flow a runtime ever reported for the deployed version, with cumulative counts. */
             flows: components["schemas"]["FlowSummary"][];
             instances: components["schemas"]["Instance"][];
@@ -1278,11 +1455,11 @@ export interface components {
             query?: string;
             states?: components["schemas"]["IntegrationState"][];
         };
-        /** @description A message of the conversation. `user` is what the user sent; `assistant` is one turn of the assistant (its text and the tools it called); `note` is what the Factory told the conversation by itself, such as the outcome of a change request, or, as the first message of a sentinel run, what the sentinel found. */
+        /** @description A message of the conversation. `user` is what the user sent; `assistant` is one turn of the assistant (its text and the tools it called); `note` is what the Factory told the conversation by itself, such as the outcome of a change request, or, as the first message of a sentinel run, what the sentinel found. `share` is a payload the user shared with the assistant (`share`; `text` names it, such as "Shared the input of orders/fulfil/charge"). */
         ChatMessage: {
             id: string;
             /** @enum {string} */
-            role: "user" | "assistant" | "note";
+            role: "user" | "assistant" | "note" | "share";
             /** Format: date-time */
             createdAt: string;
             /** @description For the assistant: Markdown. A client renders it without raw HTML (escaped), or as plain text. It may quote untrusted text from runtimes and documents. */
@@ -1292,6 +1469,7 @@ export interface components {
             stopReason?: components["schemas"]["StopReason"];
             /** @description For an assistant message whose turn ended with `stopReason` `error`, one line on what failed. Plain text. */
             error?: string;
+            share?: components["schemas"]["PayloadShare"];
         };
         ChatSessionDetail: components["schemas"]["ChatSession"] & {
             messages: components["schemas"]["ChatMessage"][];
@@ -1332,7 +1510,7 @@ export interface components {
             outputTokens: number;
         };
         /** @enum {string} */
-        ChangeKind: "deploy" | "play" | "stop" | "scale";
+        ChangeKind: "deploy" | "play" | "stop" | "scale" | "replay";
         /**
          * @description `pending` waits for a human. `executed` was approved and done. `failed` was approved and could not be done (`outcome` says why). `rejected` was rejected. `stale` was not done because the integration moved on before a human decided (its deployed version or desired state is no longer what the change assumed).
          * @enum {string}
@@ -1360,7 +1538,7 @@ export interface components {
             failed: number;
             results: components["schemas"]["TestResult"][];
         };
-        /** @description What a human needs to decide, made by the Factory when the change is proposed, not by the assistant. For a deploy: the version it would replace and the one it would deploy, the diff between them (absent when nothing is deployed yet or both are equal), the validation and tests of the new version, its capabilities, and those it has that the deployed version does not. For play: the state now, the deployed version (`toVersion`), its validation, its capabilities, and those it has that the version which ran last does not (all of them when no version of the integration has run yet). For stop: the state now. For scale: the state now, the replicas from and to, and the integration's `scaling` (its class and bounds). `validation` and `tests` are absent when they could not be made (the workbench refused or did not answer); a client says so rather than showing nothing. In the list of change requests and in `change.updated`, `diff` is left out to keep them small: read the change request itself for it. */
+        /** @description What a human needs to decide, made by the Factory when the change is proposed, not by the assistant. For a deploy: the version it would replace and the one it would deploy, the diff between them (absent when nothing is deployed yet or both are equal), the validation and tests of the new version, its capabilities, and those it has that the deployed version does not. For play: the state now, the deployed version (`toVersion`), its validation, its capabilities, and those it has that the version which ran last does not (all of them when no version of the integration has run yet). For stop: the state now. For scale: the state now, the replicas from and to, and the integration's `scaling` (its class and bounds). For replay: the state now and `dryRun`, the dry run made when it was proposed (an approval replays exactly what it planned, and is `failed` if the state can no longer be read). `validation` and `tests` are absent when they could not be made (the workbench refused or did not answer); a client says so rather than showing nothing. In the list of change requests and in `change.updated`, `diff` is left out to keep them small: read the change request itself for it. */
         ChangeReview: {
             state: components["schemas"]["IntegrationState"];
             fromVersion?: number;
@@ -1373,6 +1551,7 @@ export interface components {
             fromReplicas?: number;
             toReplicas?: number;
             scaling?: components["schemas"]["Scaling"];
+            dryRun?: components["schemas"]["ReplayItem"];
         };
         ChangeRequest: {
             id: string;
@@ -1382,6 +1561,7 @@ export interface components {
             version?: number;
             /** @description For `scale`, the number of instances to run. */
             replicas?: number;
+            replay?: components["schemas"]["ReplayChange"];
             status: components["schemas"]["ChangeStatus"];
             /** @description One line, made by the Factory, such as "Deploy orders v3 (replaces v2)". */
             title: string;
@@ -1477,6 +1657,8 @@ export interface components {
         };
         /** @description The answer of `GET /api/session`. */
         SessionInfo: {
+            /** @description Whether the request has access to payloads (see "Roles"): never with a token; always for `local` in `open` mode; in `oidc` mode from `--oidc-payload-group`. */
+            payloads: boolean;
             /**
              * @description `open`: nobody signs in (loopback only, no issuer). `oidc`: users sign in with the configured OpenID Connect issuer.
              * @enum {string}
@@ -1628,6 +1810,317 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /**
+         * @description What the integration's runtimes record in DIF's message history. `off`: nothing. `marked`: only flows that say `history: true`. `all`: every flow that does not say `history: false`.
+         * @enum {string}
+         */
+        TracingProfile: "off" | "marked" | "all";
+        /** @description The integration's trace profile and how far back each instance's history goes. Every instance keeps its own history, bounded by `maxBytes` and `retentionMs`; it dies with the instance (a pod's `emptyDir`; a process's directory when the Factory stops it). A value larger than `maxValueBytes` is recorded as omitted, and a message with an omitted value cannot be replayed. */
+        Tracing: {
+            profile: components["schemas"]["TracingProfile"];
+            /** @description Per instance. 536870912 (512 MiB). */
+            maxBytes: number;
+            /** @description 86400000 (24 hours). */
+            retentionMs: number;
+            /** @description 262144 (256 KiB). */
+            maxValueBytes: number;
+            instances: components["schemas"]["TracingInstance"][];
+        };
+        TracingInstance: {
+            instance: string;
+            /**
+             * Format: date-time
+             * @description When the oldest part of its history began; absent when it records nothing or does not say.
+             */
+            oldest?: string;
+            /** @description The size of its history now. */
+            bytes: number;
+            /** @description A write error stopped its recording (DIF stops recording for good until the instance restarts). */
+            failed: boolean;
+        };
+        TracingRequest: {
+            profile: components["schemas"]["TracingProfile"];
+        };
+        /**
+         * @description How an execution ended, from DIF's `exchange.*` transition: `completed`, `handled` (a step failed and an error route handled it), `failed`, `rolled_back`, `rollback_failed`.
+         * @enum {string}
+         */
+        TraceStatus: "completed" | "handled" | "failed" | "rolled_back" | "rollback_failed";
+        /** @description One execution that ended. Never a header value or a body. */
+        TraceSummary: {
+            id: components["schemas"]["TraceIdValue"];
+            /** @description The instance whose history holds it. */
+            instance: string;
+            /** @description The version the instance ran, when it is known. */
+            version?: number;
+            messageId: string;
+            /** @description The flow the execution started in. */
+            flow: string;
+            status: components["schemas"]["TraceStatus"];
+            /**
+             * Format: date-time
+             * @description When its first transition happened, when known.
+             */
+            startedAt?: string;
+            /** Format: date-time */
+            endedAt: string;
+            /** @description From its first transition to its end, when `startedAt` is known. */
+            durationMs?: number;
+            /** @description For `failed` and `handled`, the step that failed, as `flow/step`. */
+            failedAt?: string;
+            /** @description For `failed` and `handled`, the error of the step that failed, at most 500 characters. Untrusted text from the runtime: a client shows it as plain text. */
+            error?: string;
+            /** @description True when the execution was started by a replay. */
+            replayed?: boolean;
+        };
+        /** @description Opaque, URL-safe, at most 200 characters: names an execution on an instance. Valid while that instance lives and its history holds the execution. */
+        TraceIdValue: string;
+        TraceInstanceStatus: {
+            instance: string;
+            answered: boolean;
+            /**
+             * @description When not answered.
+             * @enum {string}
+             */
+            reason?: "no-history" | "unreachable" | "timeout";
+        };
+        TraceList: {
+            traces: components["schemas"]["TraceSummary"][];
+            instances: components["schemas"]["TraceInstanceStatus"][];
+            /** @description False when an instance that should record did not answer. */
+            complete: boolean;
+        };
+        /** @description One state the message reached, as DIF's history logged it. Its `flow` and `step` are the ids of the graph, so a client lights the node. Never a header value or a body. */
+        TraceTransition: {
+            /** @description The state id, for `GET .../states/{stateId}` and for a replay. */
+            state: string;
+            /** @description The state it came from; absent for a message that came over a wire. */
+            parent?: string;
+            /** @description The state that began its execution. */
+            exec?: string;
+            flow: string;
+            /** @description Absent for a transition of the exchange (`exchange.*`). */
+            step?: string;
+            /** @description The kind of step, as DIF says (`source`, `action`, `router`, `sink`, ...). */
+            kind?: string;
+            /** @description The step's function, such as `queue` or `setbody`. */
+            scheme?: string;
+            /** @description DIF's status of the transition, such as `received`, `completed`, `routed`, `failed`, `caught`, `replayed`, `exchange.failed`. */
+            status: string;
+            /**
+             * Format: date-time
+             * @description When the step started.
+             */
+            time: string;
+            /** @description For `completed` and `failed`, how long the step took. */
+            durationMs?: number;
+            /** @description For `failed` and `caught`, at most 500 characters. Untrusted text from the runtime. */
+            error?: string;
+            /** @description For `routed`, the index of the link the router sent the message along. */
+            link?: number;
+            /** @description A state of a detached chain (an observer), which a client draws as a side branch. */
+            detached?: boolean;
+            /** @description For `gathered`, the states of the branches it combined. */
+            joins?: string[];
+        };
+        Trace: {
+            id: components["schemas"]["TraceIdValue"];
+            /** @description The execution `id` names: the state that began it, as `TraceTransition.exec` gives it. With `related=true` the transitions of this execution are those with this `exec`; the others belong to other executions of the message, each with its own. */
+            exec: string;
+            instance: string;
+            messageId: string;
+            /** @description Absent while it has not ended. */
+            status?: components["schemas"]["TraceStatus"];
+            /** @description In the order the instance logged them (not the order of their times). */
+            transitions: components["schemas"]["TraceTransition"][];
+            /** @description True when it was cut at 1,000 transitions; the end may be missing. */
+            truncated: boolean;
+            /** @description True when its first states were dropped from the history; the list then starts at the oldest it retained. */
+            expiredBefore?: boolean;
+        };
+        TraceValueCut: {
+            /** @description `body`, or the name of a header. */
+            key: string;
+            /** @description Its size in bytes as recorded. */
+            size: number;
+            /** @description How many bytes are in the answer; 0 when it was left out. */
+            kept: number;
+        };
+        /** @description A message as it was at a state: its headers and its body, never its metadata. Credential headers (`Authorization`, `Cookie`, `X-Api-Key` and the others DIF masks) read `***` and are listed in `masked`; a client never sends `***` back as a correction. The body is not masked. Values are cut at 256 KiB each, 8 MiB for the state and its parent together, and what was cut is listed in `truncated`. */
+        TraceMessage: {
+            /** @description The user headers, with the types they have (a string, a number, a map, a list). */
+            headers: {
+                [key: string]: unknown;
+            };
+            /** @description Per `bodyType`: text for `string` and `bytes`, base64 text for `base64`, the value for `json`; absent for `none`. */
+            body?: unknown;
+            /** @enum {string} */
+            bodyType: "string" | "bytes" | "base64" | "json" | "none";
+            masked: string[];
+            /** @description Keys whose value the history did not store (too large, or of a type it cannot keep). They are absent above. */
+            incomplete: string[];
+            truncated: components["schemas"]["TraceValueCut"][];
+        };
+        /** @description A state and its message, or, for a parent that could not be read, the state and why (`expired`, `not-found`). */
+        TraceStateSide: {
+            state: string;
+            transition?: components["schemas"]["TraceTransition"];
+            message?: components["schemas"]["TraceMessage"];
+            /** @enum {string} */
+            error?: "expired" | "not-found";
+        };
+        /** @description The message at a state (`message`), and with `parent=true` at its parent state (`parent`, absent when the state has none). For a step that completed, `parent` is its input and `message` its output; for one that failed, `parent` is its input and `message` the message as it was when it failed. Untrusted data: a client shows it as text, never as HTML. */
+        TraceState: {
+            state: string;
+            transition: components["schemas"]["TraceTransition"];
+            message: components["schemas"]["TraceMessage"];
+            parent?: components["schemas"]["TraceStateSide"];
+        };
+        ReplayRequest: {
+            /** @description A state id of the trace; the message is put together as it was there. */
+            state: string;
+            /** @description The step it enters at, with the message as it was at `state` (not as it was before that step); absent, it continues after the step that made `state`. To run a step again on its input, send the step's parent state as `state` and the step as `from`. */
+            from?: string;
+            /** @description With `from`, continue after that step instead. */
+            after?: boolean;
+            /** @description Headers to set before it continues. Not `Message-Id`, not metadata. At most 50. */
+            set?: {
+                [key: string]: string;
+            };
+            /** @description Headers to remove. At most 50. */
+            unset?: string[];
+            /** @description A text that replaces the body. At most 4 MiB. */
+            body?: string;
+            dryRun: boolean;
+            /** @description For a replay that is not a dry run, the `hash` of its dry run. */
+            dryRunHash?: string;
+            /**
+             * @description How long the outcome is waited for.
+             * @default 30000
+             */
+            timeoutMs: number;
+        };
+        ReplayReport: {
+            dryRun: boolean;
+            /** @description A hash of the request (the integration, the trace, the state and every correction): a dry run's is sent back as `dryRunHash` to replay the same thing. */
+            hash: string;
+            item: components["schemas"]["ReplayItem"];
+        };
+        /** @description What DIF planned for the message and, for a replay, what came of it. */
+        ReplayItem: {
+            messageId: string;
+            flow: string;
+            /** @description Where it enters the flow; with `after`, after this step. */
+            step?: string;
+            after?: boolean;
+            /** @description The state it is put together from. */
+            state?: string;
+            warnings?: string[];
+            /** @description Why it need not or must not be replayed. Plain text. */
+            skipped?: string;
+            /** @description Why it cannot be replayed, such as values the history did not store. Plain text. */
+            error?: string;
+            /**
+             * @description For a replay. `pending` when it was not done within `timeoutMs`; it goes on.
+             * @enum {string}
+             */
+            outcome?: "completed" | "handled" | "failed" | "pending";
+            /** @description The state the message was in when the replay ended. */
+            newState?: string;
+            /** @description How many steps the replay ran. */
+            steps?: number;
+            /** @description For a replay that ran, the trace of the new execution. */
+            traceId?: components["schemas"]["TraceIdValue"];
+        };
+        TraceGap: {
+            instance: string;
+            /**
+             * @description `expired`: its history dropped executions before they were read. `replaced`: the instance is gone, or a new one whose history starts afresh. `behind`: the instance records faster than the stream can follow, and the stream skipped ahead.
+             * @enum {string}
+             */
+            reason: "expired" | "replaced" | "behind";
+        };
+        SandboxRunRequest: {
+            /** @description The version to run; absent, the draft (404 `no-draft` when there is none). */
+            version?: number;
+            flow: string;
+            /** @description At most 50. */
+            headers?: {
+                [key: string]: string;
+            };
+            /** @description At most 1 MiB. */
+            body?: string;
+        };
+        SandboxStep: {
+            step: string;
+            kind: string;
+            scheme?: string;
+            durationMs?: number;
+            bodyBefore?: string;
+            bodyAfter?: string;
+            headersSet?: {
+                [key: string]: unknown;
+            };
+            headersRemoved?: string[];
+            error?: string;
+        };
+        /** @description A run in the workbench's sandbox, never in a runtime: labelled as such. Bodies are cut at 256 KiB each. */
+        SandboxRun: {
+            /** @enum {boolean} */
+            sandbox: true;
+            flow: string;
+            /** @enum {string} */
+            status: "ok" | "failed";
+            durationMs?: number;
+            /** @description The steps it went through, in order, as `kind:step`. */
+            trail?: string[];
+            output?: {
+                headers?: {
+                    [key: string]: unknown;
+                };
+                body?: string;
+            };
+            steps: components["schemas"]["SandboxStep"][];
+            /** @description For `failed`, why. Plain text. */
+            error?: string;
+        };
+        SharePayload: {
+            integration: components["schemas"]["IntegrationId"];
+            traceId: components["schemas"]["TraceIdValue"];
+            state: string;
+            /**
+             * @description `state`: the message at the state (a step's output). `parent`: at its parent (the step's input).
+             * @default state
+             * @enum {string}
+             */
+            side: "state" | "parent";
+        };
+        /** @description What a `share` message of a conversation holds. `message` is in the answer only for a reader with access to payloads; anyone else who may read the conversation (an admin reading another user's) sees what was shared, not the message. */
+        PayloadShare: {
+            integration: components["schemas"]["IntegrationId"];
+            traceId: components["schemas"]["TraceIdValue"];
+            /** @description The state whose message was shared (the parent's, for `side` `parent`). */
+            state: string;
+            /**
+             * @description `state`: a step's output. `parent`: a step's input.
+             * @enum {string}
+             */
+            side: "state" | "parent";
+            flow?: string;
+            step?: string;
+            message?: components["schemas"]["TraceMessage"];
+        };
+        /** @description For a change request of kind `replay`, what would be replayed. For a reader without access to payloads, the values of `set` read `***` (they may come from a payload): the names are shown, the values not. */
+        ReplayChange: {
+            traceId: components["schemas"]["TraceIdValue"];
+            state: string;
+            from?: string;
+            after?: boolean;
+            set?: {
+                [key: string]: string;
+            };
+            unset?: string[];
+        };
     };
     responses: {
         /** @description The request cannot be served; the body says why. */
@@ -1683,6 +2176,8 @@ export interface components {
         ChangeId: string;
         VersionNumber: number;
         TokenId: string;
+        /** @description A trace's `id`, as `GET /traces` gives it. */
+        TraceId: components["schemas"]["TraceIdValue"];
         /** @description Whose. Absent, the caller's own. A user id, that user's: an admin only, unless it is the caller's own id. `*`, every user's: an admin only. Anyone else asking for another user's, or for everyone's, gets 403 `forbidden`. An id no user has gives an empty list. */
         UserFilter: string;
     };
@@ -2406,6 +2901,308 @@ export interface operations {
             404: components["responses"]["Problem"];
         };
     };
+    setTracing: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IntegrationId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TracingRequest"];
+            };
+        };
+        responses: {
+            /** @description The tracing as it is now. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Tracing"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["Problem"];
+        };
+    };
+    listTraces: {
+        parameters: {
+            query?: {
+                flow?: string;
+                /** @description Executions with a transition at this step (with `flow`, of that flow). */
+                step?: string;
+                status?: components["schemas"]["TraceStatus"];
+                /** @description A `Message-Id`; every execution of that message. */
+                message?: string;
+                /** @description Only executions that ended at or after this time. */
+                since?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["IntegrationId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The executions. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TraceList"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["Problem"];
+        };
+    };
+    getTrace: {
+        parameters: {
+            query?: {
+                /** @description True: every execution of the same message on the same instance (its replays, and the flows it reached by queues, topics and flow links), not only this one, still in log order. */
+                related?: boolean;
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["IntegrationId"];
+                /** @description A trace's `id`, as `GET /traces` gives it. */
+                traceId: components["parameters"]["TraceId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The execution. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Trace"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["Problem"];
+            /** @description The instance that held it is gone (`code: instance-gone`), or its history no longer holds it (`code: expired`). */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The instance could not be asked (`code: instance-unavailable`), or did not answer in time (`code: trace-timeout`; trying again may work). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getTraceState: {
+        parameters: {
+            query?: {
+                parent?: boolean;
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["IntegrationId"];
+                /** @description A trace's `id`, as `GET /traces` gives it. */
+                traceId: components["parameters"]["TraceId"];
+                /** @description A state id of a transition of the trace, as `TraceTransition.state` gives it. */
+                stateId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The message at the state. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TraceState"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["Problem"];
+            /** @description The instance is gone (`code: instance-gone`), or the state, or the snapshot it is built from, was dropped from its history (`code: expired`). */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `code: instance-unavailable` or `trace-timeout`, as for the trace. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    replayTrace: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IntegrationId"];
+                /** @description A trace's `id`, as `GET /traces` gives it. */
+                traceId: components["parameters"]["TraceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReplayRequest"];
+            };
+        };
+        responses: {
+            /** @description What was planned and, for a replay, what came of it. A replay whose outcome took longer than `timeoutMs` reports `pending`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReplayReport"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["Problem"];
+            /** @description No matching dry run (`code: no-dry-run`). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `code: instance-gone` or `expired`. */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `code: incomplete`: the message at the state is not whole. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `code: instance-unavailable` or `trace-timeout`. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    streamTraceEvents: {
+        parameters: {
+            query?: {
+                flow?: string;
+                step?: string;
+                status?: components["schemas"]["TraceStatus"];
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["IntegrationId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The stream. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["Problem"];
+        };
+    };
+    runInSandbox: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IntegrationId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SandboxRunRequest"];
+            };
+        };
+        responses: {
+            /** @description What happened, step by step. A flow that failed is still 200, with `status` `failed`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxRun"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["Problem"];
+            /** @description `code: not-hermetic` (with `capabilities`), or `invalid-document` (with `diagnostics`). */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            503: components["responses"]["Problem"];
+        };
+    };
     listCatalog: {
         parameters: {
             query?: never;
@@ -2621,6 +3418,63 @@ export interface operations {
                 };
             };
             /** @description The assistant cannot answer (no credentials, or the model's API cannot be reached). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    sharePayload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sessionId: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SharePayload"];
+            };
+        };
+        responses: {
+            /** @description The message that was added. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatMessage"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["Problem"];
+            /** @description A turn of the assistant is running in the conversation. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `code: instance-gone` or `expired`. */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description `code: instance-unavailable` or `trace-timeout`. */
             503: {
                 headers: {
                     [name: string]: unknown;

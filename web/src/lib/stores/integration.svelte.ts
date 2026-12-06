@@ -9,11 +9,11 @@
 
 import { SvelteMap } from 'svelte/reactivity';
 import { ApiError, type Api } from '../api/client.ts';
-import type { AutoscaleSettings, IntegrationDetail, Problem, VersionDetail, VersionSummary } from '../api/types.ts';
+import type { AutoscaleSettings, IntegrationDetail, Problem, TracingProfile, VersionDetail, VersionSummary } from '../api/types.ts';
 import { backoff } from '../problem.ts';
 
 type IntegrationApi = Pick<Api, 'getIntegration' | 'listVersions' | 'getVersion' | 'deploy'> &
-	Partial<Pick<Api, 'setScaling'>>;
+	Partial<Pick<Api, 'setScaling' | 'setTracing'>>;
 
 export interface IntegrationStoreOptions {
 	/** The shortest time between two fetches of the detail, in milliseconds. */
@@ -48,6 +48,8 @@ export class IntegrationStore {
 	deploying = $state<number>();
 	/** Whether new bounds of scaling are on their way. */
 	settingScaling = $state(false);
+	/** Whether a new trace profile is on its way. */
+	settingTracing = $state(false);
 
 	readonly #versions = new SvelteMap<number, VersionDetail>();
 	readonly #versionProblems = new SvelteMap<number, Problem>();
@@ -265,6 +267,26 @@ export class IntegrationStore {
 			return problemOf(error, 'The bounds were not set');
 		} finally {
 			this.settingScaling = false;
+		}
+	}
+
+	/**
+	 * Sets the trace profile: every runtime is restarted with it. Answers the
+	 * problem when it did not work.
+	 */
+	async setTracing(profile: TracingProfile): Promise<Problem | undefined> {
+		if (!this.#api.setTracing) return { title: 'The trace profile cannot be set here', status: 0 };
+		if (this.settingTracing) return { title: 'A trace profile is being set', status: 0 };
+		this.settingTracing = true;
+		try {
+			const tracing = await this.#api.setTracing(this.id, { profile });
+			if (this.detail && !this.#closed) this.detail = { ...this.detail, tracing };
+			await this.#fetchDetail();
+			return undefined;
+		} catch (error) {
+			return problemOf(error, 'The trace profile was not set');
+		} finally {
+			this.settingTracing = false;
 		}
 	}
 

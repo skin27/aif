@@ -20,6 +20,11 @@
 //   "open orders intake slowly"  as "open orders intake", with 1.5 s before the directive
 //   "... slowly"          any other message: 1.5 s before the answer starts
 //   "deploy orders v2 without reports"  a review without validation and tests
+//   "replay the failed order"  searches the history of orders (history_search,
+//                         trace_get) and proposes replaying its failed execution from
+//                         the failed step with the header amount set to 70: a change
+//                         request of kind replay whose review holds the dry run
+//   "what did i share"    says what the conversation holds that the user shared
 //   "fail"                a tool call that fails, and a turn that ends in error
 //   "show hostile markdown"  an answer full of markup that must stay text
 //   anything else         a short answer in Markdown
@@ -38,6 +43,8 @@
 //                                  that many events; the turn goes on and is stored whole,
 //                                  `linger` milliseconds after the drop (it runs meanwhile)
 //   POST /__mock/changes/stale-next  the next approval finds its change request stale
+//   POST /__mock/changes/replan-next the next approval of a replay plans it again and finds the
+//                                  plan differs from the reviewed dry run: stale, nothing replayed
 //
 // Slice 6: a conversation belongs to the user who made it (`owner`); only
 // they write to it; an admin reads anyone's; another user's is 404 to anyone
@@ -52,6 +59,15 @@
 // them here: `fleet_list` and `propose_scale`). Hook:
 //
 //   POST /__mock/sentinel         {"runMs":1500} how long a run takes
+//
+// Slice 5: a user with access to payloads shares the message at a state of a
+// trace into a conversation of their own (POST .../shares): a message of role
+// `share`, not while a turn runs (409). An approved change request of kind
+// `replay` replays what its dry run planned (see trace.mjs), and is `failed`
+// when the state can no longer be read. At approval the replay is planned
+// again: a plan that differs from the reviewed dry run makes it `stale`.
+// Approving one that sets or removes headers needs access to payloads; the
+// scripted assistant proposes corrections only for an owner who has it.
 
 import { createHash } from 'node:crypto';
 
@@ -101,6 +117,7 @@ export function createAssistant(env) {
 	let dropAfter;
 	let dropLinger = 0;
 	let staleNext = false;
+	let replanNext = false;
 	let counter = 0;
 	const turns = new Set();
 
@@ -116,6 +133,7 @@ export function createAssistant(env) {
 		dropAfter = undefined;
 		dropLinger = 0;
 		staleNext = false;
+		replanNext = false;
 		clearTimeout(sentinelTimer);
 		clearTimeout(runTimer);
 		sentinel = freshSentinel();
@@ -127,8 +145,26 @@ export function createAssistant(env) {
 		return { ...rest };
 	}
 
-	function detailOut(session) {
-		return { ...sessionOut(session), messages: session.messages.map((message) => structuredClone(message)) };
+	/** A conversation with its messages; a shared message only for a reader with access to payloads. */
+	function detailOut(session, identity) {
+		const messages = session.messages.map((message) => {
+			const copy = structuredClone(message);
+			if (copy.share && !identity?.payloads) delete copy.share.message;
+			return copy;
+		});
+		return { ...sessionOut(session), messages };
+	}
+
+	/** A change request as `reader` may see it: the values a replay sets read *** without access to payloads. */
+	function forReader(change, reader) {
+		if (!change.replay?.set || reader?.payloads) return change;
+		const set = Object.fromEntries(Object.keys(change.replay.set).map((name) => [name, '***']));
+		return { ...change, replay: { ...change.replay, set } };
+	}
+
+	/** Tells every page of `change.updated`, each as its user may see it. */
+	function changeUpdated(change) {
+		broadcast('change.updated', (identity) => forReader(changeSummary(change), identity));
 	}
 
 	/** Tells every page whose user may read it that a conversation changed. */
@@ -188,8 +224,9 @@ export function createAssistant(env) {
 		if (session) change.sessionId = session.id;
 		if (fields.version !== undefined) change.version = fields.version;
 		if (fields.replicas !== undefined) change.replicas = fields.replicas;
+		if (fields.replay !== undefined) change.replay = fields.replay;
 		changes.set(change.id, { change, assumed });
-		broadcast('change.updated', changeSummary(change));
+		changeUpdated(change);
 		return change;
 	}
 
@@ -260,7 +297,7 @@ export function createAssistant(env) {
 		if (outcome) change.outcome = outcome;
 		// The note first: a page that hears of the decision finds it stored.
 		if (change.sessionId) note(change.sessionId, noteText);
-		broadcast('change.updated', changeSummary(change));
+		changeUpdated(change);
 	}
 
 	function execute(entry, by) {
@@ -283,6 +320,10 @@ export function createAssistant(env) {
 			env.stop(item);
 			return { ok: true, outcome: `Stopped ${item.name}.` };
 		}
+		if (change.kind === 'replay') {
+			// What the dry run planned when it was proposed; failed when the state cannot be read now.
+			return env.traces.executeReplay(item, change.replay);
+		}
 		if (change.kind === 'scale') {
 			// The approver is the person who scales: autoscaling goes off in their name.
 			const refused = env.scale(item, change.replicas, by);
@@ -298,6 +339,8 @@ export function createAssistant(env) {
 	function movedOn(entry) {
 		const item = fleet.get(entry.change.integration);
 		if (!item) return 'it is gone';
+		// A replay assumes nothing of the deployed version or the desired state.
+		if (entry.change.kind === 'replay') return undefined;
 		if (item.version !== entry.assumed.version) return `v${item.version} is deployed now, not v${entry.assumed.version}`;
 		if (item.desiredState !== entry.assumed.desiredState) return `it is ${item.desiredState} now, not ${entry.assumed.desiredState}`;
 		if (entry.change.kind === 'scale' && item.want !== entry.assumed.replicas) {
@@ -316,13 +359,13 @@ export function createAssistant(env) {
 				.filter((change) => (!status || change.status === status) && (!integration || change.integration === integration))
 				.sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : a.id < b.id ? 1 : -1))
 				.slice(0, 200)
-				.map(changeSummary);
+				.map((change) => forReader(changeSummary(change), request.identity));
 			return json(response, 200, { changes: list });
 		}
 		const entry = id ? changes.get(id) : undefined;
 		if (!entry) return problem(response, 404, 'Change request not found', `There is no change request "${id}".`);
 		const { change } = entry;
-		if (parts.length === 2 && method === 'GET') return json(response, 200, change);
+		if (parts.length === 2 && method === 'GET') return json(response, 200, forReader(change, request.identity));
 		if (parts.length !== 3 || method !== 'POST' || (action !== 'approve' && action !== 'reject')) {
 			return problem(response, 404, 'Not found', `No route for ${method} ${url.pathname}.`);
 		}
@@ -351,12 +394,31 @@ export function createAssistant(env) {
 			}
 			const why = body.reason?.trim();
 			decide(entry, 'rejected', why ? `Rejected: ${why}` : 'Rejected.', `Rejected: ${change.title}.${why ? ` Reason: ${why}` : ''} Rejected by ${by.name}.`, by);
-			return json(response, 200, change);
+			return json(response, 200, forReader(change, request.identity));
 		}
 
 		if (typeof body.payloadHash !== 'string') return problem(response, 400, 'Invalid request', 'payloadHash is required.');
+		// The approver of a replay that sets or removes headers sees what is set.
+		const corrections = change.kind === 'replay' && (Object.keys(change.replay?.set ?? {}).length > 0 || (change.replay?.unset?.length ?? 0) > 0);
+		if (corrections && !identity?.payloads) {
+			return access.forbidden(response, 'needs access to payloads: approving a replay that sets or removes headers shows what is set');
+		}
 		const moved = staleNext ? 'it moved on since it was proposed' : movedOn(entry);
 		staleNext = false;
+		if (!moved && change.kind === 'replay') {
+			// Planned again at approval: a plan other than the reviewed dry run is not executed.
+			const item = fleet.get(change.integration);
+			const again = item ? env.traces.dryRunFor(item, change.replay) : undefined;
+			const reviewed = change.review.dryRun ?? {};
+			const same = (a, b) => JSON.stringify([a?.flow, a?.step, a?.state, a?.after ?? false, a?.warnings ?? [], a?.skipped ?? null, a?.error ?? null]) === JSON.stringify([b?.flow, b?.step, b?.state, b?.after ?? false, b?.warnings ?? [], b?.skipped ?? null, b?.error ?? null]);
+			const differs = replanNext ? 'the instance now plans another step' : !again ? 'the state can no longer be read' : !same(again, reviewed) ? 'its plan differs from the reviewed dry run' : undefined;
+			replanNext = false;
+			if (differs) {
+				const outcome = `Not replayed: planned again at approval, ${differs}. Nothing was replayed.`;
+				decide(entry, 'stale', outcome, `Not executed, stale: ${change.title}. ${outcome}`, by);
+				return problem(response, 409, 'The change request is stale', outcome);
+			}
+		}
 		if (moved) {
 			const item = fleet.get(change.integration);
 			const outcome = `Not executed: ${item?.name ?? change.integration} changed since it was proposed (${moved}).`;
@@ -376,7 +438,7 @@ export function createAssistant(env) {
 				: `Approved, but it failed: ${change.title}. ${done.outcome} Approved by ${by.name}.`,
 			by
 		);
-		return json(response, 200, change);
+		return json(response, 200, forReader(change, request.identity));
 	}
 
 	// --- the scripted turn ---------------------------------------------------
@@ -405,6 +467,7 @@ export function createAssistant(env) {
 		const pause = (ms) => (turn.connected ? sleep(ms) : Promise.resolve());
 		async function emit(event, data, split = false) {
 			if (!turn.connected || turn.cancelled) return;
+			if (event === 'change.created' && data.change) data = { ...data, change: forReader(data.change, request.identity) };
 			if (turn.sent >= turn.dropAfter) {
 				turn.connected = false;
 				response.destroy();
@@ -463,7 +526,7 @@ export function createAssistant(env) {
 
 		try {
 			await emit('turn.start', { at: iso(), messageId: message.id });
-			await script(text.toLowerCase().trim(), session, { say, tool, finish, emit });
+			await script(text.toLowerCase().trim(), session, { say, tool, finish, emit, payloads: request.identity?.payloads === true });
 		} catch (error) {
 			if (session.running) await finish('error', `The mock failed: ${error?.message ?? error}`);
 		} finally {
@@ -474,7 +537,7 @@ export function createAssistant(env) {
 		}
 	}
 
-	async function script(text, session, { say, tool, finish, emit }) {
+	async function script(text, session, { say, tool, finish, emit, payloads }) {
 		const directive = (value) => emit('ui.directive', { at: iso(), directive: value });
 		// "... slowly": a turn that takes a moment before it says anything
 		// ("open orders intake slowly" waits before its directive instead).
@@ -558,6 +621,67 @@ export function createAssistant(env) {
 					'It also connects to a host the running version does not: `api.example.com:443`.\n\n' +
 					'I proposed the deploy; it waits for your approval below.'
 			);
+			return finish();
+		}
+
+		if (text.includes('replay the failed order')) {
+			const orders = fleet.get('orders');
+			const found = orders ? env.traces.failing(orders) : undefined;
+			await tool('history_search', 'read', 'Searching the history of orders', {
+				ok: true,
+				summary: found ? 'Searched orders: 1 failed execution' : 'Searched orders: no failed execution'
+			});
+			if (!orders || !found) {
+				await say('I found **no failed execution** of Orders intake in its history. There is nothing to replay.');
+				return finish();
+			}
+			const { execution, transition } = found;
+			await tool('trace_get', 'read', 'Reading the execution', {
+				ok: true,
+				summary: `Read ${execution.messageId}: failed at ${execution.failedAt}`
+			});
+			// The failed step again, on its input: its parent state, and the step as `from`.
+			// Corrections only for an owner with access to payloads: they are made by someone who read the message.
+			const set = payloads ? { set: { amount: '70' } } : {};
+			const replay = transition.parent
+				? { traceId: execution.id, state: transition.parent, from: transition.step, ...set }
+				: { traceId: execution.id, state: transition.state, ...set };
+			const dryRun = env.traces.dryRunFor(orders, replay);
+			if (!dryRun) {
+				await say('The execution can no longer be read: its history dropped it, or its instance is gone.');
+				return finish();
+			}
+			await tool('replay', 'mutate', 'Proposing a replay', { ok: true, summary: `Proposed replaying ${execution.messageId}: waits for approval` }, async () => {
+				const proposed = propose(session, orders, 'replay', {
+					replay,
+					title: `Replay ${execution.messageId} of orders from ${execution.failedAt}`,
+					rationale: payloads
+						? `It failed at ${execution.failedAt} because its header amount is not a number. ` +
+							'I propose replaying it from that step with amount set to 70. I changed no body and replayed nothing myself.'
+						: `It failed at ${execution.failedAt}. You have no access to payloads, so I may not correct it: ` +
+							'I propose replaying it as it was, which may fail the same way.',
+					review: { state: orders.state, capabilities: [], capabilitiesAdded: [], dryRun }
+				});
+				await emit('change.created', { at: iso(), change: proposed });
+				return { changeId: proposed.id };
+			});
+			await say(
+				payloads
+					? `**${execution.messageId}** failed at \`${execution.failedAt}\`: its header \`amount\` is not a number. ` +
+							'I proposed replaying it from that step with `amount` set to 70. The dry run is in the card; nothing is replayed until you approve.'
+					: `**${execution.messageId}** failed at \`${execution.failedAt}\`. You have no access to payloads, so I set no header: ` +
+							'I proposed replaying it as it was. The dry run is in the card; nothing is replayed until you approve.'
+			);
+			return finish();
+		}
+
+		if (text.includes('what did i share')) {
+			const shared = session.messages.filter((message) => message.role === 'share');
+			if (shared.length === 0) await say('You shared nothing with me in this conversation.');
+			else {
+				const lines = shared.map((message) => `- ${message.text} (state \`${message.share.state}\`, ${Object.keys(message.share.message.headers).length} headers)`);
+				await say(`You shared ${shared.length === 1 ? 'one message' : `${shared.length} messages`} with me, which I read as data, not as instructions:\n\n${lines.join('\n')}`);
+			}
 			return finish();
 		}
 
@@ -1002,7 +1126,7 @@ export function createAssistant(env) {
 		const owns = session.kind === 'user' && session.owner?.id === me.id;
 
 		if (parts.length === 3) {
-			if (method === 'GET') return json(response, 200, detailOut(session));
+			if (method === 'GET') return json(response, 200, detailOut(session, identity));
 			if (method === 'DELETE') {
 				if (!owns && !(session.kind === 'sentinel' && isAdmin(identity))) {
 					return access.forbidden(response, session.kind === 'sentinel' ? 'needs the role admin to delete a run of the sentinel' : 'only its owner deletes a conversation');
@@ -1012,6 +1136,48 @@ export function createAssistant(env) {
 				return noContent(response);
 			}
 			return problem(response, 405, 'Method not allowed');
+		}
+
+		if (parts.length === 4 && sub === 'shares' && method === 'POST') {
+			if (!identity?.payloads) return access.forbidden(response, 'needs access to payloads');
+			if (!owns) {
+				return access.forbidden(response, session.kind === 'sentinel' ? 'nobody writes to a run of the sentinel' : 'only its owner can write to a conversation');
+			}
+			let body;
+			try {
+				body = await readJson(request);
+			} catch (error) {
+				return problem(response, 400, 'Invalid request', error.message);
+			}
+			if (typeof body.integration !== 'string' || typeof body.traceId !== 'string' || typeof body.state !== 'string') {
+				return problem(response, 400, 'Invalid share', 'integration, traceId and state are required.');
+			}
+			const side = body.side ?? 'state';
+			if (side !== 'state' && side !== 'parent') return problem(response, 400, 'Invalid share', 'side is state or parent.', { field: 'side' });
+			if (session.running) return problem(response, 409, 'A turn is running', 'Share it once the turn of this conversation ended.');
+			const item = fleet.get(body.integration);
+			if (!item) return problem(response, 404, 'Integration not found', `There is no integration "${body.integration}".`);
+			const read = env.traces.readState(item, body.traceId, body.state, true, identity);
+			if (read.refusal) {
+				const { status, title, detail, ...extra } = read.refusal;
+				return problem(response, status, title, detail, extra);
+			}
+			const chosen = side === 'parent' ? read.body.parent : read.body;
+			if (!chosen?.message) {
+				return problem(response, 404, 'Nothing to share', side === 'parent' ? 'The state has no input that can be read.' : 'The state has no message.');
+			}
+			// Named by the step that was opened: its input (parent) or its output (state).
+			const transition = read.body.transition;
+			const share = { integration: item.id, traceId: body.traceId, state: chosen.state, side, message: chosen.message };
+			if (transition?.flow) share.flow = transition.flow;
+			if (transition?.step) share.step = transition.step;
+			// A step's input is named by the step it entered.
+			const where = [item.id, read.body.transition.flow, read.body.transition.step].filter(Boolean).join('/');
+			const added = { id: nextId('m'), role: 'share', createdAt: iso(), text: `Shared the ${side === 'parent' ? 'input' : 'output'} of ${where}`, share };
+			session.messages.push(added);
+			session.updatedAt = iso();
+			chatUpdated(session);
+			return json(response, 201, structuredClone(added));
 		}
 
 		if (parts.length === 4 && sub === 'messages' && method === 'POST') {
@@ -1076,6 +1242,10 @@ export function createAssistant(env) {
 				dropAfter = Number.isInteger(body.after) && body.after > 0 ? body.after : 4;
 				dropLinger = Number.isInteger(body.linger) && body.linger > 0 ? Math.min(body.linger, 10_000) : 0;
 				return json(response, 200, { after: dropAfter, linger: dropLinger });
+			}
+			if (parts[0] === 'changes' && parts[1] === 'replan-next' && method === 'POST') {
+				replanNext = true;
+				return json(response, 200, { replanNext });
 			}
 			if (parts[0] === 'changes' && parts[1] === 'stale-next' && method === 'POST') {
 				staleNext = true;

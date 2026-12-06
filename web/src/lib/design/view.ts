@@ -8,6 +8,8 @@
 //   /i/orders/f/intake?step=tick      ... with the step tick selected
 //   &tab=stats                        the sidebar tab (config is the default)
 //   &rev=3                            a version instead of the default (the draft, else the latest)
+//   &mode=trace                       Trace mode: read-only, with the execution list
+//   &trace=<id>                       ... with that execution selected, its path lit
 
 import type { Revision } from '../api/types.ts';
 
@@ -22,8 +24,20 @@ export const TAB_LABEL: Record<Tab, string> = {
 	notes: 'Notes'
 };
 
+/** Design (edit the draft) or Trace (read-only, executions and their paths). */
+export type Mode = 'design' | 'trace';
+
+/** The mode of a view. */
+export function modeOf(view: Pick<View, 'mode'>): Mode {
+	return view.mode === 'trace' ? 'trace' : 'design';
+}
+
 export interface View {
 	id: string;
+	/** `trace` in Trace mode; absent in Design mode. */
+	mode?: 'trace';
+	/** In Trace mode: the execution selected. */
+	trace?: string;
 	/** The flow whose canvas is open; absent on the integration canvas. */
 	flow?: string;
 	/** On the integration canvas: the selected flow. */
@@ -39,6 +53,9 @@ const REVISION = /^([1-9][0-9]*|draft)$/;
 
 export function viewOf(params: { id?: string; flow?: string }, query: Pick<URLSearchParams, 'get'>): View {
 	const view: View = { id: params.id ?? '', tab: 'config' };
+	if (query.get('mode') === 'trace') view.mode = 'trace';
+	const trace = query.get('trace');
+	if (trace && trace.length <= 200) view.trace = trace;
 	if (params.flow) view.flow = params.flow;
 	const tab = query.get('tab');
 	if (tab && (TABS as readonly string[]).includes(tab)) view.tab = tab as Tab;
@@ -64,6 +81,8 @@ export function hrefOf(view: View): string {
 	if (!view.flow && view.select) query.set('select', view.select);
 	if (view.tab !== 'config') query.set('tab', view.tab);
 	if (view.rev) query.set('rev', view.rev);
+	if (view.mode === 'trace') query.set('mode', 'trace');
+	if (view.trace) query.set('trace', view.trace);
 	const search = query.toString();
 	return search ? `${path}?${search}` : path;
 }

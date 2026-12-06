@@ -15,11 +15,14 @@
 // Hooks (see server.mjs for the rest):
 //
 //   POST /__mock/auth   {"mode":"oidc"|"open",
-//                        "signInAs":{"id":"ann","name":"Ann","roles":["operator"],"email":"..."} or null,
+//                        "signInAs":{"id":"ann","name":"Ann","roles":["operator"],"email":"...",
+//                                    "payloads":true} or null,
 //                        "nextError":"denied"|"expired"|"failed",
 //                        "endSessions":true}
 //                       switches the mode; makes /auth/login sign in at once as that
-//                       user (roles are completed); makes the next sign-in fail with
+//                       user (roles are completed; access to payloads only with
+//                       "payloads": true, as the payload group of the issuer would give
+//                       it); makes the next sign-in fail with
 //                       that word; ends every session (their streams close, and the
 //                       next request of their pages gets 401)
 //   GET  /__mock/issuer?redirect=/path   the stand-in for the issuer's sign-in page
@@ -74,7 +77,7 @@ export function createAccess(env) {
 	/** Who `/auth/login` signs in as, without the issuer's page. */
 	let signInAs;
 	let nextError;
-	/** @type {Map<string, { id: string, user: any, roles: string[], expiresAt: string }>} */
+	/** @type {Map<string, { id: string, user: any, roles: string[], payloads: boolean, expiresAt: string }>} */
 	const sessions = new Map();
 	/** @type {Map<string, any>} by id; `hash` is the hash of the value */
 	const tokens = new Map();
@@ -119,9 +122,10 @@ export function createAccess(env) {
 			// Bounded by the roles its user had at their last sign-in.
 			const bound = signedRoles.get(token.user.id);
 			const roles = bound ? token.roles.filter((role) => bound.includes(role)) : token.roles;
-			return { user: token.user, roles, via: 'token', tokenId: token.id };
+			// A token never has access to payloads.
+			return { user: token.user, roles, payloads: false, via: 'token', tokenId: token.id };
 		}
-		if (mode === 'open') return { user: LOCAL, roles: [...ROLES], via: 'open' };
+		if (mode === 'open') return { user: LOCAL, roles: [...ROLES], payloads: true, via: 'open' };
 		const id = cookieOf(request);
 		const session = id ? sessions.get(id) : undefined;
 		if (!session) return undefined;
@@ -129,7 +133,7 @@ export function createAccess(env) {
 			sessions.delete(id);
 			return undefined;
 		}
-		return { user: session.user, roles: session.roles, via: 'session', sessionId: session.id };
+		return { user: session.user, roles: session.roles, payloads: session.payloads, via: 'session', sessionId: session.id };
 	}
 
 	function unauthenticated(response, withToken) {
@@ -164,7 +168,7 @@ export function createAccess(env) {
 			unauthenticated(response, true);
 			return undefined;
 		}
-		if (role === 'none') return identity ?? { user: undefined, roles: [], via: 'none' };
+		if (role === 'none') return identity ?? { user: undefined, roles: [], payloads: false, via: 'none' };
 		if (!identity) {
 			unauthenticated(response, false);
 			return undefined;
@@ -178,20 +182,20 @@ export function createAccess(env) {
 
 	function sessionInfo(request) {
 		const identity = identify(request);
-		if (!identity || identity.invalidToken) return { mode, authenticated: false, roles: [] };
-		const info = { mode, authenticated: true, user: { ...identity.user }, roles: [...identity.roles] };
+		if (!identity || identity.invalidToken) return { mode, authenticated: false, roles: [], payloads: false };
+		const info = { mode, authenticated: true, user: { ...identity.user }, roles: [...identity.roles], payloads: identity.payloads === true };
 		if (identity.via === 'session') info.expiresAt = sessions.get(identity.sessionId)?.expiresAt;
 		if (identity.via === 'token') info.expiresAt = tokens.get(identity.tokenId)?.expiresAt;
 		if (info.expiresAt === undefined) delete info.expiresAt;
 		return info;
 	}
 
-	function startSession(user, roles) {
+	function startSession(user, roles, payloads = false) {
 		const id = randomBytes(18).toString('hex');
 		const clean = { id: String(user.id), name: String(user.name ?? user.id) };
 		if (typeof user.email === 'string') clean.email = user.email;
 		const completed = complete(roles);
-		sessions.set(id, { id, user: clean, roles: completed, expiresAt: iso(Date.now() + SESSION_HOURS * 3_600_000) });
+		sessions.set(id, { id, user: clean, roles: completed, payloads: payloads === true, expiresAt: iso(Date.now() + SESSION_HOURS * 3_600_000) });
 		signedRoles.set(clean.id, completed);
 		return id;
 	}
@@ -230,7 +234,7 @@ export function createAccess(env) {
 				nextError = undefined;
 				return redirect(response, `/?authError=${encodeURIComponent(word)}`);
 			}
-			if (signInAs) return redirect(response, back, sessionCookie(startSession(signInAs, signInAs.roles)));
+			if (signInAs) return redirect(response, back, sessionCookie(startSession(signInAs, signInAs.roles, signInAs.payloads)));
 			return redirect(response, `/__mock/issuer?redirect=${encodeURIComponent(back)}`);
 		}
 		if (what === 'callback' && method === 'GET') {
@@ -239,7 +243,7 @@ export function createAccess(env) {
 				const user = JSON.parse(Buffer.from(url.searchParams.get('code') ?? '', 'base64url').toString('utf8'));
 				if (typeof user?.id !== 'string' || user.id === '') throw new Error('no user');
 				const roles = ROLES.includes(user.role) ? [user.role] : [];
-				const id = startSession({ id: user.id, name: user.name || user.id }, roles);
+				const id = startSession({ id: user.id, name: user.name || user.id }, roles, user.payloads === true);
 				return redirect(response, safePath(url.searchParams.get('state') ?? '/'), sessionCookie(id));
 			} catch {
 				return redirect(response, '/?authError=failed');
@@ -260,6 +264,7 @@ export function createAccess(env) {
 <label for="id">User id</label><input id="id" name="id" value="ann" required>
 <label for="name">Name</label><input id="name" name="name" value="Ann Example">
 <label for="role">Role</label><select id="role" name="role">${['none', ...ROLES].map((role) => `<option value="${role}"${role === 'operator' ? ' selected' : ''}>${role}</option>`).join('')}</select>
+<label><input type="checkbox" name="payloads" value="yes" style="width:auto"> In the payload group (access to payloads)</label>
 <button type="submit" name="action" value="signin">Sign in</button> <button type="submit" name="action" value="cancel">Cancel</button>
 </form></body></html>`;
 		response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': Buffer.byteLength(html), 'Cache-Control': 'no-store' });
@@ -270,7 +275,7 @@ export function createAccess(env) {
 		const back = safePath(url.searchParams.get('redirect') ?? '/');
 		if (url.searchParams.get('action') === 'cancel') return redirect(response, `/auth/callback?error=access_denied&state=${encodeURIComponent(back)}`);
 		const code = Buffer.from(
-			JSON.stringify({ id: url.searchParams.get('id') ?? '', name: url.searchParams.get('name') ?? '', role: url.searchParams.get('role') })
+			JSON.stringify({ id: url.searchParams.get('id') ?? '', name: url.searchParams.get('name') ?? '', role: url.searchParams.get('role'), payloads: url.searchParams.get('payloads') === 'yes' })
 		).toString('base64url');
 		return redirect(response, `/auth/callback?code=${code}&state=${encodeURIComponent(back)}`);
 	}
@@ -365,6 +370,7 @@ export function createAccess(env) {
 				roles: Array.isArray(body.signInAs.roles) ? body.signInAs.roles.filter((role) => ROLES.includes(role)) : []
 			};
 			if (typeof body.signInAs.email === 'string') signInAs.email = body.signInAs.email;
+			if (body.signInAs.payloads === true) signInAs.payloads = true;
 		}
 		if (typeof body.nextError === 'string') nextError = body.nextError;
 		if (body.endSessions === true) {
