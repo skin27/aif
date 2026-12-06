@@ -29,6 +29,7 @@ type problem struct {
 	Title       string       `json:"title"`
 	Status      int          `json:"status"`
 	Detail      string       `json:"detail,omitempty"`
+	Field       string       `json:"field,omitempty"`
 	Code        string       `json:"code,omitempty"`
 	Diagnostics []diagnostic `json:"diagnostics,omitempty"`
 }
@@ -42,6 +43,7 @@ type counters struct {
 type replicas struct {
 	Desired int `json:"desired"`
 	Ready   int `json:"ready"`
+	Wanted  int `json:"wanted"`
 }
 
 type integrationSummary struct {
@@ -87,6 +89,8 @@ type rollout struct {
 	ToVersion   int    `json:"toVersion"`
 	Phase       string `json:"phase"`
 	Reason      string `json:"reason,omitempty"`
+	Updated     int    `json:"updated"`
+	Ready       int    `json:"ready"`
 	StartedAt   utc    `json:"startedAt"`
 	EndedAt     utc    `json:"endedAt,omitzero"`
 }
@@ -159,7 +163,7 @@ func summaryView(s fleet.Summary) integrationSummary {
 		Version:         s.Version,
 		LatestVersion:   s.LatestVersion,
 		HasDraft:        s.HasDraft,
-		Replicas:        replicas{Desired: s.ReplicasDesired, Ready: s.ReplicasReady},
+		Replicas:        replicas{Desired: s.ReplicasDesired, Ready: s.ReplicasReady, Wanted: s.Replicas},
 		Scaling:         scalingView(s.Scaling),
 		Rollout:         rolloutView(s.Rollout),
 		Counters:        counterView(s.Counters),
@@ -177,7 +181,10 @@ func rolloutView(r fleet.Rollout) *rollout {
 	if !r.Active() {
 		return nil
 	}
-	return &rollout{FromVersion: r.From, ToVersion: r.To, Phase: r.Phase, Reason: r.Reason, StartedAt: utc(r.StartedAt), EndedAt: utc(r.EndedAt)}
+	return &rollout{
+		FromVersion: r.From, ToVersion: r.To, Phase: r.Phase, Reason: r.Reason, Updated: r.Updated, Ready: r.Ready,
+		StartedAt: utc(r.StartedAt), EndedAt: utc(r.EndedAt),
+	}
 }
 
 func summaryViews(list []fleet.Summary) []integrationSummary {

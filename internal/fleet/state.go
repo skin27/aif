@@ -59,7 +59,10 @@ func instanceState(in orchestrator.Instance, p probe, now time.Time, unreachable
 
 // observation is what the state of an integration is derived from.
 type observation struct {
-	Desired   store.DesiredState
+	Desired store.DesiredState
+	// Deployed is the deployed version. An instance of another version, or
+	// one that stops, is being removed: it does not count.
+	Deployed  int
 	Instances []Instance // sorted by id
 	// Ran: an instance has been ready since the integration was last asked
 	// to run.
@@ -74,6 +77,12 @@ type observation struct {
 
 // deriveState is the table of IntegrationState in api/openapi.yaml. The
 // reason is empty unless the state is degraded or failed.
+//
+// Instances being removed (of another version than the deployed one, or
+// stopping) do not count. Of the others, one that is starting is no fault:
+// while the integration scales up or rolls out it runs with fewer ready
+// instances than it should. A fault is an instance that exited, does not
+// answer, or was ready and is not.
 func deriveState(o observation) (State, string) {
 	if o.Desired != store.DesiredRunning {
 		if len(o.Instances) == 0 {
@@ -81,42 +90,51 @@ func deriveState(o observation) (State, string) {
 		}
 		return StateStopping, ""
 	}
-	ready := 0
-	for _, in := range o.Instances {
+	ready, readyDeployed, counted := 0, 0, 0
+	var fault *Instance
+	for i, in := range o.Instances {
 		if in.State == InstanceReady {
 			ready++
+		}
+		if in.removing || in.Version != o.Deployed {
+			continue
+		}
+		counted++
+		switch in.State {
+		case InstanceReady:
+			readyDeployed++
+		case InstanceStarting:
+		default:
+			if fault == nil {
+				fault = &o.Instances[i]
+			}
 		}
 	}
 	if o.Failure != "" && ready == 0 {
 		return StateFailed, o.Failure
 	}
-	if ready > 0 && ready == len(o.Instances) && o.FailedSource == "" {
+	switch {
+	case fault != nil:
+		return StateDegraded, faultReason(*fault, counted)
+	case o.FailedSource != "":
+		return StateDegraded, orchestrator.OneLine("the source of flow " + o.FailedSource + " failed")
+	case readyDeployed > 0:
 		return StateRunning, ""
+	case o.Ran && counted == 0 && ready == 0:
+		return StateDegraded, "no runtime instance runs"
 	}
-	if !o.Ran && ready == 0 {
-		return StateStarting, ""
-	}
-	return StateDegraded, degradedReason(o)
+	return StateStarting, ""
 }
 
-// degradedReason names the first thing that is wrong. With one instance the
+// faultReason says what is wrong with an instance. With one instance the
 // instance is not named: there is nothing to tell apart.
-func degradedReason(o observation) string {
-	for _, in := range o.Instances {
-		if in.State == InstanceReady {
-			continue
-		}
-		reason := in.Reason
-		if reason == "" {
-			reason = "the runtime is " + string(in.State)
-		}
-		if len(o.Instances) > 1 {
-			reason = "instance " + in.ID + ": " + reason
-		}
-		return orchestrator.OneLine(reason)
+func faultReason(in Instance, counted int) string {
+	reason := in.Reason
+	if reason == "" {
+		reason = "the runtime is " + string(in.State)
 	}
-	if o.FailedSource != "" {
-		return orchestrator.OneLine("the source of flow " + o.FailedSource + " failed")
+	if counted > 1 {
+		reason = "instance " + in.ID + ": " + reason
 	}
-	return "no runtime instance runs"
+	return orchestrator.OneLine(reason)
 }

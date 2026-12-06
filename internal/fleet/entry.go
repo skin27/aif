@@ -118,6 +118,7 @@ func (f *Fleet) instanceViews(e *entry, now time.Time) []Instance {
 			state, reason = InstanceUnready, fmt.Sprintf("the runtime runs version %d, not the deployed version", in.orch.Version)
 		}
 		out = append(out, Instance{
+			removing:  in.orch.Phase == orchestrator.PhaseStopping,
 			ID:        in.orch.ID,
 			Version:   in.orch.Version,
 			Node:      in.orch.Node,
@@ -136,6 +137,7 @@ func (f *Fleet) summarize(e *entry, now time.Time) Summary {
 	views := f.instanceViews(e, now)
 	state, reason := deriveState(observation{
 		Desired:      e.in.Desired,
+		Deployed:     e.in.Version,
 		Instances:    views,
 		Ran:          e.ran,
 		Failure:      e.failure,
@@ -154,6 +156,16 @@ func (f *Fleet) summarize(e *entry, now time.Time) Summary {
 	s.Scaling = e.scalingOf(e.in.Version)
 	s.Replicas = e.replicas()
 	s.Rollout = e.rollout
+	if s.Rollout.Active() {
+		for _, v := range views {
+			if v.Version == s.Rollout.To && !v.removing {
+				s.Rollout.Updated++
+				if v.State == InstanceReady {
+					s.Rollout.Ready++
+				}
+			}
+		}
+	}
 	if e.in.Desired == store.DesiredRunning {
 		s.ReplicasDesired = s.Replicas
 	}

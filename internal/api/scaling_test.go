@@ -23,34 +23,41 @@ func TestScale(t *testing.T) {
 		t.Errorf("scaled %v", ff.scaled)
 	}
 
+	if r := m["replicas"].(map[string]any); r["wanted"] != float64(3) {
+		t.Errorf("wanted = %v", r)
+	}
 	for _, tt := range []struct {
 		name, body string
 		status     int
 		code       string
+		field      string
 	}{
-		{"no body", ``, http.StatusBadRequest, ""},
-		{"no replicas", `{}`, http.StatusBadRequest, ""},
-		{"not a number", `{"replicas":"3"}`, http.StatusBadRequest, ""},
-		{"not whole", `{"replicas":1.5}`, http.StatusBadRequest, ""},
-		{"an unknown field", `{"replicas":2,"min":1}`, http.StatusBadRequest, ""},
-		{"zero", `{"replicas":0}`, http.StatusBadRequest, codeOutOfBounds},
-		{"above 100", `{"replicas":101}`, http.StatusBadRequest, codeOutOfBounds},
+		{"no body", ``, http.StatusBadRequest, "", ""},
+		{"no replicas", `{}`, http.StatusBadRequest, "", "replicas"},
+		{"not a number", `{"replicas":"3"}`, http.StatusBadRequest, "", ""},
+		{"not whole", `{"replicas":1.5}`, http.StatusBadRequest, "", ""},
+		{"an unknown field", `{"replicas":2,"min":1}`, http.StatusBadRequest, "", ""},
+		{"zero", `{"replicas":0}`, http.StatusBadRequest, codeOutOfBounds, "replicas"},
+		{"above 100", `{"replicas":101}`, http.StatusBadRequest, codeOutOfBounds, "replicas"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			rec := do(t, h, http.MethodPost, "/api/integrations/orders/scale", tt.body)
-			wantProblemCode(t, rec, tt.status, tt.code)
+			m := wantProblemCode(t, rec, tt.status, tt.code)
+			if got, _ := m["field"].(string); got != tt.field {
+				t.Errorf("field = %q, want %q", got, tt.field)
+			}
 		})
 	}
 
 	ff.scaleErr = &fleet.SingletonError{Integration: "billing", Reason: "flow tick, source t (timer)"}
 	rec := do(t, h, http.MethodPost, "/api/integrations/billing/scale", `{"replicas":2}`)
 	m = wantProblemCode(t, rec, http.StatusConflict, codeSingleton)
-	if m["title"] != "The integration is a singleton" || m["detail"] != "it may run only one instance: flow tick, source t (timer) fires or polls by itself" {
+	if m["title"] != "The integration is a singleton" || m["detail"] != "it may run only one instance: flow tick, source t (timer) fires or polls by itself" || m["field"] != "replicas" {
 		t.Errorf("singleton = %v", m)
 	}
 	ff.scaleErr = &fleet.BoundsError{Replicas: 9, Min: 1, Max: 5}
 	m = wantProblemCode(t, do(t, h, http.MethodPost, "/api/integrations/orders/scale", `{"replicas":9}`), http.StatusBadRequest, codeOutOfBounds)
-	if m["detail"] != "9 replicas is outside the scaling bounds, 1 to 5" {
+	if m["detail"] != "9 replicas is outside the scaling bounds, 1 to 5" || m["field"] != "replicas" {
 		t.Errorf("out of bounds = %v", m)
 	}
 	ff.scaleErr = nil
@@ -67,22 +74,28 @@ func TestSetScaling(t *testing.T) {
 	if s := m["scaling"].(map[string]any); s["minReplicas"] != float64(2) || s["maxReplicas"] != float64(8) {
 		t.Errorf("scaling = %v", s)
 	}
-	for _, tt := range []struct{ name, body string }{
-		{"no body", ``},
-		{"no max", `{"minReplicas":1}`},
-		{"no min", `{"maxReplicas":1}`},
-		{"zero", `{"minReplicas":0,"maxReplicas":3}`},
-		{"above 100", `{"minReplicas":1,"maxReplicas":101}`},
-		{"min above max", `{"minReplicas":4,"maxReplicas":3}`},
-		{"not whole", `{"minReplicas":1,"maxReplicas":2.5}`},
-		{"an unknown field", `{"minReplicas":1,"maxReplicas":2,"replicas":1}`},
+	for _, tt := range []struct{ name, body, field string }{
+		{"no body", ``, ""},
+		{"no max", `{"minReplicas":1}`, "maxReplicas"},
+		{"no min", `{"maxReplicas":1}`, "minReplicas"},
+		{"zero", `{"minReplicas":0,"maxReplicas":3}`, "minReplicas"},
+		{"above 100", `{"minReplicas":1,"maxReplicas":101}`, "maxReplicas"},
+		{"min above max", `{"minReplicas":4,"maxReplicas":3}`, "maxReplicas"},
+		{"not whole", `{"minReplicas":1,"maxReplicas":2.5}`, ""},
+		{"an unknown field", `{"minReplicas":1,"maxReplicas":2,"replicas":1}`, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			wantProblemCode(t, do(t, h, http.MethodPut, "/api/integrations/orders/scaling", tt.body), http.StatusBadRequest, "")
+			m := wantProblemCode(t, do(t, h, http.MethodPut, "/api/integrations/orders/scaling", tt.body), http.StatusBadRequest, "")
+			if got, _ := m["field"].(string); got != tt.field {
+				t.Errorf("field = %q, want %q", got, tt.field)
+			}
 		})
 	}
 	ff.scaleErr = &fleet.SingletonError{Integration: "billing", Reason: "flow tick, source t (timer)"}
-	wantProblemCode(t, do(t, h, http.MethodPut, "/api/integrations/billing/scaling", `{"minReplicas":1,"maxReplicas":2}`), http.StatusConflict, codeSingleton)
+	m = wantProblemCode(t, do(t, h, http.MethodPut, "/api/integrations/billing/scaling", `{"minReplicas":1,"maxReplicas":2}`), http.StatusConflict, codeSingleton)
+	if m["field"] != "maxReplicas" {
+		t.Errorf("field = %v", m["field"])
+	}
 	ff.scaleErr = errors.Join(fleet.ErrInvalidBounds)
 	wantProblemCode(t, do(t, h, http.MethodPut, "/api/integrations/orders/scaling", `{"minReplicas":1,"maxReplicas":2}`), http.StatusBadRequest, "")
 	ff.scaleErr = nil

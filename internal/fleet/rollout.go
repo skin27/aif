@@ -123,7 +123,11 @@ func (f *Fleet) checkRollouts(ctx context.Context) {
 	sort.Slice(decisions, func(i, j int) bool { return decisions[i].id < decisions[j].id })
 	for _, d := range decisions {
 		if d.verdict == complete {
-			f.endRollout(ctx, d.id, Rollout{})
+			f.mu.Lock()
+			r := f.entries[d.id].rollout
+			f.mu.Unlock()
+			r.Phase, r.EndedAt = RolloutComplete, now
+			f.endRollout(ctx, d.id, r)
 			continue
 		}
 		f.giveUp(ctx, d.id, d.reason)
@@ -149,8 +153,8 @@ func (f *Fleet) endRollout(ctx context.Context, id string, r Rollout) {
 			f.log.Error("rollout not stored", "integration", id, "error", err)
 		}
 	}
-	if !r.Active() && previous.Phase == RolloutProgressing {
-		f.log.Info("rollout complete", "integration", id, "version", previous.To)
+	if r.Phase == RolloutComplete && previous.Phase == RolloutProgressing {
+		f.log.Info("rollout complete", "integration", id, "version", r.To)
 	}
 }
 

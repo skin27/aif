@@ -485,16 +485,18 @@ func (f *Fleet) setDesired(ctx context.Context, id string, desired store.Desired
 	f.mu.Lock()
 	e.in.Desired = desired
 	e.ran, e.failure = false, ""
-	// A rollout that progresses ends with a stop: nothing rolls out.
-	stopped := desired == store.DesiredStopped && e.rollout.Phase == RolloutProgressing
-	if stopped {
-		e.rollout = Rollout{}
+	// A rollout that progresses is not judged while the integration is
+	// stopped; started again, its version rolls out anew.
+	restarted := desired == store.DesiredRunning && e.rollout.Phase == RolloutProgressing
+	if restarted {
+		e.rollout.StartedAt = now
 	}
 	f.refresh(e, now)
 	summary := e.summary
+	rollout := e.rollout
 	f.mu.Unlock()
-	if stopped {
-		if err := f.cfg.Store.SetRollout(ctx, id, nil); err != nil {
+	if restarted {
+		if err := f.cfg.Store.SetRollout(ctx, id, rollout.stored()); err != nil {
 			f.log.Error("rollout not stored", "integration", id, "error", err)
 		}
 	}

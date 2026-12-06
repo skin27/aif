@@ -24,15 +24,15 @@ func (s *server) scaleIntegration(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case req.Replicas == nil:
-		s.problem(w, http.StatusBadRequest, "replicas is required")
+		s.problemAbout(w, http.StatusBadRequest, "", "replicas is required", "replicas", "")
 		return
 	case *req.Replicas < minReplicas || *req.Replicas > maxReplicas:
-		s.problemWith(w, http.StatusBadRequest, "", fmt.Sprintf("replicas must be a whole number from %d to %d", minReplicas, maxReplicas), codeOutOfBounds, nil)
+		s.problemAbout(w, http.StatusBadRequest, "", fmt.Sprintf("replicas must be a whole number from %d to %d", minReplicas, maxReplicas), "replicas", codeOutOfBounds)
 		return
 	}
 	summary, err := s.cfg.Fleet.Scale(r.Context(), r.PathValue("id"), *req.Replicas)
 	if err != nil {
-		s.scalingError(w, r, err)
+		s.scalingError(w, r, err, "replicas")
 		return
 	}
 	s.ok(w, http.StatusAccepted, summaryView(summary))
@@ -47,20 +47,28 @@ func (s *server) setScaling(w http.ResponseWriter, r *http.Request) {
 		s.problem(w, status, detail)
 		return
 	}
+	inRange := func(n int) bool { return n >= minReplicas && n <= maxReplicas }
+	outOfRange := fmt.Sprintf("must be a whole number from %d to %d", minReplicas, maxReplicas)
 	switch {
-	case req.MinReplicas == nil || req.MaxReplicas == nil:
-		s.problem(w, http.StatusBadRequest, "minReplicas and maxReplicas are required")
+	case req.MinReplicas == nil:
+		s.problemAbout(w, http.StatusBadRequest, "", "minReplicas is required", "minReplicas", "")
 		return
-	case *req.MinReplicas < minReplicas || *req.MinReplicas > maxReplicas || *req.MaxReplicas < minReplicas || *req.MaxReplicas > maxReplicas:
-		s.problem(w, http.StatusBadRequest, fmt.Sprintf("minReplicas and maxReplicas must be whole numbers from %d to %d", minReplicas, maxReplicas))
+	case req.MaxReplicas == nil:
+		s.problemAbout(w, http.StatusBadRequest, "", "maxReplicas is required", "maxReplicas", "")
+		return
+	case !inRange(*req.MinReplicas):
+		s.problemAbout(w, http.StatusBadRequest, "", "minReplicas "+outOfRange, "minReplicas", "")
+		return
+	case !inRange(*req.MaxReplicas):
+		s.problemAbout(w, http.StatusBadRequest, "", "maxReplicas "+outOfRange, "maxReplicas", "")
 		return
 	case *req.MinReplicas > *req.MaxReplicas:
-		s.problem(w, http.StatusBadRequest, "minReplicas must not be above maxReplicas")
+		s.problemAbout(w, http.StatusBadRequest, "", "maxReplicas must not be below minReplicas", "maxReplicas", "")
 		return
 	}
 	summary, err := s.cfg.Fleet.SetBounds(r.Context(), r.PathValue("id"), *req.MinReplicas, *req.MaxReplicas)
 	if err != nil {
-		s.scalingError(w, r, err)
+		s.scalingError(w, r, err, "maxReplicas")
 		return
 	}
 	s.ok(w, http.StatusOK, summaryView(summary))
@@ -68,19 +76,20 @@ func (s *server) setScaling(w http.ResponseWriter, r *http.Request) {
 
 // scalingError answers for an error of scaling: 409 with code singleton for
 // more than one instance of a singleton, 400 with code out-of-bounds for a
-// number outside the bounds, and as fleetError for the rest.
-func (s *server) scalingError(w http.ResponseWriter, r *http.Request, err error) {
+// number outside the bounds, and as fleetError for the rest. field is the
+// request's field a refusal is about.
+func (s *server) scalingError(w http.ResponseWriter, r *http.Request, err error, field string) {
 	var single *fleet.SingletonError
 	var bounds *fleet.BoundsError
 	switch {
 	case errors.As(err, &single):
-		s.problemWith(w, http.StatusConflict, "The integration is a singleton",
-			fmt.Sprintf("it may run only one instance: %s fires or polls by itself", single.Reason), codeSingleton, nil)
+		s.problemAbout(w, http.StatusConflict, "The integration is a singleton",
+			fmt.Sprintf("it may run only one instance: %s fires or polls by itself", single.Reason), field, codeSingleton)
 	case errors.As(err, &bounds):
-		s.problemWith(w, http.StatusBadRequest, "",
-			fmt.Sprintf("%d replicas is outside the scaling bounds, %d to %d", bounds.Replicas, bounds.Min, bounds.Max), codeOutOfBounds, nil)
+		s.problemAbout(w, http.StatusBadRequest, "",
+			fmt.Sprintf("%d replicas is outside the scaling bounds, %d to %d", bounds.Replicas, bounds.Min, bounds.Max), field, codeOutOfBounds)
 	case errors.Is(err, fleet.ErrInvalidBounds):
-		s.problem(w, http.StatusBadRequest, err.Error())
+		s.problemAbout(w, http.StatusBadRequest, "", err.Error(), field, "")
 	default:
 		s.fleetError(w, r, err)
 	}

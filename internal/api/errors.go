@@ -27,6 +27,15 @@ func (s *server) problemWith(w http.ResponseWriter, status int, title, detail, c
 	s.writeJSON(w, status, "application/problem+json", problem{Title: title, Status: status, Detail: detail, Code: code, Diagnostics: diagnostics})
 }
 
+// problemAbout answers with a Problem about one field of the request, with
+// a code or none.
+func (s *server) problemAbout(w http.ResponseWriter, status int, title, detail, field, code string) {
+	if title == "" {
+		title = http.StatusText(status)
+	}
+	s.writeJSON(w, status, "application/problem+json", problem{Title: title, Status: status, Detail: detail, Field: field, Code: code})
+}
+
 // designError answers for an error of the Design mode:
 //
 //   - 404 for an integration, version, draft or step that does not exist;

@@ -73,8 +73,8 @@ func TestRolloutCompletes(t *testing.T) {
 	client.set("http://a", true)
 	r.poll()
 	r.check()
-	if ro := r.summary("api").Rollout; ro.Active() {
-		t.Errorf("a complete rollout is shown: %+v", ro)
+	if ro := r.summary("api").Rollout; ro.Phase != RolloutComplete || ro.EndedAt.IsZero() || ro.Updated != 1 || ro.Ready != 1 {
+		t.Errorf("the complete rollout = %+v", ro)
 	}
 
 	// Version 2, scalable, on two instances: rolled one at a time. While it
@@ -91,7 +91,8 @@ func TestRolloutCompletes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.Rollout.From != 1 || s.Rollout.To != 2 || s.Rollout.Phase != RolloutProgressing || s.State != StateRunning {
+	// No instance of version 2 is ready yet: it is starting.
+	if s.Rollout.From != 1 || s.Rollout.To != 2 || s.Rollout.Phase != RolloutProgressing || s.State != StateStarting || s.Rollout.Updated != 0 {
 		t.Errorf("after deploy: %+v", s)
 	}
 	r.clock.advance(10 * time.Second)
@@ -100,8 +101,10 @@ func TestRolloutCompletes(t *testing.T) {
 	client.set("http://c", true)
 	r.poll()
 	r.check()
-	if ro := r.summary("api").Rollout; ro.Phase != RolloutProgressing {
-		t.Errorf("complete while version 1 still runs: %+v", ro)
+	// One instance of version 2 is ready, version 1 is being replaced: it
+	// runs, with one of two updated.
+	if s := r.summary("api"); s.Rollout.Phase != RolloutProgressing || s.Rollout.Updated != 1 || s.Rollout.Ready != 1 || s.State != StateRunning {
+		t.Errorf("complete while version 1 still runs: %+v", s)
 	}
 	d := r.detail("api")
 	if len(d.Instances) != 3 || d.Instances[2].Version != 2 {
@@ -112,12 +115,12 @@ func TestRolloutCompletes(t *testing.T) {
 	r.poll()
 	r.check()
 	s = r.summary("api")
-	if s.Rollout.Active() || s.Version != 2 || s.ReplicasReady != 2 || s.State != StateRunning {
+	if s.Rollout.Phase != RolloutComplete || s.Rollout.From != 1 || s.Rollout.To != 2 || s.Version != 2 || s.ReplicasReady != 2 || s.State != StateRunning {
 		t.Errorf("after the rollout: %+v", s)
 	}
 	r.reopen()
-	if ro := r.summary("api").Rollout; ro.Active() {
-		t.Errorf("a complete rollout after a restart: %+v", ro)
+	if ro := r.summary("api").Rollout; ro.Phase != RolloutComplete || ro.To != 2 {
+		t.Errorf("the complete rollout after a restart: %+v", ro)
 	}
 }
 
@@ -239,13 +242,23 @@ func TestFirstVersionThatFails(t *testing.T) {
 		t.Errorf("a first version that never starts: %+v", ro)
 	}
 
-	// Stopping ends a rollout that progresses.
+	// A rollout that progresses is not judged while the integration is
+	// stopped, and starts its clock again with a Play.
 	r.createScaled("other", store.ScalingScalable, "", store.DesiredRunning)
 	if _, err := r.f.Stop(ctx, "other"); err != nil {
 		t.Fatal(err)
 	}
-	if ro := r.summary("other").Rollout; ro.Active() {
-		t.Errorf("a rollout after stop: %+v", ro)
+	r.clock.advance(10 * time.Minute)
+	r.check()
+	if ro := r.summary("other").Rollout; ro.Phase != RolloutProgressing {
+		t.Errorf("a rollout while stopped: %+v", ro)
+	}
+	if _, err := r.f.Play(ctx, "other"); err != nil {
+		t.Fatal(err)
+	}
+	r.check()
+	if ro := r.summary("other").Rollout; ro.Phase != RolloutProgressing || !ro.StartedAt.Equal(r.clock.Now()) {
+		t.Errorf("a rollout after play: %+v", ro)
 	}
 }
 
@@ -270,7 +283,7 @@ func TestRolloutWithALimitedOrchestrator(t *testing.T) {
 	client.set("http://a", true)
 	r.poll()
 	r.check()
-	if s := r.summary("api"); s.Rollout.Active() || s.ReplicasDesired != 3 || s.ReplicasReady != 1 {
+	if s := r.summary("api"); s.Rollout.Phase != RolloutComplete || s.ReplicasDesired != 3 || s.ReplicasReady != 1 {
 		t.Errorf("summary = %+v", s)
 	}
 }

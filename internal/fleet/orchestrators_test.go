@@ -82,7 +82,7 @@ func (r *rig) createSource(id, source, scaling string) {
 	}
 }
 
-func noRollout(s Summary) bool { return !s.Rollout.Active() && s.State == StateRunning }
+func noRollout(s Summary) bool { return s.Rollout.Phase == RolloutComplete && s.State == StateRunning }
 
 // Rollouts with the process orchestrator, running this test binary as a
 // fake dif: one completes, one reverts on restarts, one on the deadline,

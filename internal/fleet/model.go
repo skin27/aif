@@ -99,6 +99,8 @@ type Instance struct {
 	StartedAt time.Time
 	Restarts  int
 	Reason    string
+	// removing: the instance stops, as it is no longer wanted.
+	removing bool
 }
 
 // The scaling classes; see Scaling.
@@ -133,7 +135,11 @@ type Rollout struct {
 	Phase     string
 	Reason    string
 	StartedAt time.Time
-	EndedAt   time.Time
+	EndedAt   time.Time // zero while it progresses
+	// Updated are the instances that run To now, and Ready those of them
+	// that are ready; the fleet counts them when it shows the rollout.
+	Updated int
+	Ready   int
 }
 
 // Active reports whether there is a rollout to show.
@@ -141,7 +147,7 @@ func (r Rollout) Active() bool { return r.To != 0 }
 
 func (r Rollout) equal(o Rollout) bool {
 	return r.From == o.From && r.To == o.To && r.Phase == o.Phase && r.Reason == o.Reason &&
-		r.StartedAt.Equal(o.StartedAt) && r.EndedAt.Equal(o.EndedAt)
+		r.StartedAt.Equal(o.StartedAt) && r.EndedAt.Equal(o.EndedAt) && r.Updated == o.Updated && r.Ready == o.Ready
 }
 
 func rolloutOf(r *store.Rollout) Rollout {

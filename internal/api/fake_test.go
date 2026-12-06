@@ -179,7 +179,7 @@ func ordersDetail() fleet.Detail {
 			ID: "orders", Name: "Orders", Desired: store.DesiredRunning, State: fleet.StateDegraded,
 			Reason: "the runtime does not answer", Version: 3, ReplicasDesired: 1, ReplicasReady: 0, Replicas: 1,
 			Scaling:         fleet.Scaling{Class: fleet.ClassScalable, Min: 1, Max: 5},
-			Rollout:         fleet.Rollout{From: 2, To: 3, Phase: fleet.RolloutReverted, Reason: "version 3 kept failing (3 restarts): bind", StartedAt: at, EndedAt: at},
+			Rollout:         fleet.Rollout{From: 2, To: 3, Phase: fleet.RolloutReverted, Reason: "version 3 kept failing (3 restarts): bind", StartedAt: at, EndedAt: at, Updated: 1},
 			Counters:        fleet.Counters{Processed: 42, Failed: 2, InFlight: 1},
 			LastProcessedAt: at, LastFailedAt: at, UpdatedAt: at,
 		},

@@ -89,6 +89,24 @@ func TestDeriveState(t *testing.T) {
 		{"one of two ready", observation{Desired: store.DesiredRunning, Ran: true, Instances: []Instance{
 			{ID: "a-0", State: InstanceReady}, {ID: "a-1", State: InstanceUnreachable, Reason: "silent"},
 		}}, StateDegraded, "instance a-1: silent"},
+		{"scaling up: one ready, two starting", observation{Desired: store.DesiredRunning, Ran: true, Instances: []Instance{
+			{ID: "a-0", State: InstanceReady}, {ID: "a-1", State: InstanceStarting}, {ID: "a-2", State: InstanceStarting},
+		}}, StateRunning, ""},
+		{"scaling down: the one removed does not answer", observation{Desired: store.DesiredRunning, Ran: true, Instances: []Instance{
+			{ID: "a-0", State: InstanceReady}, {ID: "a-1", State: InstanceUnready, Reason: "the runtime is stopping", removing: true},
+		}}, StateRunning, ""},
+		{"rolling out: only the old version is ready", observation{Desired: store.DesiredRunning, Deployed: 2, Instances: []Instance{
+			{ID: "a-0", Version: 1, State: InstanceReady}, {ID: "a-1", Version: 2, State: InstanceStarting},
+		}}, StateStarting, ""},
+		{"rolling out: one of the new version ready", observation{Desired: store.DesiredRunning, Deployed: 2, Ran: true, Instances: []Instance{
+			{ID: "a-0", Version: 1, State: InstanceReady}, {ID: "a-1", Version: 2, State: InstanceReady}, {ID: "a-2", Version: 2, State: InstanceStarting},
+		}}, StateRunning, ""},
+		{"rolling out: the old one exited", observation{Desired: store.DesiredRunning, Deployed: 2, Ran: true, Instances: []Instance{
+			{ID: "a-0", Version: 1, State: InstanceExited, Reason: "gone"}, {ID: "a-1", Version: 2, State: InstanceReady},
+		}}, StateRunning, ""},
+		{"one was ready and is not", observation{Desired: store.DesiredRunning, Ran: true, Instances: []Instance{
+			{ID: "a-0", State: InstanceReady}, {ID: "a-1", State: InstanceStarting}, {ID: "a-2", State: InstanceUnready, Reason: "not ready"},
+		}}, StateDegraded, "instance a-2: not ready"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

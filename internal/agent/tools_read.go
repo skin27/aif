@@ -385,6 +385,8 @@ type rolloutRow struct {
 	ToVersion   int        `json:"toVersion"`
 	Phase       string     `json:"phase"`
 	Reason      *untrusted `json:"reason,omitempty"`
+	Updated     int        `json:"updated"` // instances that run toVersion now
+	Ready       int        `json:"ready"`   // of those, the ready ones
 	StartedAt   string     `json:"startedAt"`
 	EndedAt     string     `json:"endedAt,omitempty"`
 }
@@ -415,10 +417,10 @@ func getRollout(_ context.Context, c *call) (any, error) {
 	if r := d.Rollout; r.Active() {
 		out.Rollout = &rolloutRow{
 			FromVersion: r.From, ToVersion: r.To, Phase: r.Phase, Reason: data(r.Reason, 500),
-			StartedAt: stamp(r.StartedAt), EndedAt: stamp(r.EndedAt),
+			Updated: r.Updated, Ready: r.Ready, StartedAt: stamp(r.StartedAt), EndedAt: stamp(r.EndedAt),
 		}
 	} else {
-		out.Note = "no rollout to show: the last deploy reached every instance, or none was made while it ran"
+		out.Note = "no rollout to show: no version was deployed while the integration ran"
 	}
 	for _, i := range d.Instances {
 		var node any
