@@ -42,12 +42,13 @@
 	let drawn = $state.raw<N[]>([]);
 	let drawnEdges = $state.raw<E[]>([]);
 	let laidOut = $state(false);
+	/** Whether the last fit has ended: the nodes stand where they will stay. */
+	let settled = $state(false);
 	let failure = $state<string>();
 	let layoutRun = 0;
 	let fittedKey: string | undefined;
 	/** The zoom after the last fit: the thresholds are relative to it. */
 	let fitted = 1;
-	let hovered: string | undefined;
 	let leaving = false;
 
 	$effect(() => {
@@ -74,10 +75,12 @@
 	});
 
 	async function fit() {
+		settled = false;
 		// Wait for Svelte Flow to take the new nodes in.
 		await Promise.resolve();
 		await flow.fitView({ padding: '8%', duration, maxZoom: 1.4 });
 		fitted = flow.getZoom();
+		settled = true;
 	}
 
 	async function drill(id: string) {
@@ -87,11 +90,19 @@
 		ondrill(id);
 	}
 
+	/** The node under the pointer of an event, found where the pointer is now, not where it entered. */
+	function nodeUnder(event: MouseEvent | TouchEvent): string | undefined {
+		const point = 'clientX' in event ? event : event.touches[0];
+		if (!point) return undefined;
+		return nodeIdOf(document.elementFromPoint(point.clientX, point.clientY));
+	}
+
 	function moved(event: MouseEvent | TouchEvent | null, viewport: Viewport) {
 		// Only what the user does drills; a fit does not.
 		if (!event || leaving) return;
-		if (ondrill && hovered && viewport.zoom >= Math.max(DRILL_ZOOM, fitted * 1.8)) {
-			void drill(hovered);
+		const under = ondrill && viewport.zoom >= Math.max(DRILL_ZOOM, fitted * 1.8) ? nodeUnder(event) : undefined;
+		if (under) {
+			void drill(under);
 		} else if (onleave && viewport.zoom <= Math.min(LEAVE_ZOOM, fitted * 0.55)) {
 			leaving = true;
 			onleave();
@@ -119,7 +130,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="canvas" data-testid={testid} data-laid-out={laidOut ? '' : undefined} ondblclick={dblclick} onkeydown={keydown}>
+<div class="canvas" data-testid={testid} data-laid-out={laidOut ? '' : undefined} data-settled={settled ? '' : undefined} ondblclick={dblclick} onkeydown={keydown}>
 	{#if failure}
 		<p class="note" role="alert">The layout failed: {failure}</p>
 	{/if}
@@ -142,8 +153,6 @@
 		proOptions={{ hideAttribution: false }}
 		onnodeclick={({ node }) => onselect(node.id)}
 		onpaneclick={() => onselect(undefined)}
-		onnodepointerenter={({ node }) => (hovered = node.id)}
-		onnodepointerleave={() => (hovered = undefined)}
 		onmove={moved}
 	>
 		<Background gap={24} />

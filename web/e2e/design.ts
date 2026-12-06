@@ -27,6 +27,7 @@ export function option(page: Page, name: string): Locator {
 export async function canvasReady(page: Page, kind: 'integration' | 'flow'): Promise<Locator> {
 	const canvas = page.getByTestId(`${kind}-canvas`);
 	await expect(canvas).toHaveAttribute('data-laid-out', '');
+	await expect(canvas).toHaveAttribute('data-settled', '');
 	const node = canvas.locator(`[data-testid="${kind === 'integration' ? 'flow' : 'step'}-node"]`).first();
 	await expect(node).toBeInViewport();
 	return canvas;
