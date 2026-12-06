@@ -12,10 +12,11 @@
 //                         capabilities with one new
 //   "stop ticker"         proposes stopping ticker
 //   "start ticker"        proposes starting ticker (once it is stopped), with its review
-//   "scale orders to 3"   proposes scaling orders (any integration, any number) to 3
+//   "scale pricing to 3"  proposes scaling pricing (any integration, any number) to 3
 //                         instances, with the replicas from and to and the scaling in
-//                         its review; for a singleton or a number outside the bounds
-//                         it says why and proposes nothing
+//                         its review; for a singleton ("scale orders to 3": orders
+//                         starts with a timer) or a number outside the bounds it says
+//                         why and proposes nothing
 //   "open orders intake slowly"  as "open orders intake", with 1.5 s before the directive
 //   "... slowly"          any other message: 1.5 s before the answer starts
 //   "deploy orders v2 without reports"  a review without validation and tests
@@ -612,7 +613,7 @@ export function createAssistant(env) {
 
 		await say(
 			'I am the **mock assistant**. I answer a few requests:\n\n' +
-				'- `what is failing`\n- `open orders intake`\n- `deploy orders v2`\n- `stop ticker`\n- `scale orders to 3`\n- `fail`\n\n' +
+				'- `what is failing`\n- `open orders intake`\n- `deploy orders v2`\n- `stop ticker`\n- `scale pricing to 3`\n- `fail`\n\n' +
 				`Everything else gets this answer — “${text.slice(0, 80)}” included.`
 		);
 		return finish();

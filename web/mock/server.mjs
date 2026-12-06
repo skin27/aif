@@ -27,7 +27,8 @@
 //   POST   /__mock/stream                      {"up":false} drops the stream and refuses
 //                                              new ones; {"up":true} accepts them again
 //   POST   /__mock/fail-next                   {"status":503,"title":"...","detail":"...",
-//                                               "code":"...","diagnostics":[...],"route":"..."}
+//                                               "code":"...","field":"...","diagnostics":[...],
+//                                               "route":"..."}
 //                                              the next call of that route answers this
 //                                              Problem: `command` (Play or Stop, the
 //                                              default), `draft` (GET), `versions`,
@@ -41,15 +42,16 @@
 //
 // Slice 4: instances (as pods: an id, a version, a node, restarts), scaling
 // and rollouts. Each integration has a scaling class and bounds, and a number
-// of instances it should run, kept across Stop and Play. The class follows
-// the contract's rule from the deployed graph (a source that fires or polls
-// by itself makes a singleton), except where the seed says `scalable`:
-// `orders`, `pricing` and `invoices` scale, although their graphs start with
-// a timer, so that there is something to scale. Every tick moves the
-// instances one step towards what is wanted: new ones start and are ready
-// after a moment, a few at a time; extra ones go one by one; a deploy of a
-// running integration rolls one instance at a time (a singleton: the old one
-// first), and the rollout leaves the summary once it completed. Hooks:
+// of instances it runs when it runs (`replicas.wanted`), kept across Stop and
+// Play. The class follows the contract's rule from the deployed graph: a
+// source that fires or polls by itself makes a singleton, so every timer
+// integration is one, `orders` included. `pricing` receives over AS2 (an
+// `as2` source, as the cluster's acceptance test does): it scales. Every
+// tick moves the instances one step towards what is wanted: new ones start
+// and are ready after a moment, a few at a time; extra ones go one by one; a
+// deploy of a running integration rolls one instance at a time (a singleton:
+// the old one first), counting `updated` and `ready`. The summary keeps the
+// rollout, whatever its phase, until the next deploy. Hooks:
 //
 //   POST   /__mock/integrations/{id}/revert-next  {"reason":"...","afterMs":3000}
 //                                              the next deploy of it never becomes
@@ -147,9 +149,9 @@ function hash(text) {
  */
 const SEED = [
 	{ id: 'ticker', name: 'Ticker', state: 'running', version: 1, rate: 1, steady: true, failShare: 0, busy: 0, processed: 1_284, failed: 0 },
-	{ id: 'orders', name: 'Orders intake', program: 'orders', scalable: true, state: 'running', version: 1, rate: 38, failShare: 0.004, busy: 12, processed: 1_284_530, failed: 4_912 },
-	{ id: 'pricing', name: 'Pricing feed', structured: true, scalable: true, replicas: 2, state: 'running', version: 2, rate: 0.4, failShare: 0, busy: 1, processed: 8_412, failed: 3 },
-	{ id: 'invoices', name: 'Invoice export', scalable: true, state: 'stopped', version: 3, rate: 6, failShare: 0.01, busy: 4, processed: 48_210, failed: 127 },
+	{ id: 'orders', name: 'Orders intake', program: 'orders', state: 'running', version: 1, rate: 38, failShare: 0.004, busy: 12, processed: 1_284_530, failed: 4_912 },
+	{ id: 'pricing', name: 'Pricing feed', structured: true, listener: 'as2', replicas: 2, state: 'running', version: 2, rate: 0.4, failShare: 0, busy: 1, processed: 8_412, failed: 3 },
+	{ id: 'invoices', name: 'Invoice export', state: 'stopped', version: 3, rate: 6, failShare: 0.01, busy: 4, processed: 48_210, failed: 127 },
 	{
 		id: 'ledger-sync',
 		name: 'Ledger sync',
@@ -176,15 +178,13 @@ const SEED = [
 	}
 ];
 
-/** How a graph scales by the contract's rule; a seed may say `scalable` instead. */
-function scalingFor(graph, scalable) {
-	if (!scalable) {
-		for (const flow of graph.flows) {
-			const source = flow.steps.find((step) => step.id === flow.source) ?? flow.steps.find((step) => step.kind === 'source');
-			const kind = source?.function ?? source?.uri?.split(':')[0];
-			if (source && SELF_STARTING.has(kind)) {
-				return { class: 'singleton', reason: `flow ${flow.id}, source ${source.id} (${kind})`, minReplicas: 1, maxReplicas: 1 };
-			}
+/** How a graph scales, by the contract's rule. */
+function scalingFor(graph) {
+	for (const flow of graph.flows) {
+		const source = flow.steps.find((step) => step.id === flow.source) ?? flow.steps.find((step) => step.kind === 'source');
+		const kind = source?.function ?? source?.uri?.split(':')[0];
+		if (source && SELF_STARTING.has(kind)) {
+			return { class: 'singleton', reason: `flow ${flow.id}, source ${source.id} (${kind})`, minReplicas: 1, maxReplicas: 1 };
 		}
 	}
 	return { class: 'scalable', minReplicas: 1, maxReplicas: 5 };
@@ -233,7 +233,7 @@ export function createMock(options = {}) {
 		const running = spec.state === 'running' || spec.state === 'degraded' || spec.state === 'starting';
 		const versions = versionsFor(spec, now);
 		const deployed = versions.find((version) => version.number === (spec.version ?? 1)) ?? versions[versions.length - 1];
-		const scaling = scalingFor(deployed.graph, spec.scalable === true);
+		const scaling = scalingFor(deployed.graph);
 		const item = {
 			id: spec.id,
 			name: spec.name,
@@ -347,7 +347,7 @@ export function createMock(options = {}) {
 			if (spec.program === 'orders') {
 				versions.push({ number, createdAt, author: 'human', source: ORDERS.source, canonical: ORDERS.canonical, graph: structuredClone(ORDERS.graph) });
 			} else {
-				const program = simpleProgram(spec.id, spec.name ?? spec.id, 1000 * number, spec.structured === true);
+				const program = simpleProgram(spec.id, spec.name ?? spec.id, 1000 * number, spec.structured === true, spec.listener);
 				versions.push({
 					number,
 					createdAt,
@@ -375,6 +375,7 @@ export function createMock(options = {}) {
 	}
 
 	function settleReplicas(item) {
+		item.replicas.wanted = item.want;
 		item.replicas.desired = item.desiredState === 'running' ? item.want : 0;
 		item.replicas.ready = readyCount(item);
 		if (item.state !== 'degraded' && item.state !== 'failed') item.reason = undefined;
@@ -543,6 +544,7 @@ export function createMock(options = {}) {
 		if (item.desiredState === 'stopped') {
 			if (item.instances.length > 0 && now >= item.drainUntil) item.instances = [];
 			item.state = item.instances.length > 0 ? 'stopping' : 'stopped';
+			if (item.rollout?.phase === 'progressing') countRollout(item);
 		} else {
 			const roll = item.rollout?.phase === 'progressing' ? item.rollout : undefined;
 			if (roll && item.reverting && now >= Date.parse(roll.startedAt) + item.reverting.afterMs) revert(item, now);
@@ -585,10 +587,11 @@ export function createMock(options = {}) {
 				}
 				const left = item.instances.filter((instance) => instance.version !== rolling.toVersion).length;
 				if (freshReady >= item.want && left === 0) {
-					// Complete: a rollout that completed leaves the summary.
-					item.rollout = undefined;
+					// Complete: it stays in the summary, ended, until the next deploy.
 					item.instances = item.instances.slice(0, item.want);
+					item.rollout = { ...rolling, phase: 'complete', endedAt: iso(now) };
 				}
+				countRollout(item);
 			} else if (item.instances.length < item.want) {
 				// A few at once, each ready a moment after the one before.
 				const missing = item.want - item.instances.length;
@@ -600,17 +603,26 @@ export function createMock(options = {}) {
 				item.nextRemoveAt = now + transitionMs / 2;
 			}
 
+			// Running once one is ready and none has failed: while it scales up or
+			// rolls out, fewer than desired can be ready.
 			const ready = readyCount(item);
 			const exited = item.instances.find((instance) => instance.state === 'exited');
-			if (ready > 0) item.state = 'running';
-			else if (exited) {
+			if (exited) {
 				item.state = 'failed';
 				item.reason = exited.reason;
-			} else item.state = 'starting';
+			} else item.state = ready > 0 ? 'running' : 'starting';
 		}
 
 		settleReplicas(item);
 		if (JSON.stringify([item.state, item.reason, item.version, item.rollout, item.instances]) !== before) touch(item);
+	}
+
+	/** How many instances run the rollout's version (`updated`), and how many of those are ready. */
+	function countRollout(item) {
+		if (!item.rollout) return;
+		const fresh = item.instances.filter((instance) => instance.version === item.rollout.toVersion);
+		item.rollout.updated = fresh.length;
+		item.rollout.ready = fresh.filter((instance) => instance.state === 'ready').length;
 	}
 
 	/** The deploy under way did not become ready in time: the version before it is deployed again. */
@@ -622,6 +634,8 @@ export function createMock(options = {}) {
 			...roll,
 			phase: roll.fromVersion === undefined ? 'failed' : 'reverted',
 			reason: item.reverting.reason,
+			updated: 0,
+			ready: 0,
 			endedAt: iso(now)
 		};
 		item.reverting = undefined;
@@ -643,8 +657,8 @@ export function createMock(options = {}) {
 		if (item.desiredState === 'stopped') return;
 		item.desiredState = 'stopped';
 		item.forced = false;
-		// A deploy under way stops with it; one that went back stays until the next deploy.
-		if (item.rollout?.phase === 'progressing') item.rollout = undefined;
+		// The rollout stays until the next deploy; one under way goes on at the
+		// next Play, which starts the deployed version only. A revert armed is off.
 		item.reverting = undefined;
 		const drains = item.instances.length > 0 && item.state !== 'failed';
 		item.state = drains ? 'stopping' : 'stopped';
@@ -667,14 +681,15 @@ export function createMock(options = {}) {
 	 */
 	function scale(item, replicas) {
 		if (!Number.isInteger(replicas) || replicas < 1 || replicas > MOST_REPLICAS) {
-			return { status: 400, title: 'Invalid replicas', detail: `replicas is a whole number from 1 to ${MOST_REPLICAS}.` };
+			return { status: 400, title: 'Invalid replicas', detail: `replicas is a whole number from 1 to ${MOST_REPLICAS}.`, field: 'replicas' };
 		}
 		if (item.scaling.class === 'singleton' && replicas > 1) {
 			return {
 				status: 409,
 				title: 'The integration is a singleton',
 				detail: `${item.name} runs one instance only: ${item.scaling.reason}.`,
-				code: 'singleton'
+				code: 'singleton',
+				field: 'replicas'
 			};
 		}
 		if (replicas < item.scaling.minReplicas || replicas > item.scaling.maxReplicas) {
@@ -682,7 +697,8 @@ export function createMock(options = {}) {
 				status: 400,
 				title: 'Out of bounds',
 				detail: `${replicas} is outside the bounds of ${item.name}: ${item.scaling.minReplicas} to ${item.scaling.maxReplicas}.`,
-				code: 'out-of-bounds'
+				code: 'out-of-bounds',
+				field: 'replicas'
 			};
 		}
 		if (replicas === item.want) return undefined;
@@ -697,17 +713,28 @@ export function createMock(options = {}) {
 	function setScaling(item, minReplicas, maxReplicas) {
 		const whole = (value) => Number.isInteger(value) && value >= 1 && value <= MOST_REPLICAS;
 		if (!whole(minReplicas) || !whole(maxReplicas)) {
-			return { status: 400, title: 'Invalid bounds', detail: `minReplicas and maxReplicas are whole numbers from 1 to ${MOST_REPLICAS}.` };
+			return {
+				status: 400,
+				title: 'Invalid bounds',
+				detail: `minReplicas and maxReplicas are whole numbers from 1 to ${MOST_REPLICAS}.`,
+				field: whole(minReplicas) ? 'maxReplicas' : 'minReplicas'
+			};
 		}
 		if (minReplicas > maxReplicas) {
-			return { status: 400, title: 'Invalid bounds', detail: `minReplicas ${minReplicas} is more than maxReplicas ${maxReplicas}.` };
+			return {
+				status: 400,
+				title: 'Invalid bounds',
+				detail: `minReplicas ${minReplicas} is more than maxReplicas ${maxReplicas}.`,
+				field: 'maxReplicas'
+			};
 		}
 		if (item.scaling.class === 'singleton' && maxReplicas > 1) {
 			return {
 				status: 409,
 				title: 'The integration is a singleton',
 				detail: `${item.name} runs one instance only: ${item.scaling.reason}.`,
-				code: 'singleton'
+				code: 'singleton',
+				field: 'maxReplicas'
 			};
 		}
 		item.scaling = { ...item.scaling, minReplicas, maxReplicas };
@@ -801,6 +828,7 @@ export function createMock(options = {}) {
 		const [failure] = failNext.splice(index, 1);
 		const extra = {};
 		if (failure.code) extra.code = failure.code;
+		if (failure.field) extra.field = failure.field;
 		if (failure.diagnostics) extra.diagnostics = failure.diagnostics;
 		problem(response, failure.status, failure.title, failure.detail, extra);
 		return true;
@@ -1008,16 +1036,15 @@ export function createMock(options = {}) {
 			// a scalable one's are replaced one at a time.
 			item.forced = false;
 			item.reason = undefined;
-			item.rollout = { fromVersion: from, toVersion: number, phase: 'progressing', startedAt: iso() };
+			item.rollout = { fromVersion: from, toVersion: number, phase: 'progressing', updated: 0, ready: 0, startedAt: iso() };
 			if (item.revertNext) {
 				item.reverting = item.revertNext;
 				item.revertNext = undefined;
 			}
 			reconcile(item, Date.now());
-		} else {
-			// Stopped: only the deployed version changes; what an earlier rollout said is over.
-			item.rollout = undefined;
 		}
+		// Stopped, only the deployed version changes: no rollout of its own, and
+		// the summary keeps the last one, as the contract says.
 		settleReplicas(item);
 		touch(item);
 	}
@@ -1288,6 +1315,7 @@ export function createMock(options = {}) {
 				title: typeof body.title === 'string' ? body.title : 'The mock was told to fail',
 				detail: typeof body.detail === 'string' ? body.detail : undefined,
 				code: typeof body.code === 'string' ? body.code : undefined,
+				field: typeof body.field === 'string' ? body.field : undefined,
 				diagnostics: Array.isArray(body.diagnostics) ? body.diagnostics : undefined
 			});
 			return json(response, 200, { queued: failNext.length });
@@ -1309,7 +1337,9 @@ export function createMock(options = {}) {
 				const latest = latestOf(item);
 				const graph = structuredClone(latest.graph);
 				const step = graph.flows[0]?.steps[0];
-				if (step) step.options.period = (Number(step.options.period) || 1000) + 1;
+				// A timer's period, or a listener's timeout.
+				const key = step && ('period' in step.options || !('timeout' in step.options) ? 'period' : 'timeout');
+				if (step) step.options[key] = (Number(step.options[key]) || 1000) + 1;
 				const canonical = canonicalOf(graph, latest.canonical);
 				const version = { number: latest.number + 1, createdAt: iso(), author: 'human', source: canonical, canonical, graph };
 				if (typeof body.message === 'string') version.message = body.message;

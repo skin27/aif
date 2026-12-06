@@ -445,8 +445,14 @@ export function lineDiff(fromText, toText) {
  * The one-flow program the mock gives the integrations of slice 1. With
  * `structured`, a step between the two sets an option to a list, as a few
  * real documents do: `setheader(name: "currencies", value: ["EUR", "USD"])`.
+ * With `listener` (a function such as `as2`), the source takes messages
+ * that are sent to it instead of firing by itself, so that the program
+ * scales: `as2:pricing(port: 4080, timeout: 1000) as receive`.
  */
-export function simpleProgram(id, name, period, structured = false) {
+export function simpleProgram(id, name, period, structured = false, listener = undefined) {
+	const source = listener
+		? { id: 'receive', function: listener, options: { port: 4080, timeout: period } }
+		: { id: 'tick', function: 'timer', options: { period } };
 	const between = {
 		id: 'currencies',
 		kind: 'action',
@@ -458,7 +464,7 @@ export function simpleProgram(id, name, period, structured = false) {
 	};
 	const canonical = [
 		`flow main(name: ${printValue(name)}) {`,
-		`  timer:${id}(period: ${period}) as tick`,
+		`  ${source.function}:${id}(${printOptions(source.options)}) as ${source.id}`,
 		...(structured ? [`    -> setheader(${printOptions(between.options)}) as currencies`] : []),
 		'    -> log(showBody: true) as show',
 		'}',
@@ -469,16 +475,16 @@ export function simpleProgram(id, name, period, structured = false) {
 			{
 				id: 'main',
 				name,
-				source: 'tick',
+				source: source.id,
 				entry: true,
 				steps: [
 					{
-						id: 'tick',
+						id: source.id,
 						kind: 'source',
-						function: 'timer',
+						function: source.function,
 						catalogKind: 'source',
-						uri: `timer:${id}`,
-						options: { period },
+						uri: `${source.function}:${id}`,
+						options: { ...source.options },
 						links: [{ target: structured ? 'currencies' : 'show', kind: 'next' }]
 					},
 					...(structured ? [between] : []),
