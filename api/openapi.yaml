@@ -788,7 +788,14 @@ paths:
 
         Event `change.updated`: data is a ChangeRequest, whenever one is
         created or decided, so that every open page knows what waits for
-        approval.
+        approval. For a decision, the `note` message with its outcome is
+        stored in the proposing conversation before this event is sent.
+
+        Event `chat.updated`: data is a ChatSession (without messages),
+        whenever a conversation is created, deleted (then with `deleted:
+        true`), starts or ends a turn, or gets a message, so that a page
+        showing it from another tab, or after its turn's stream dropped,
+        knows to read it again.
       responses:
         "200":
           description: The stream.
@@ -1829,6 +1836,9 @@ components:
         tokenBudget:
           type: integer
           description: The most it may use. A message sent beyond it is refused with 429.
+        deleted:
+          type: boolean
+          description: Only in a `chat.updated` event, true when the conversation was deleted.
 
     ChatSessionList:
       type: object
@@ -1851,7 +1861,10 @@ components:
 
     ToolCall:
       type: object
-      required: [id, name, tier, summary, ok]
+      description: >
+        A call of a tool by the assistant. While it runs (in `tool.start`)
+        it has no `ok`, `error` or `durationMs`; once done it has `ok`.
+      required: [id, name, tier, summary]
       properties:
         id:
           type: string
@@ -1931,6 +1944,9 @@ components:
             $ref: "#/components/schemas/ToolCall"
         stopReason:
           $ref: "#/components/schemas/StopReason"
+        error:
+          type: string
+          description: For an assistant message whose turn ended with `stopReason` `error`, one line on what failed. Plain text.
 
     ChatSessionDetail:
       allOf:
