@@ -109,6 +109,8 @@ type rollout struct {
 	ToVersion   int    `json:"toVersion"`
 	Phase       string `json:"phase"`
 	Reason      string `json:"reason"`
+	Updated     int    `json:"updated"` // instances that run toVersion now
+	Ready       int    `json:"ready"`   // of those, the ready ones
 }
 
 type summary struct {
@@ -119,7 +121,8 @@ type summary struct {
 	Version       int    `json:"version"`
 	LatestVersion int    `json:"latestVersion"`
 	Replicas      struct {
-		Desired int `json:"desired"`
+		Desired int `json:"desired"` // should run now; 0 when stopped
+		Wanted  int `json:"wanted"`  // runs when it runs; what scale sets
 		Ready   int `json:"ready"`
 	} `json:"replicas"`
 	Scaling struct {
@@ -195,6 +198,17 @@ func (e *env) do(method, path string, body any, want int, out any) {
 	}
 }
 
+// healthy tells whether the Factory answers /api/health within 2 seconds.
+func (e *env) healthy() bool {
+	resp, err := (&http.Client{Timeout: 2 * time.Second}).Get(e.base + "/api/health")
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return resp.StatusCode == http.StatusOK
+}
+
 func (e *env) get(id string) detail {
 	e.t.Helper()
 	var d detail
@@ -266,13 +280,13 @@ func (e *env) awaitSummary(id, what string, timeout time.Duration, ok func(detai
 }
 
 func describe(d detail) string {
-	s := fmt.Sprintf("state %s, version %d, replicas %d/%d, processed %d, class %s",
-		d.State, d.Version, d.Replicas.Ready, d.Replicas.Desired, d.Counters.Processed, d.Scaling.Class)
+	s := fmt.Sprintf("state %s, version %d, replicas %d/%d (wanted %d), processed %d, class %s",
+		d.State, d.Version, d.Replicas.Ready, d.Replicas.Desired, d.Replicas.Wanted, d.Counters.Processed, d.Scaling.Class)
 	if d.Reason != "" {
 		s += ", reason " + strconv.Quote(d.Reason)
 	}
-	if d.Rollout != nil {
-		s += fmt.Sprintf(", rollout %d->%d %s %q", d.Rollout.FromVersion, d.Rollout.ToVersion, d.Rollout.Phase, d.Rollout.Reason)
+	if r := d.Rollout; r != nil {
+		s += fmt.Sprintf(", rollout %d->%d %s (updated %d, ready %d) %q", r.FromVersion, r.ToVersion, r.Phase, r.Updated, r.Ready, r.Reason)
 	}
 	return s
 }
@@ -653,14 +667,22 @@ func TestClusterDemo(t *testing.T) {
 		e.ensure(s.id, s.name, s.file)
 	}
 	for _, s := range seeds {
-		e.awaitSummary(s.id, "running", 4*time.Minute, func(d detail) bool { return d.State == "running" })
-	}
-	if d := e.get("receiver"); d.Replicas.Desired != 1 {
-		e.do(http.MethodPost, "/api/integrations/receiver/scale", map[string]int{"replicas": 1}, http.StatusAccepted, nil)
-		e.awaitSummary("receiver", "one replica", 3*time.Minute, func(d detail) bool {
-			return d.State == "running" && d.Replicas.Desired == 1 && d.Replicas.Ready == 1
+		e.awaitSummary(s.id, "running with every instance ready", 4*time.Minute, func(d detail) bool {
+			return d.State == "running" && d.Replicas.Ready == d.Replicas.Desired
 		})
 	}
+	if d := e.get("receiver"); d.Replicas.Wanted != 1 {
+		e.do(http.MethodPost, "/api/integrations/receiver/scale", map[string]int{"replicas": 1}, http.StatusAccepted, nil)
+		e.awaitSummary("receiver", "one replica", 3*time.Minute, func(d detail) bool {
+			return d.State == "running" && d.Replicas.Wanted == 1 && d.Replicas.Desired == 1 && d.Replicas.Ready == 1
+		})
+	}
+	// Whatever happens below, the receiver is left at one replica.
+	t.Cleanup(func() {
+		if status, raw, err := e.try(http.MethodPost, "/api/integrations/receiver/scale", map[string]int{"replicas": 1}); err != nil || status != http.StatusAccepted {
+			t.Logf("cleanup: scaling the receiver back to 1: %d %s %v", status, raw, err)
+		}
+	})
 
 	// 1. Three integrations are three Deployments, with what the contract
 	// puts beside each.
@@ -846,7 +868,7 @@ func (e *env) awaitThreeReceivers(not string, timeout time.Duration) []pod {
 			ids = append(ids, in.ID)
 		}
 		sort.Strings(ids)
-		return d.Replicas.Desired == 3 && d.Replicas.Ready == 3 && slices.Equal(ids, want)
+		return d.Replicas.Wanted == 3 && d.Replicas.Desired == 3 && d.Replicas.Ready == 3 && slices.Equal(ids, want)
 	})
 	return ready
 }
@@ -873,6 +895,10 @@ func brokenDeploy(e *env) {
 			Valid bool `json:"valid"`
 		} `json:"validation"`
 	}
+	// A draft left from before would keep its base version, which may no
+	// longer be the latest, and save would refuse it. Without one, the new
+	// draft is based on the latest version.
+	e.do(http.MethodDelete, "/api/integrations/ticker/draft", nil, http.StatusNoContent, nil)
 	e.do(http.MethodPut, "/api/integrations/ticker/draft", map[string]string{"source": broken}, http.StatusOK, &d)
 	if !d.Validation.Valid {
 		t.Fatalf("the broken version does not validate; it must, to be deployable")
@@ -883,18 +909,37 @@ func brokenDeploy(e *env) {
 	e.do(http.MethodPost, "/api/integrations/ticker/draft/save", map[string]string{"message": "cannot start"}, http.StatusCreated, &v)
 	t.Logf("ticker: deploying version %d, which cannot start, over version %d", v.Number, good)
 	e.do(http.MethodPost, "/api/integrations/ticker/deploy", map[string]int{"version": v.Number}, http.StatusAccepted, nil)
+	// Should the revert never come, the good version is deployed again, so
+	// that the demo is not left on a version that cannot start.
+	t.Cleanup(func() {
+		status, raw, err := e.try(http.MethodGet, "/api/integrations/ticker", nil)
+		var s summary
+		if err != nil || status != http.StatusOK || json.Unmarshal(raw, &s) != nil || s.Version == good {
+			return
+		}
+		if status, raw, err := e.try(http.MethodPost, "/api/integrations/ticker/deploy", map[string]int{"version": good}); err != nil || status != http.StatusAccepted {
+			t.Logf("cleanup: deploying ticker version %d again: %d %s %v", good, status, raw, err)
+		}
+	})
 
 	// The rollout deadline is 2 minutes by default; three restarts end it
-	// sooner.
+	// sooner. No instance of the new version may be ready at any time.
 	wait, err := time.ParseDuration(envOr("AIF_CLUSTER_ROLLOUT_WAIT", "5m"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	everReady := 0
 	reverted := e.awaitSummary("ticker", "the rollout reverted", wait, func(d detail) bool {
+		if d.Rollout != nil && d.Rollout.ToVersion == v.Number {
+			everReady = max(everReady, d.Rollout.Ready)
+		}
 		return d.Rollout != nil && d.Rollout.ToVersion == v.Number && (d.Rollout.Phase == "reverted" || d.Rollout.Phase == "failed")
 	})
 	if reverted.Rollout.Phase != "reverted" || reverted.Rollout.FromVersion != good || reverted.Rollout.Reason == "" {
 		t.Fatalf("rollout %+v, want reverted from version %d with a reason", *reverted.Rollout, good)
+	}
+	if everReady > 0 {
+		t.Errorf("the rollout counted %d ready instances of version %d, which cannot start", everReady, v.Number)
 	}
 	t.Logf("reverted: %s", reverted.Rollout.Reason)
 	e.awaitSummary("ticker", fmt.Sprintf("running version %d again", good), 3*time.Minute, func(d detail) bool {
@@ -908,9 +953,12 @@ func brokenDeploy(e *env) {
 		_, seen := e.readyPods("ticker")
 		return len(all) == 1 && all[0].ready() && all[0].Metadata.Labels["aif.dev/version"] == strconv.Itoa(good), seen
 	})
-	if d := e.get("ticker"); d.Rollout == nil || d.Rollout.Phase != "reverted" {
-		t.Errorf("after the revert the summary should keep the reverted rollout until the next deploy: %s", describe(d))
-	}
+	// The summary keeps the last rollout until the next deploy: reverted, with
+	// no instance left on the version that could not start.
+	e.awaitSummary("ticker", fmt.Sprintf("the reverted rollout with no instance of version %d", v.Number), time.Minute, func(d detail) bool {
+		r := d.Rollout
+		return r != nil && r.ToVersion == v.Number && r.Phase == "reverted" && r.Updated == 0 && r.Ready == 0
+	})
 }
 
 // factoryRestart deletes the Factory's pod and checks that the runtime pods
@@ -952,18 +1000,36 @@ func factoryRestart(e *env) {
 	e.mustKubectl("delete", "pod", old, "--wait=false")
 	t.Logf("deleted the Factory's pod %s", old)
 
-	// Without the Factory, the ticker's pod counts on.
-	first, err := completed(monitor, "ticker")
-	if err != nil {
-		t.Fatal(err)
-	}
-	e.await("the ticker counting on while the Factory is away", 30*time.Second, func() (bool, string) {
+	// First the Factory is away: it no longer answers through the forward.
+	e.await("the Factory to be away", 2*time.Minute, func() (bool, string) {
+		return !e.healthy(), "it still answers"
+	})
+	t.Log("the Factory is away")
+	// Without it, the ticker's pod counts on: two samples of its own count,
+	// both taken while the Factory is away, the second higher. Once back, the
+	// Factory stays back, so a sample followed by a failed health check was
+	// taken while it was away.
+	first := int64(-1)
+	deadline := time.Now().Add(30 * time.Second)
+	for {
 		n, err := completed(monitor, "ticker")
 		if err != nil {
-			return false, err.Error()
+			t.Fatal(err)
 		}
-		return n > first, fmt.Sprintf("completed %d (was %d)", n, first)
-	})
+		if e.healthy() {
+			t.Fatalf("the Factory was back before the ticker's count was seen to rise without it (first sample %d, last %d)", first, n)
+		}
+		if first < 0 {
+			first = n
+		} else if n > first {
+			t.Logf("the ticker counted %d, then %d, while the Factory was away", first, n)
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the ticker's count stayed at %d for 30 s while the Factory was away", n)
+		}
+		time.Sleep(time.Second)
+	}
 
 	// The Factory returns: a new pod, ready, answering through the forward.
 	e.await("a new Factory pod, ready", 5*time.Minute, func() (bool, string) {
@@ -999,9 +1065,9 @@ func factoryRestart(e *env) {
 		switch {
 		case !ok:
 			t.Errorf("%s is new after the Factory returned", s.ID)
-		case s.Version != b.Version || s.DesiredState != b.DesiredState || s.Replicas.Desired != b.Replicas.Desired:
-			t.Errorf("%s returned as version %d %s with %d replicas, was version %d %s with %d",
-				s.ID, s.Version, s.DesiredState, s.Replicas.Desired, b.Version, b.DesiredState, b.Replicas.Desired)
+		case s.Version != b.Version || s.DesiredState != b.DesiredState || s.Replicas.Wanted != b.Replicas.Wanted:
+			t.Errorf("%s returned as version %d %s wanting %d replicas, was version %d %s wanting %d",
+				s.ID, s.Version, s.DesiredState, s.Replicas.Wanted, b.Version, b.DesiredState, b.Replicas.Wanted)
 		case s.Counters.Processed < b.Counters.Processed || s.Counters.Failed < b.Counters.Failed:
 			t.Errorf("%s returned with processed %d, failed %d; was %d, %d",
 				s.ID, s.Counters.Processed, s.Counters.Failed, b.Counters.Processed, b.Counters.Failed)
