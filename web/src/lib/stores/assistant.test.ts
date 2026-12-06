@@ -567,6 +567,7 @@ describe('sharing a payload', () => {
 			integration: 'orders',
 			traceId: 't1',
 			state: 's7',
+			side: 'parent' as const,
 			message: { headers: {}, bodyType: 'none' as const, masked: [], incomplete: [], truncated: [] }
 		}
 	};

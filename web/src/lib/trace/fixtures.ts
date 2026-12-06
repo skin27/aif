@@ -27,6 +27,7 @@ function t(state: string, flow: string, step: string | undefined, status: string
 export function failedOrder(): Trace {
 	return {
 		id: 'trace-failed',
+		exec: 's7',
 		instance: 'orders-v1-a',
 		messageId: 'ORD-7',
 		status: 'failed',
@@ -60,5 +61,38 @@ export function message(changes: Partial<TraceMessage> = {}): TraceMessage {
 		incomplete: [],
 		truncated: [],
 		...changes
+	};
+}
+
+/**
+ * A large order: intake routed it to review, review sent it on to fulfil,
+ * which completed. The selected execution is intake's.
+ */
+export function reviewedOrder(): Trace {
+	return {
+		id: 'trace-reviewed',
+		exec: 'r1',
+		instance: 'orders-v1-a',
+		messageId: 'ORD-8',
+		status: 'completed',
+		truncated: false,
+		transitions: [
+			t('r1', 'intake', 'tick', 'received', '2026-12-06T10:00:00.000Z', { exec: 'r1' }),
+			t('r2', 'intake', 'amount', 'completed', '2026-12-06T10:00:00.001Z', { exec: 'r1', parent: 'r1', durationMs: 1 }),
+			t('r3', 'intake', 'make-order', 'completed', '2026-12-06T10:00:00.002Z', { exec: 'r1', parent: 'r2', durationMs: 1 }),
+			t('r4', 'intake', 'by-amount', 'routed', '2026-12-06T10:00:00.003Z', { exec: 'r1', parent: 'r3', link: 0 }),
+			t('r5', 'intake', 'to-review', 'completed', '2026-12-06T10:00:00.004Z', { exec: 'r1', parent: 'r4', durationMs: 1 }),
+			t('r6', 'intake', undefined, 'exchange.completed', '2026-12-06T10:00:00.005Z', { exec: 'r1', parent: 'r5' }),
+			t('r7', 'review', 'next', 'received', '2026-12-06T10:00:00.010Z', { exec: 'r7', parent: 'r5' }),
+			t('r8', 'review', 'approve', 'completed', '2026-12-06T10:00:00.011Z', { exec: 'r7', parent: 'r7', durationMs: 1 }),
+			t('r9', 'review', 'to-fulfil', 'completed', '2026-12-06T10:00:00.012Z', { exec: 'r7', parent: 'r8', durationMs: 1 }),
+			t('r10', 'review', undefined, 'exchange.completed', '2026-12-06T10:00:00.013Z', { exec: 'r7', parent: 'r9' }),
+			t('r11', 'fulfil', 'next', 'received', '2026-12-06T10:00:00.020Z', { exec: 'r11', parent: 'r9' }),
+			t('r12', 'price', 'in', 'received', '2026-12-06T10:00:00.021Z', { exec: 'r11', parent: 'r11' }),
+			t('r13', 'price', 'total', 'completed', '2026-12-06T10:00:00.022Z', { exec: 'r11', parent: 'r12', durationMs: 1 }),
+			t('r14', 'fulfil', 'ask-price', 'completed', '2026-12-06T10:00:00.021Z', { exec: 'r11', parent: 'r11', durationMs: 3 }),
+			t('r15', 'fulfil', 'done', 'completed', '2026-12-06T10:00:00.025Z', { exec: 'r11', parent: 'r14', durationMs: 1 }),
+			t('r16', 'fulfil', undefined, 'exchange.completed', '2026-12-06T10:00:00.026Z', { exec: 'r11', parent: 'r15' })
+		]
 	};
 }

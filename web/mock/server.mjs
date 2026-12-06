@@ -986,7 +986,8 @@ export function createMock(options = {}) {
 
 	/** Sends an event to every open stream of /api/events, or to those whose user `to` lets read it. */
 	function broadcast(event, data, to = () => true) {
-		for (const stream of streams) if (to(stream.identity)) send(stream, event, data);
+		// `data` may be a function of the stream's user: what that user may see.
+		for (const stream of streams) if (to(stream.identity)) send(stream, event, typeof data === 'function' ? data(stream.identity) : data);
 	}
 
 	/** Closes the streams whose user matches: a session that ended, a token deleted. */

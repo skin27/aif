@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { Graph } from '../api/types.ts';
-import { failedOrder } from '../trace/fixtures.ts';
-import { flowPath, pathTransitions, stepPath } from '../trace/path.ts';
+import { failedOrder, reviewedOrder } from '../trace/fixtures.ts';
+import { flowPath, pathTransitions, stepPath, takenFlowLinks, takenStepLinks } from '../trace/path.ts';
 import { flowCanvas, integrationCanvas, NODE_SIZE } from './graph.ts';
 
 // The recorded graph of examples/orders.dil.
@@ -20,7 +20,7 @@ describe('lighting the path of an execution', () => {
 	const path = pathTransitions(failedOrder());
 
 	it('on the integration canvas: the flows it went through, with how; the others dim; edges along it lit', () => {
-		const { nodes, edges } = integrationCanvas({ graph: ORDERS, lit: flowPath(path) });
+		const { nodes, edges } = integrationCanvas({ graph: ORDERS, lit: flowPath(path), taken: takenFlowLinks(path, ORDERS.links) });
 		const byId = new Map(nodes.map((node) => [node.id, node]));
 		expect(nodes.every((node) => node.data.tracing === true && node.height === NODE_SIZE.flowTrace.height)).toBe(true);
 		expect(byId.get('intake')?.data.lit).toMatchObject({ outcome: 'ok' });
@@ -32,7 +32,7 @@ describe('lighting the path of an execution', () => {
 	});
 
 	it('on a flow canvas: the steps, a failed one marked with its error and time', () => {
-		const { nodes, edges } = flowCanvas({ flow: flow('fulfil'), lit: stepPath(path, 'fulfil') });
+		const { nodes, edges } = flowCanvas({ flow: flow('fulfil'), lit: stepPath(path, 'fulfil'), taken: takenStepLinks(path, 'fulfil', flow('fulfil').steps) });
 		const byId = new Map(nodes.map((node) => [node.id, node]));
 		expect(byId.get('ask-price')?.data.lit).toMatchObject({ outcome: 'failed', durationMs: 5 });
 		expect(byId.get('ask-price')?.ariaLabel).toContain('the execution failed after 5 ms: flowlink price: step total');
@@ -40,6 +40,16 @@ describe('lighting the path of an execution', () => {
 		expect(byId.get('done')?.data.tracing).toBe(true);
 		expect(byId.get('done')?.height).toBe(NODE_SIZE.stepTrace.height);
 		expect(edges.filter((edge) => edge.data?.lit).map((edge) => edge.id)).toEqual(['next->ask-price#0']);
+	});
+
+	it("an order that went intake -> review -> fulfil leaves examples/orders.dil's intake -> fulfil edge dark", () => {
+		const order = pathTransitions(reviewedOrder());
+		const { nodes, edges } = integrationCanvas({ graph: ORDERS, lit: flowPath(order), taken: takenFlowLinks(order, ORDERS.links) });
+		expect(nodes.filter((node) => node.data.lit).map((node) => node.id).sort()).toEqual(['fulfil', 'intake', 'price', 'review']);
+		expect(edges.filter((edge) => edge.data?.lit).map((edge) => `${edge.source}>${edge.target}`)).toEqual(['intake>review', 'review>fulfil', 'fulfil>price']);
+		const intake = flowCanvas({ flow: flow('intake'), lit: stepPath(order, 'intake'), taken: takenStepLinks(order, 'intake', flow('intake').steps) });
+		expect(intake.edges.filter((edge) => edge.data?.lit).map((edge) => edge.id)).toContain('by-amount->to-review#0');
+		expect(intake.edges.filter((edge) => edge.data?.lit).map((edge) => edge.id)).not.toContain('by-amount->to-fulfil#1');
 	});
 
 	it('with no execution selected, Trace mode lights nothing and dims nothing yet', () => {

@@ -15,6 +15,8 @@
 		ondrill?: (id: string) => void;
 		/** Zooming out past the lower threshold. */
 		onleave?: () => void;
+		/** A value that changes when the canvas's area is resized on purpose (an inspector opens): the nodes are fitted again then, and only then. */
+		refit?: unknown;
 		testid?: string;
 	}
 </script>
@@ -25,7 +27,7 @@
 	import { layoutKey, placed, routed } from '#lib/design/layout.ts';
 	import { getLayouts } from '#lib/stores/context.ts';
 
-	let { nodes, edges, nodeTypes, edgeTypes, label, onselect, ondrill, onleave, testid }: CanvasProps<N, E> =
+	let { nodes, edges, nodeTypes, edgeTypes, label, onselect, ondrill, onleave, refit, testid }: CanvasProps<N, E> =
 		$props();
 
 	const flow = useSvelteFlow();
@@ -92,30 +94,27 @@
 		settled = true;
 	}
 
-	// The area changes size when Trace mode's inspector opens or closes (or
-	// the window does): the nodes are fitted again, so that none is left off
-	// screen. Small changes leave the user's zoom alone.
-	let box: HTMLElement | undefined = $state();
+	// When the area is resized on purpose (Trace mode's inspector opens or
+	// closes, as `refit` says), the nodes are fitted again so that none is left
+	// off screen. Nothing else refits: a dock toggled, or a window resized,
+	// leaves the user's zoom and pan alone.
+	let refitSeen = false;
+	let lastRefit: unknown;
 	$effect(() => {
-		if (!box || typeof ResizeObserver === 'undefined') return;
-		let last = { width: box.clientWidth, height: box.clientHeight };
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		const observer = new ResizeObserver(() => {
-			if (!box) return;
-			const now = { width: box.clientWidth, height: box.clientHeight };
-			const changed = Math.abs(now.width - last.width) > last.width * 0.15 || Math.abs(now.height - last.height) > last.height * 0.15;
-			if (!changed) return;
-			last = now;
-			clearTimeout(timer);
-			timer = setTimeout(() => {
+		const value = refit;
+		if (!refitSeen) {
+			refitSeen = true;
+			lastRefit = value;
+			return;
+		}
+		if (value === lastRefit) return;
+		lastRefit = value;
+		// After the area took its new size.
+		requestAnimationFrame(() =>
+			requestAnimationFrame(() => {
 				if (alive && laidOut && !leaving) void fit();
-			}, 120);
-		});
-		observer.observe(box);
-		return () => {
-			clearTimeout(timer);
-			observer.disconnect();
-		};
+			})
+		);
 	});
 
 	async function drill(id: string) {
@@ -167,7 +166,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="canvas" bind:this={box} data-testid={testid} data-laid-out={laidOut ? '' : undefined} data-settled={settled ? '' : undefined} ondblclick={dblclick} onkeydown={keydown}>
+<div class="canvas" data-testid={testid} data-laid-out={laidOut ? '' : undefined} data-settled={settled ? '' : undefined} ondblclick={dblclick} onkeydown={keydown}>
 	{#if failure}
 		<p class="note" role="alert">The layout failed: {failure}</p>
 	{/if}

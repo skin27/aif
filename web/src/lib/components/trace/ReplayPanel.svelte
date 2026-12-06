@@ -57,8 +57,11 @@
 		<h4 id="{uid}-title">{replay.edit ? 'Edit and replay' : 'Replay'}</h4>
 		<button type="button" class="btn quiet small" onclick={onclose} data-testid="replay-close">Close</button>
 	</header>
-	<p class="quiet">
-		It continues the message from this state on its instance, as a new execution of the same message. The dry run comes first; nothing is replayed before you confirm it.
+	<p class="quiet" data-testid="replay-what">
+		{replay.from
+			? `It runs step ${replay.from} again on its input (state ${replay.state}), on its instance, as a new execution of the same message.`
+			: `It continues the message after the step that made state ${replay.state}, on its instance, as a new execution of the same message.`}
+		The dry run comes first; nothing is replayed before you confirm it.
 	</p>
 
 	<form class="form" onsubmit={dryRun} novalidate>
@@ -110,13 +113,13 @@
 			<fieldset class="body">
 				<legend>Body</legend>
 				{#if replay.body === undefined}
-					<p class="quiet">The body stays as it was at this state.</p>
+					<p class="quiet">The body stays as it was.</p>
 					<button type="button" class="btn small" onclick={() => replay.replaceBody()} data-testid="replay-body-replace">Replace the body</button>
 					{#if replay.originalBody === undefined}
 						<p class="quiet">The body shown is not whole text (cut, left out or binary): a replacement starts empty and replaces all of it.</p>
 					{/if}
 				{:else}
-					<label for="{uid}-body" class="quiet">The text that replaces the body</label>
+					<label for="{uid}-body" class="quiet">The text that replaces the body: it is sent as text, starting from the body's raw text</label>
 					<textarea id="{uid}-body" class="input" rows="6" bind:value={replay.body} aria-invalid={errors.body ? 'true' : undefined} data-testid="replay-body"></textarea>
 					{#if errors.body}<p class="error">{errors.body}</p>{/if}
 					<button type="button" class="btn quiet small" onclick={() => replay.keepBody()} data-testid="replay-body-keep">Keep the body as it was</button>
@@ -158,7 +161,9 @@
 			{:else if !stale && replay.phase !== 'done'}
 				<p class="quiet">Nothing was replayed yet.</p>
 			{/if}
-			{#if replay.phase !== 'done'}
+			{#if replay.phase !== 'done' && !stale && replay.refusal}
+				<p class="warn" data-testid="replay-not-offered">No replay: {replay.refusal}</p>
+			{:else if replay.phase !== 'done'}
 				<div class="actions">
 					<button
 						type="button"

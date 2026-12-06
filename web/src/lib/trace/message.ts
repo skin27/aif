@@ -198,12 +198,18 @@ export function lockedHeaders(message: TraceMessage): { name: string; why: strin
 	return out;
 }
 
-/** The text an edited body starts from; `undefined` when the body shown is not whole or not text. */
+/**
+ * The text an edited body starts from: the body's raw text (a JSON value as
+ * compact JSON, text as it is, never the pretty-printed view); `undefined`
+ * when the body shown is not whole or not text.
+ */
 export function editableBody(message: TraceMessage): string | undefined {
 	const view = bodyView(message);
 	if (view.cut || view.kind === 'incomplete' || view.kind === 'base64') return undefined;
 	if (view.kind === 'none') return '';
-	return view.text;
+	// The raw text, not the pretty-printed view: a JSON value as JSON, text as it is.
+	if (message.bodyType === 'json') return JSON.stringify(message.body) ?? '';
+	return valueText(message.body ?? '');
 }
 
 export interface HeaderChange {

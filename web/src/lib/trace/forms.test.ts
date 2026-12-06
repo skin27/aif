@@ -61,7 +61,7 @@ describe('the sandbox form', () => {
 		const prefill = prefillFrom(message({ incomplete: ['X-Attachment'] }));
 		expect(prefill.headers).toBe('amount: seventy\nretries: 2\nX-Customer: C-42');
 		expect(prefill.headers).not.toContain('***');
-		expect(prefill.body).toContain('"id": "ORD-7"');
+		expect(prefill.body).toBe('{"id":"ORD-7","amount":"seventy"}');
 		expect(prefill.left).toEqual([
 			'Authorization: masked, its value is not known here.',
 			'tags, X-Attachment: left out by the history, cut, or not text.'

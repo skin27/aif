@@ -107,31 +107,38 @@ describe('the trace store', () => {
 		expect(calls.listTraces).toHaveBeenCalledTimes(2);
 	});
 
-	it('selects an execution with its related executions, and lights its path without its replays', async () => {
+	it('selects an execution with its related executions, and lights its path from the answer, without its replays', async () => {
 		const calls = api();
 		const store = new TraceStore('orders', { api: calls, eventSource: fakeEventSources().open });
-		store.start();
-		await vi.waitFor(() => expect(store.loaded).toBe(true));
-		store.select('a');
+		// Whether the list knows it or not: the answer's exec says which execution it is.
+		store.select('unknown');
 		expect(store.selectedLoading).toBe(true);
 		await vi.waitFor(() => expect(store.selected).toBeDefined());
-		expect(calls.getTrace).toHaveBeenCalledWith('orders', 'a', { related: true });
+		expect(calls.getTrace).toHaveBeenCalledWith('orders', 'unknown', { related: true });
 		expect(store.path.map((transition) => transition.state)).not.toContain('s20');
-		// One the list does not know (yet) is read alone.
-		store.select('unknown');
-		expect(calls.getTrace).toHaveBeenLastCalledWith('orders', 'unknown', undefined);
+		expect(store.path).toHaveLength(11);
 	});
 
-	it('an execution selected by a link, before the list said what it is, is read again with its related ones once it does', async () => {
-		const reading = deferred<TraceList>();
-		const calls = api({ listTraces: vi.fn(() => reading.promise) });
-		const store = new TraceStore('orders', { api: calls, eventSource: fakeEventSources().open });
-		store.start();
-		store.select('a');
-		await vi.waitFor(() => expect(store.selected).toBeDefined());
-		expect(calls.getTrace).toHaveBeenLastCalledWith('orders', 'a', undefined);
-		reading.resolve(list());
-		await vi.waitFor(() => expect(calls.getTrace).toHaveBeenLastCalledWith('orders', 'a', { related: true }));
+	it('keeps the messages of the few dozen states opened last, and forgets all when asked, also one on its way', async () => {
+		const reading = deferred<Awaited<ReturnType<TraceApi['getTraceState']>>>();
+		const value = { state: 's', transition: failedOrder().transitions[0]!, message: message() };
+		const getTraceState = vi.fn(async (_id: string, _trace: string, state: string) => (state === 'slow' ? reading.promise : { ...value, state }));
+		const store = new TraceStore('orders', { api: api({ getTraceState }), eventSource: fakeEventSources().open, mostStates: 3 });
+		for (const state of ['a', 'b', 'c']) await store.loadState('t', state);
+		// Opening a again makes it the newest: d lets b go, not a.
+		await store.loadState('t', 'a');
+		await store.loadState('t', 'd');
+		expect(store.keptStates).toBe(3);
+		expect(store.stateOf('t', 'b')).toBeUndefined();
+		expect(store.stateOf('t', 'a')?.value?.state).toBe('a');
+
+		const slow = store.loadState('t', 'slow');
+		store.forgetStates();
+		expect(store.keptStates).toBe(0);
+		reading.resolve({ ...value, state: 'slow' });
+		await slow;
+		// The answer that arrived after the forget is not kept.
+		expect(store.stateOf('t', 'slow')).toBeUndefined();
 	});
 
 	it('shows an expired execution and a search that did not finish as states, with a retry for the search', async () => {

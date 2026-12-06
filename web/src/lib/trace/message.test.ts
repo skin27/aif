@@ -76,7 +76,8 @@ describe('the body of a message', () => {
 	});
 
 	it('is edited from its text only when it is whole text', () => {
-		expect(editableBody(message())).toContain('"amount": "seventy"');
+		expect(editableBody(message())).toBe('{"id":"ORD-7","amount":"seventy"}');
+		expect(editableBody(message({ bodyType: 'string', body: '{"a": 1}' }))).toBe('{"a": 1}');
 		expect(editableBody(message({ bodyType: 'base64', body: 'AA' }))).toBeUndefined();
 		expect(editableBody(message({ incomplete: ['body'] }))).toBeUndefined();
 		expect(editableBody(message({ bodyType: 'string', body: 'abc', truncated: [{ key: 'body', size: 9, kept: 3 }] }))).toBeUndefined();

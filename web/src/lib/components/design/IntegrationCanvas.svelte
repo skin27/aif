@@ -2,7 +2,7 @@
 	import type { EdgeTypes, NodeTypes } from '@xyflow/svelte';
 	import { integrationCanvas } from '#lib/design/graph.ts';
 	import { getDesign } from '#lib/stores/context.ts';
-	import { flowPath } from '#lib/trace/path.ts';
+	import { flowPath, takenFlowLinks } from '#lib/trace/path.ts';
 	import Canvas from './Canvas.svelte';
 	import CanvasState from './CanvasState.svelte';
 	import FlowEdgeView from './FlowEdgeView.svelte';
@@ -25,7 +25,8 @@
 			diagnostics: design.content.diagnostics,
 			changes: design.tracing ? undefined : design.content.changes,
 			selected: design.view.select,
-			lit: design.tracing ? (design.trace?.selected ? flowPath(design.trace.path) : new Map()) : undefined
+			lit: design.tracing ? (design.trace?.selected ? flowPath(design.trace.path) : new Map()) : undefined,
+			taken: design.tracing && design.trace?.selected ? takenFlowLinks(design.trace.path, graph.links) : undefined
 		});
 	});
 </script>

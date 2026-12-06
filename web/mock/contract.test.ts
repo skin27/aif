@@ -2152,13 +2152,23 @@ describe('slice 5: replay', () => {
 		await call('POST', '/__mock/reset');
 		const { failed, step } = await failedOf();
 		const route = `/api/integrations/orders/traces/${failed.id}/replay`;
-		const request = { state: step.state, from: 'ask-price', set: { amount: '70' } };
+		// The failed step again, on its input: its parent state, and the step as `from`.
+		expect(step.parent).toEqual(expect.any(String));
 
+		// Replayed as it was, it may fail the same way, and does.
+		const plain = { state: step.parent, from: 'ask-price' };
+		const plainDry = (await call('POST', route, { ...plain, dryRun: true })).body as { hash: string; item: { warnings?: string[]; step: string } };
+		expect(plainDry.item).toMatchObject({ step: 'ask-price', warnings: ['Replayed as it was, it may fail the same way.'] });
+		const again = (await call('POST', route, { ...plain, dryRun: false, dryRunHash: plainDry.hash })).body as { item: { outcome: string } };
+		expect(again.item.outcome).toBe('failed');
+
+		const request = { state: step.parent, from: 'ask-price', set: { amount: '70' } };
 		const dry = await call('POST', route, { ...request, dryRun: true });
 		expect(dry.status).toBe(200);
 		expect(check(dry.body, 'ReplayReport')).toEqual([]);
-		const report = dry.body as { hash: string; item: { messageId: string; flow: string; step: string; warnings?: string[] } };
+		const report = dry.body as { hash: string; item: { messageId: string; flow: string; step: string; skipped?: string } };
 		expect(report.item).toMatchObject({ messageId: 'ORD-FAIL', flow: 'fulfil', step: 'ask-price' });
+		expect(report.item.skipped).toBeUndefined();
 
 		const without = await call('POST', route, { ...request, dryRun: false });
 		expect(without.status).toBe(409);
@@ -2174,16 +2184,42 @@ describe('slice 5: replay', () => {
 		expect(item).toMatchObject({ outcome: 'completed', traceId: expect.any(String) });
 		const list = (await traces('orders', '?message=ORD-FAIL')).body.traces;
 		expect(list.find((trace) => trace.id === item.traceId)).toMatchObject({ replayed: true, status: 'completed', messageId: 'ORD-FAIL' });
-		const related = (await call('GET', `/api/integrations/orders/traces/${item.traceId}?related=true`)).body as { transitions: Transition[] };
-		expect(related.transitions.some((transition) => transition.status === 'replayed')).toBe(true);
+		const related = (await call('GET', `/api/integrations/orders/traces/${item.traceId}?related=true`)).body as { exec: string; transitions: Transition[] };
+		expect(check(related, 'Trace')).toEqual([]);
 		expect(related.transitions.some((transition) => transition.status === 'failed')).toBe(true);
+		// `exec` names the replay among the executions of its message; it began with `replayed`, entering at ask-price.
+		const own = related.transitions.filter((transition) => transition.exec === related.exec);
+		expect(own[0]).toMatchObject({ status: 'replayed', step: 'ask-price', parent: step.parent });
+		expect(own.map((transition) => transition.step)).toContain('done');
 
-		// Replayed as it was, it fails again.
-		const plain = { state: step.state, from: 'ask-price' };
-		const plainDry = (await call('POST', route, { ...plain, dryRun: true })).body as { hash: string; item: { warnings?: string[] } };
-		expect(plainDry.item.warnings).toContain('Replayed as it was, it may fail the same way.');
-		const again = (await call('POST', route, { ...plain, dryRun: false, dryRunHash: plainDry.hash })).body as { item: { outcome: string } };
-		expect(again.item.outcome).toBe('failed');
+		// Its last execution completed: a dry run now says it is skipped, and a replay runs nothing.
+		const skipped = (await call('POST', route, { ...plain, dryRun: true })).body as { hash: string; item: { skipped?: string } };
+		expect(skipped.item.skipped).toContain('last execution completed');
+		const none = (await call('POST', route, { ...plain, dryRun: false, dryRunHash: skipped.hash })).body as { item: { outcome?: string; traceId?: string } };
+		expect(none.item.outcome).toBeUndefined();
+		expect(none.item.traceId).toBeUndefined();
+	});
+
+	it('without `from` it continues after the step that made the state; the input of a failed step replays whole', async () => {
+		await call('POST', '/__mock/reset');
+		const handled = (await traces('orders', '?status=handled')).body.traces[0]!;
+		const trace = (await call('GET', `/api/integrations/orders/traces/${handled.id}`)).body as { transitions: Transition[] };
+		const failedStep = trace.transitions.find((transition) => transition.status === 'failed')!;
+		const route = `/api/integrations/orders/traces/${handled.id}/replay`;
+		// make-order again, on its input (the state of amount), which the history holds whole.
+		const dry = (await call('POST', route, { state: failedStep.parent, from: 'make-order', dryRun: true })).body as { hash: string; item: { error?: string } };
+		expect(dry.item.error).toBeUndefined();
+		const done = (await call('POST', route, { state: failedStep.parent, from: 'make-order', dryRun: false, dryRunHash: dry.hash })).body as { item: { outcome: string; traceId: string } };
+		expect(done.item.outcome).toBe('completed');
+		const replay = (await call('GET', `/api/integrations/orders/traces/${done.item.traceId}?related=true`)).body as { exec: string; transitions: Transition[] };
+		const own = replay.transitions.filter((transition) => transition.exec === replay.exec).map((transition) => `${transition.step ?? '-'}:${transition.status}`);
+		expect(own).toEqual(['make-order:replayed', 'make-order:completed', 'by-amount:routed', 'to-fulfil:completed', '-:exchange.completed']);
+		// What it put on the queue went on in fulfil, another execution of the message.
+		expect(replay.transitions.some((transition) => transition.flow === 'fulfil' && transition.step === 'done')).toBe(true);
+
+		// Without `from`: after the step that made the state (amount), so make-order runs next.
+		const after = (await call('POST', route, { state: failedStep.parent, dryRun: true })).body as { item: { step: string; after: boolean; skipped?: string } };
+		expect(after.item).toMatchObject({ step: 'amount', after: true });
 	});
 
 	it('a state with a value left out: the dry run says why, the replay is 422 incomplete', async () => {
@@ -2289,7 +2325,7 @@ describe('slice 5: shares and replays proposed by the assistant', () => {
 		expect(shared.body).toMatchObject({
 			role: 'share',
 			text: 'Shared the input of orders/fulfil/ask-price',
-			share: { integration: 'orders', traceId: failed.id, state: step.parent, flow: 'fulfil', step: 'next' }
+			share: { integration: 'orders', traceId: failed.id, state: step.parent, side: 'parent', flow: 'fulfil', step: 'ask-price', message: expect.any(Object) }
 		});
 		const detail = (await call('GET', `/api/chat/sessions/${id}`)).body as { messages: { role: string }[] };
 		expect(check(detail, 'ChatSessionDetail')).toEqual([]);
@@ -2302,6 +2338,14 @@ describe('slice 5: shares and replays proposed by the assistant', () => {
 		const token = await makeToken({}, ['operator']);
 		const byToken = await callWith({ token: token.token }, 'POST', `/api/chat/sessions/${id}/shares`, { integration: 'orders', traceId: failed.id, state: step.state });
 		expect(byToken.status).toBe(403);
+
+		// An admin without access to payloads reads the conversation: what was shared, not the message.
+		const admin = await signIn('ada', 'admin', 'Ada');
+		const read = (await callWith({ cookie: admin }, 'GET', `/api/chat/sessions/${id}`)).body as { messages: { role: string; share?: object }[] };
+		expect(check(read, 'ChatSessionDetail')).toEqual([]);
+		const shareRead = read.messages.find((message) => message.role === 'share')?.share;
+		expect(shareRead).toMatchObject({ side: 'parent', state: step.parent });
+		expect(shareRead).not.toHaveProperty('message');
 	});
 
 	it('"replay the failed order": a change request of kind replay with its dry run; approved, it replays', async () => {
@@ -2314,6 +2358,13 @@ describe('slice 5: shares and replays proposed by the assistant', () => {
 		const created = proposal.events.find((event) => event.event === 'change.created')?.data.change as { id: string; payloadHash: string; replay: object; review: { dryRun: object } };
 		expect(check(created, 'ChangeRequest')).toEqual([]);
 		expect(created).toMatchObject({ kind: 'replay', replay: { set: { amount: '70' }, from: 'ask-price' }, review: { dryRun: { messageId: 'ORD-FAIL', flow: 'fulfil' } } });
+
+		// A reader without access to payloads sees the names it sets, not the values.
+		const viewer = await signIn('vic', 'viewer', 'Vic');
+		const seen = (await callWith({ cookie: viewer }, 'GET', `/api/changes/${created.id}`)).body;
+		expect(check(seen, 'ChangeRequest')).toEqual([]);
+		expect(seen).toMatchObject({ replay: { set: { amount: '***' } } });
+		await call('POST', '/__mock/auth', { mode: 'open' });
 
 		const approved = await call('POST', `/api/changes/${created.id}/approve`, { payloadHash: created.payloadHash });
 		expect(approved.status).toBe(200);

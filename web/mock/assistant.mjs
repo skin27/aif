@@ -138,8 +138,26 @@ export function createAssistant(env) {
 		return { ...rest };
 	}
 
-	function detailOut(session) {
-		return { ...sessionOut(session), messages: session.messages.map((message) => structuredClone(message)) };
+	/** A conversation with its messages; a shared message only for a reader with access to payloads. */
+	function detailOut(session, identity) {
+		const messages = session.messages.map((message) => {
+			const copy = structuredClone(message);
+			if (copy.share && !identity?.payloads) delete copy.share.message;
+			return copy;
+		});
+		return { ...sessionOut(session), messages };
+	}
+
+	/** A change request as `reader` may see it: the values a replay sets read *** without access to payloads. */
+	function forReader(change, reader) {
+		if (!change.replay?.set || reader?.payloads) return change;
+		const set = Object.fromEntries(Object.keys(change.replay.set).map((name) => [name, '***']));
+		return { ...change, replay: { ...change.replay, set } };
+	}
+
+	/** Tells every page of `change.updated`, each as its user may see it. */
+	function changeUpdated(change) {
+		broadcast('change.updated', (identity) => forReader(changeSummary(change), identity));
 	}
 
 	/** Tells every page whose user may read it that a conversation changed. */
@@ -201,7 +219,7 @@ export function createAssistant(env) {
 		if (fields.replicas !== undefined) change.replicas = fields.replicas;
 		if (fields.replay !== undefined) change.replay = fields.replay;
 		changes.set(change.id, { change, assumed });
-		broadcast('change.updated', changeSummary(change));
+		changeUpdated(change);
 		return change;
 	}
 
@@ -272,7 +290,7 @@ export function createAssistant(env) {
 		if (outcome) change.outcome = outcome;
 		// The note first: a page that hears of the decision finds it stored.
 		if (change.sessionId) note(change.sessionId, noteText);
-		broadcast('change.updated', changeSummary(change));
+		changeUpdated(change);
 	}
 
 	function execute(entry, by) {
@@ -334,13 +352,13 @@ export function createAssistant(env) {
 				.filter((change) => (!status || change.status === status) && (!integration || change.integration === integration))
 				.sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : a.id < b.id ? 1 : -1))
 				.slice(0, 200)
-				.map(changeSummary);
+				.map((change) => forReader(changeSummary(change), request.identity));
 			return json(response, 200, { changes: list });
 		}
 		const entry = id ? changes.get(id) : undefined;
 		if (!entry) return problem(response, 404, 'Change request not found', `There is no change request "${id}".`);
 		const { change } = entry;
-		if (parts.length === 2 && method === 'GET') return json(response, 200, change);
+		if (parts.length === 2 && method === 'GET') return json(response, 200, forReader(change, request.identity));
 		if (parts.length !== 3 || method !== 'POST' || (action !== 'approve' && action !== 'reject')) {
 			return problem(response, 404, 'Not found', `No route for ${method} ${url.pathname}.`);
 		}
@@ -369,7 +387,7 @@ export function createAssistant(env) {
 			}
 			const why = body.reason?.trim();
 			decide(entry, 'rejected', why ? `Rejected: ${why}` : 'Rejected.', `Rejected: ${change.title}.${why ? ` Reason: ${why}` : ''} Rejected by ${by.name}.`, by);
-			return json(response, 200, change);
+			return json(response, 200, forReader(change, request.identity));
 		}
 
 		if (typeof body.payloadHash !== 'string') return problem(response, 400, 'Invalid request', 'payloadHash is required.');
@@ -394,7 +412,7 @@ export function createAssistant(env) {
 				: `Approved, but it failed: ${change.title}. ${done.outcome} Approved by ${by.name}.`,
 			by
 		);
-		return json(response, 200, change);
+		return json(response, 200, forReader(change, request.identity));
 	}
 
 	// --- the scripted turn ---------------------------------------------------
@@ -423,6 +441,7 @@ export function createAssistant(env) {
 		const pause = (ms) => (turn.connected ? sleep(ms) : Promise.resolve());
 		async function emit(event, data, split = false) {
 			if (!turn.connected || turn.cancelled) return;
+			if (event === 'change.created' && data.change) data = { ...data, change: forReader(data.change, request.identity) };
 			if (turn.sent >= turn.dropAfter) {
 				turn.connected = false;
 				response.destroy();
@@ -595,7 +614,10 @@ export function createAssistant(env) {
 				ok: true,
 				summary: `Read ${execution.messageId}: failed at ${execution.failedAt}`
 			});
-			const replay = { traceId: execution.id, state: transition.state, from: transition.step, set: { amount: '70' } };
+			// The failed step again, on its input: its parent state, and the step as `from`.
+			const replay = transition.parent
+				? { traceId: execution.id, state: transition.parent, from: transition.step, set: { amount: '70' } }
+				: { traceId: execution.id, state: transition.state, set: { amount: '70' } };
 			const dryRun = env.traces.dryRunFor(orders, replay);
 			if (!dryRun) {
 				await say('The execution can no longer be read: its history dropped it, or its instance is gone.');
@@ -1071,7 +1093,7 @@ export function createAssistant(env) {
 		const owns = session.kind === 'user' && session.owner?.id === me.id;
 
 		if (parts.length === 3) {
-			if (method === 'GET') return json(response, 200, detailOut(session));
+			if (method === 'GET') return json(response, 200, detailOut(session, identity));
 			if (method === 'DELETE') {
 				if (!owns && !(session.kind === 'sentinel' && isAdmin(identity))) {
 					return access.forbidden(response, session.kind === 'sentinel' ? 'needs the role admin to delete a run of the sentinel' : 'only its owner deletes a conversation');
@@ -1111,8 +1133,9 @@ export function createAssistant(env) {
 			if (!chosen?.message) {
 				return problem(response, 404, 'Nothing to share', side === 'parent' ? 'The state has no input that can be read.' : 'The state has no message.');
 			}
-			const transition = chosen.transition ?? read.body.transition;
-			const share = { integration: item.id, traceId: body.traceId, state: chosen.state, message: chosen.message };
+			// Named by the step that was opened: its input (parent) or its output (state).
+			const transition = read.body.transition;
+			const share = { integration: item.id, traceId: body.traceId, state: chosen.state, side, message: chosen.message };
 			if (transition?.flow) share.flow = transition.flow;
 			if (transition?.step) share.step = transition.step;
 			// A step's input is named by the step it entered.

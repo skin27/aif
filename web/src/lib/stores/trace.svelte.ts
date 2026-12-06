@@ -57,6 +57,8 @@ export interface TraceStoreOptions {
 	/** The first and the longest wait before a stream that gave up is opened again, in milliseconds. */
 	retry?: { first: number; longest: number };
 	now?: () => Date;
+	/** How many messages read at states are kept, the newest first. */
+	mostStates?: number;
 }
 
 /** A message read at a state: on its way, there, or why not. */
@@ -130,8 +132,9 @@ export class TraceStore {
 	#selectGeneration = 0;
 	#gaps = 0;
 	#closed = false;
-	/** Whether the selected execution was read with its related executions. */
-	#selectedRelated = false;
+	/** Raised whenever the messages read are forgotten: a read on its way then writes nothing. */
+	#stateGeneration = 0;
+	readonly #mostStates: number;
 
 	/** The executions of the list, without its gaps. */
 	readonly traces: TraceSummary[] = $derived(
@@ -144,7 +147,7 @@ export class TraceStore {
 		this.selectedId === undefined ? undefined : this.traces.find((trace) => trace.id === this.selectedId)
 	);
 	/** The transitions that light the path of the selected execution (its replays left out). */
-	readonly path = $derived(this.selected ? pathTransitions(this.selected, this.selectedSummary?.replayed === true) : []);
+	readonly path = $derived(this.selected ? pathTransitions(this.selected) : []);
 
 	constructor(id: string, options: TraceStoreOptions) {
 		this.id = id;
@@ -153,6 +156,7 @@ export class TraceStore {
 		this.#limit = options.limit ?? 100;
 		this.#retry = options.retry ?? { first: 1000, longest: 15_000 };
 		this.#now = options.now ?? (() => new Date());
+		this.#mostStates = options.mostStates ?? 40;
 	}
 
 	/** Starts following: the stream first, then the list. */
@@ -202,9 +206,6 @@ export class TraceStore {
 			this.complete = answer.complete;
 			this.loaded = true;
 			this.listProblem = undefined;
-			// Selected before the list said what it is (a link): read it again with the flows it reached.
-			const summary = this.selectedSummary;
-			if (summary && !summary.replayed && !this.#selectedRelated && this.selected && !this.selectedLoading) void this.#loadSelected(summary.id);
 		} catch (error) {
 			if (generation !== this.#listGeneration || this.#closed) return;
 			this.listProblem = traceProblemOf(problemOf(error, 'The executions cannot be read'));
@@ -236,12 +237,10 @@ export class TraceStore {
 		const generation = ++this.#selectGeneration;
 		this.selectedLoading = true;
 		this.selectedProblem = undefined;
-		// The flows it reached are other executions of its message; a replay is shown alone.
-		const summary = this.traces.find((trace) => trace.id === traceId);
-		const related = summary !== undefined && summary.replayed !== true;
-		this.#selectedRelated = related;
+		// With every execution of its message: the answer's `exec` says which is this one,
+		// and the path keeps those linked to it (see pathTransitions).
 		try {
-			const trace = await this.#api.getTrace(this.id, traceId, related ? { related: true } : undefined);
+			const trace = await this.#api.getTrace(this.id, traceId, { related: true });
 			if (generation !== this.#selectGeneration || this.#closed) return;
 			this.selected = trace;
 		} catch (error) {
@@ -257,25 +256,55 @@ export class TraceStore {
 		return this.#states.get(stateKey(traceId, stateId));
 	}
 
-	/** Reads the message at a state (and at its parent), once; again after a problem that may pass. */
+	/**
+	 * Reads the message at a state (and at its parent), once; again when
+	 * asked. The messages read are kept for the few dozen states opened last
+	 * (they hold payloads: not more than the page needs), the one asked for
+	 * becoming the newest.
+	 */
 	async loadState(traceId: string, stateId: string, again = false): Promise<void> {
 		const key = stateKey(traceId, stateId);
 		const known = this.#states.get(key);
-		// Read once: again only when asked (a retry, or after a replay).
-		if (known?.loading || (known && !again)) return;
-		this.#states.set(key, { loading: true });
+		if (known?.loading) return;
+		if (known && !again) {
+			// Opened again: the newest of the cache.
+			this.#states.delete(key);
+			this.#states.set(key, known);
+			return;
+		}
+		const generation = this.#stateGeneration;
+		this.#keep(key, { loading: true });
 		try {
 			const value = await this.#api.getTraceState(this.id, traceId, stateId, { parent: true });
-			if (this.#closed) return;
-			this.#states.set(key, { loading: false, value });
+			if (this.#closed || generation !== this.#stateGeneration) return;
+			this.#keep(key, { loading: false, value });
 		} catch (error) {
-			if (this.#closed) return;
-			this.#states.set(key, { loading: false, problem: traceProblemOf(problemOf(error, 'The message cannot be read'), 'message') });
+			if (this.#closed || generation !== this.#stateGeneration) return;
+			this.#keep(key, { loading: false, problem: traceProblemOf(problemOf(error, 'The message cannot be read'), 'message') });
 		}
 	}
 
-	/** Forgets the messages read: after a change of who may read them. */
+	/** Keeps an entry as the newest, and lets the oldest go beyond the bound. */
+	#keep(key: string, entry: StateEntry): void {
+		this.#states.delete(key);
+		this.#states.set(key, entry);
+		for (const oldest of this.#states.keys()) {
+			if (this.#states.size <= this.#mostStates) break;
+			if (oldest !== key) this.#states.delete(oldest);
+		}
+	}
+
+	/** How many messages are kept now. */
+	get keptStates(): number {
+		return this.#states.size;
+	}
+
+	/**
+	 * Forgets every message read, and what is on its way: when the page loses
+	 * access to payloads, or leaves the integration.
+	 */
 	forgetStates(): void {
+		this.#stateGeneration++;
 		this.#states.clear();
 	}
 
@@ -332,5 +361,6 @@ export class TraceStore {
 	close(): void {
 		this.#closed = true;
 		this.stop();
+		this.forgetStates();
 	}
 }

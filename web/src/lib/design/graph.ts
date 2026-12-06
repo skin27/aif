@@ -18,7 +18,7 @@ import type {
 	StepNode
 } from '../api/types.ts';
 import { formatDuration } from '../trace/list.ts';
-import { litSentence, type LitNode } from '../trace/path.ts';
+import { flowLinkKey, litSentence, type LitNode } from '../trace/path.ts';
 import type { Route } from './layout.ts';
 
 /** How a node differs from the base version of a draft. */
@@ -64,7 +64,7 @@ export interface StepEdgeData extends Record<string, unknown> {
 	short?: string;
 	/** Where the layout routed the edge. */
 	route?: Route;
-	/** In Trace mode: the execution went along it (both its ends are lit). */
+	/** In Trace mode: the execution took this link (a transition came along it). */
 	lit?: boolean;
 }
 
@@ -159,6 +159,8 @@ export interface IntegrationCanvasInput {
 	selected?: string;
 	/** In Trace mode: the flows the selected execution went through (empty when none is selected). */
 	lit?: ReadonlyMap<string, LitNode>;
+	/** In Trace mode: the message paths the execution took, by `flowLinkKey`. */
+	taken?: ReadonlySet<string>;
 }
 
 /** The integration canvas: one node per flow, one edge per message path between flows. */
@@ -168,7 +170,8 @@ export function integrationCanvas({
 	diagnostics = [],
 	changes,
 	selected,
-	lit
+	lit,
+	taken
 }: IntegrationCanvasInput): { nodes: FlowCanvasNode[]; edges: FlowCanvasEdge[] } {
 	const live = new Map(flows.map((flow) => [flow.id, flow]));
 	const ids = new Set(graph.flows.map((flow) => flow.id));
@@ -212,7 +215,7 @@ export function integrationCanvas({
 				type: 'flowlink',
 				source: link.from,
 				target: link.to,
-				data: { kind: link.kind, uri, step: link.step, ...(lit?.has(link.from) && lit.has(link.to) ? { lit: true } : {}) },
+				data: { kind: link.kind, uri, step: link.step, ...(taken?.has(flowLinkKey(link.from, link.step, link.to)) ? { lit: true } : {}) },
 				label: flowEdgeWords(link.kind, uri),
 				markerEnd: ARROW,
 				deletable: false,
@@ -245,6 +248,8 @@ export interface FlowCanvasInput {
 	selected?: string;
 	/** In Trace mode: the steps the selected execution went through (empty when none is selected). */
 	lit?: ReadonlyMap<string, LitNode>;
+	/** In Trace mode: the links the execution took, by edge id (`step->target#index`). */
+	taken?: ReadonlySet<string>;
 }
 
 /** The flow canvas: one node per step, one edge per link between steps. */
@@ -253,7 +258,8 @@ export function flowCanvas({
 	diagnostics = [],
 	changes,
 	selected,
-	lit
+	lit,
+	taken
 }: FlowCanvasInput): { nodes: StepCanvasNode[]; edges: StepCanvasEdge[] } {
 	const flowAdded = changes?.flowsAdded.includes(flow.id) ?? false;
 	const stepChanges = new Map(
@@ -299,7 +305,7 @@ export function flowCanvas({
 		step.links.forEach((link, index) => {
 			if (!ids.has(link.target)) return;
 			const data: StepEdgeData = { kind: link.kind };
-			if (lit?.has(step.id) && lit.has(link.target)) data.lit = true;
+			if (taken?.has(`${step.id}->${link.target}#${index}`)) data.lit = true;
 			if (link.rule) data.rule = link.rule;
 			if (link.expression) {
 				data.condition = link.language ? `${link.language} ${link.expression}` : link.expression;

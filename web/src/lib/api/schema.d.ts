@@ -437,7 +437,7 @@ export interface paths {
         put?: never;
         /**
          * Replays the message of the trace from one of its states, on the instance that holds it: the message is put together as it was there and continues its flow, after the step that made the state or at `from`. With `dryRun: true` it plans and reports, and replays nothing. A replay that is not a dry run must send the `dryRunHash` of a dry run of the same request, made by the same user less than 10 minutes before (409 with `code: no-dry-run` otherwise): a person always sees the dry run first.
-         * @description Corrections (`set`, `unset`, `body`) change the message before it continues; a request with any of them needs access to payloads too (the corrections are made by someone who read the message). A state whose message has `incomplete` keys (values the history did not store) cannot be replayed: the dry run says so in its item's `error`, and the replay is refused with 422 and `code: incomplete`. The replay runs in the runtime as DIF's replay does: it is a new execution of the same `Message-Id`, whose first transition is `replayed`, so the trace with `related=true` then shows both. Each replay and each dry run is audited, without the values of the corrections.
+         * @description Corrections (`set`, `unset`, `body`) change the message before it continues; a request with any of them needs access to payloads too (the corrections are made by someone who read the message). A state whose message has `incomplete` keys (values the history did not store) cannot be replayed: the dry run says so in its item's `error`, and the replay is refused with 422 and `code: incomplete`. A message whose last execution completed (or whose replay completed) is not replayed again: the dry run's item says so in `skipped`, and a client offers no replay after such a dry run. The replay runs in the runtime as DIF's replay does: it is a new execution of the same `Message-Id`, whose first transition is `replayed`, so the trace with `related=true` then shows both. Each replay and each dry run is audited, without the values of the corrections.
          */
         post: operations["replayTrace"];
         delete?: never;
@@ -1925,6 +1925,8 @@ export interface components {
         };
         Trace: {
             id: components["schemas"]["TraceIdValue"];
+            /** @description The execution `id` names: the state that began it, as `TraceTransition.exec` gives it. With `related=true` the transitions of this execution are those with this `exec`; the others belong to other executions of the message, each with its own. */
+            exec: string;
             instance: string;
             messageId: string;
             /** @description Absent while it has not ended. */
@@ -1977,7 +1979,7 @@ export interface components {
         ReplayRequest: {
             /** @description A state id of the trace; the message is put together as it was there. */
             state: string;
-            /** @description The step it enters at, with the message as it was before that step; absent, it continues after the step that made `state`. */
+            /** @description The step it enters at, with the message as it was at `state` (not as it was before that step); absent, it continues after the step that made `state`. To run a step again on its input, send the step's parent state as `state` and the step as `from`. */
             from?: string;
             /** @description With `from`, continue after that step instead. */
             after?: boolean;
@@ -2093,16 +2095,22 @@ export interface components {
              */
             side: "state" | "parent";
         };
-        /** @description What a `share` message of a conversation holds. */
+        /** @description What a `share` message of a conversation holds. `message` is in the answer only for a reader with access to payloads; anyone else who may read the conversation (an admin reading another user's) sees what was shared, not the message. */
         PayloadShare: {
             integration: components["schemas"]["IntegrationId"];
             traceId: components["schemas"]["TraceIdValue"];
+            /** @description The state whose message was shared (the parent's, for `side` `parent`). */
             state: string;
+            /**
+             * @description `state`: a step's output. `parent`: a step's input.
+             * @enum {string}
+             */
+            side: "state" | "parent";
             flow?: string;
             step?: string;
-            message: components["schemas"]["TraceMessage"];
+            message?: components["schemas"]["TraceMessage"];
         };
-        /** @description For a change request of kind `replay`, what would be replayed. */
+        /** @description For a change request of kind `replay`, what would be replayed. For a reader without access to payloads, the values of `set` read `***` (they may come from a payload): the names are shown, the values not. */
         ReplayChange: {
             traceId: components["schemas"]["TraceIdValue"];
             state: string;

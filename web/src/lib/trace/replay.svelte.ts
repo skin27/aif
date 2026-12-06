@@ -32,8 +32,15 @@ export const MOST_HEADERS = 50;
 export const MOST_BODY_BYTES = 4 * 1024 * 1024;
 /** How long the Factory waits for the outcome of a replay, in milliseconds. */
 export const REPLAY_WAIT_MS = 30_000;
-/** Headers that are never set by a correction. */
-const RESERVED = new Set(['message-id']);
+/**
+ * Whether a name is the message's id or its metadata, which a correction
+ * neither sets nor removes: `Message-Id`, and DIF's own keys (`dif.` or
+ * `dif-` first).
+ */
+export function isMetadata(name: string): boolean {
+	const lower = name.trim().toLowerCase();
+	return lower === 'message-id' || lower.startsWith('dif.') || lower.startsWith('dif-');
+}
 
 export interface ReplayErrors {
 	/** Per header row key. */
@@ -72,11 +79,15 @@ export interface ReplayFlowOptions {
 	traceId: string;
 	/** The state the message is put together from. */
 	state: string;
-	/** The step it enters at, with the message as it was before that step; absent, it continues after the step that made `state`. */
+	/**
+	 * The step it enters at, with the message as it was at `state`; absent,
+	 * it continues after the step that made `state`. To run a step again on
+	 * its input: its parent state as `state`, the step as `from`.
+	 */
 	from?: string;
 	/** Edit and replay: corrections may be made. Plain Replay makes none. */
 	edit?: boolean;
-	/** The message the corrections start from: the step's input. */
+	/** The message at `state`, which the corrections start from: the step's input. */
 	input?: TraceMessage;
 }
 
@@ -186,15 +197,21 @@ export class ReplayFlow {
 	get errors(): ReplayErrors {
 		const errors: ReplayErrors = { headers: new Map() };
 		const names = new Map<string, number>();
+		const removed = new Set(this.headers.filter((row) => row.remove).map((row) => row.name.trim().toLowerCase()));
+		const set = this.corrections.set ?? {};
 		for (const row of this.headers) {
 			const name = row.name.trim();
-			if (row.remove) continue;
+			if (row.remove) {
+				if (isMetadata(name)) errors.headers.set(row.key, `${name} is the message's id or metadata: a correction does not remove it.`);
+				continue;
+			}
 			if (!name) {
 				if (row.value !== '') errors.headers.set(row.key, 'A header needs a name.');
 				continue;
 			}
-			if (RESERVED.has(name.toLowerCase())) errors.headers.set(row.key, `${name} cannot be set by a correction.`);
+			if (isMetadata(name)) errors.headers.set(row.key, `${name} is the message's id or metadata: a correction does not set it.`);
 			else if (row.value === MASKED) errors.headers.set(row.key, `${MASKED} is not a value: type the real value, or remove the header.`);
+			else if (removed.has(name.toLowerCase()) && name in set) errors.headers.set(row.key, `${name} is removed above and set here: keep one of the two.`);
 			else if (names.has(name.toLowerCase())) errors.headers.set(row.key, `${name} is listed twice.`);
 			else if (row.value.length > 65_536) errors.headers.set(row.key, 'A value is at most 64 KiB.');
 			names.set(name.toLowerCase(), row.key);
@@ -233,7 +250,18 @@ export class ReplayFlow {
 	 * was made, and it did not say the message cannot be replayed.
 	 */
 	get canConfirm(): boolean {
-		return this.planFresh && !this.plan!.report.item.error && this.phase === 'planned';
+		const item = this.plan?.report.item;
+		return this.planFresh && !item?.error && !item?.skipped && this.phase === 'planned';
+	}
+
+	/** Why the replay is not offered after the dry run shown, when it is not; `undefined` when it is. */
+	get refusal(): string | undefined {
+		const item = this.plan?.report.item;
+		if (!item) return 'Make the dry run first.';
+		if (!this.planFresh) return 'The corrections changed after the dry run: make it again.';
+		if (item.error) return `It cannot be replayed: ${item.error}`;
+		if (item.skipped) return `It is not replayed: ${item.skipped}`;
+		return undefined;
 	}
 
 	/** Makes the dry run of the request as it is now. */

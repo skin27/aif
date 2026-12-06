@@ -195,20 +195,65 @@ test.describe('replay', () => {
 		await expect(stepNode(page, 'done')).toHaveAttribute('data-lit', 'ok');
 	});
 
-	test('a plain replay warns that it may fail the same way; one that cannot be replayed says why', async ({ page, request }) => {
+	test('a plain replay runs the step again on its input; one that cannot be, or need not be, replayed says why and offers no replay', async ({ page, request }) => {
 		const id = await failedId(request);
 		await openTrace(page, `/i/orders/f/fulfil?mode=trace&trace=${encodeURIComponent(id)}&step=ask-price`);
 		await page.getByTestId('replay').click();
 		const replay = page.getByTestId('replay-panel');
+		await expect(replay.getByTestId('replay-what')).toContainText('It runs step ask-price again on its input');
 		await replay.getByTestId('replay-dry-run').click();
 		await expect(replay.getByTestId('replay-warnings')).toContainText('may fail the same way');
+		await expect(replay.getByTestId('replay-confirm')).toBeVisible();
 
+		// The handled order's failed step replays from its whole input, which the history holds.
 		const handled = (await executions(request)).find((trace) => trace.status === 'handled')!;
 		await openTrace(page, `/i/orders/f/intake?mode=trace&trace=${encodeURIComponent(handled.id)}&step=make-order`);
 		await page.getByTestId('replay').click();
 		await page.getByTestId('replay-dry-run').click();
+		await expect(page.getByTestId('replay-entry')).toHaveText('It enters flow intake at step make-order.');
+		await page.getByTestId('replay-confirm').click();
+		await expect(page.getByTestId('replay-outcome')).toContainText('Replayed: it completed');
+
+		// The error route's step: its input is the failed state, with a value the history did not store.
+		await openTrace(page, `/i/orders/f/intake?mode=trace&trace=${encodeURIComponent(handled.id)}&step=retry`);
+		await page.getByTestId('replay').click();
+		await page.getByTestId('replay-dry-run').click();
 		await expect(page.getByTestId('replay-error')).toContainText('values the history did not store: X-Attachment');
-		await expect(page.getByTestId('replay-confirm')).toHaveAttribute('aria-disabled', 'true');
+		await expect(page.getByTestId('replay-not-offered')).toContainText('It cannot be replayed');
+		await expect(page.getByTestId('replay-confirm')).toHaveCount(0);
+
+		// An order whose last execution completed is not replayed again.
+		const done = (await executions(request)).find((trace) => trace.flow === 'fulfil' && trace.status === 'completed' && !trace.replayed)!;
+		await openTrace(page, `/i/orders/f/fulfil?mode=trace&trace=${encodeURIComponent(done.id)}&step=done`);
+		await page.getByTestId('replay').click();
+		await page.getByTestId('replay-dry-run').click();
+		await expect(page.getByTestId('replay-skipped')).toContainText('its last execution completed');
+		await expect(page.getByTestId('replay-not-offered')).toContainText('It is not replayed');
+		await expect(page.getByTestId('replay-confirm')).toHaveCount(0);
+	});
+
+	test('the canvas keeps its zoom when the dock is toggled; it refits only when the inspector opens or closes', async ({ page, request }) => {
+		await page.goto('/i/orders/f/intake');
+		const canvas = await canvasReady(page, 'flow');
+		const viewport = canvas.locator('.svelte-flow__viewport');
+		await canvas.getByRole('button', { name: /zoom in/i }).click();
+		await canvas.getByRole('button', { name: /zoom in/i }).click();
+		await page.waitForTimeout(400);
+		const zoomed = await viewport.getAttribute('style');
+		await dock(page).getByTestId('dock-toggle').click();
+		await page.waitForTimeout(600);
+		expect(await viewport.getAttribute('style')).toBe(zoomed);
+		await dock(page).getByTestId('dock-toggle').click();
+		await page.waitForTimeout(600);
+		expect(await viewport.getAttribute('style')).toBe(zoomed);
+
+		const id = await failedId(request);
+		await openTrace(page, `/i/orders/f/fulfil?mode=trace&trace=${encodeURIComponent(id)}`);
+		const before = await page.locator('[data-testid="flow-canvas"] .svelte-flow__viewport').getAttribute('style');
+		await stepNode(page, 'ask-price').click();
+		await expect(page.getByTestId('inspector')).toBeVisible();
+		await expect(stepNode(page, 'ask-price')).toBeInViewport();
+		await expect.poll(() => page.locator('[data-testid="flow-canvas"] .svelte-flow__viewport').getAttribute('style')).not.toBe(before);
 	});
 
 	test('approve a replay the assistant proposed: its card shows the replay and the dry run', async ({ page }) => {
@@ -351,6 +396,7 @@ test.describe('the sandbox, sharing and tracing', () => {
 		await expect(shared).toHaveCount(1);
 		const view = shared.getByTestId('share-view');
 		await expect(view.getByTestId('share-text')).toHaveText('Shared the input of orders/fulfil/ask-price');
+		await expect(view.getByTestId('share-where')).toHaveAttribute('data-side', 'parent');
 		await expect(view.getByTestId('share-message')).toBeHidden();
 		await view.locator('summary').click();
 		await expect(view.getByTestId('share-message').getByTestId('header-masked')).toBeVisible();
@@ -373,6 +419,9 @@ test.describe('the sandbox, sharing and tracing', () => {
 
 		await page.getByTestId('mode-trace').click();
 		await expect(panel(page).getByTestId('trace-empty')).toContainText('its trace profile is off');
+		// The profile explains the instance without a history: it is not "did not answer".
+		await expect(panel(page).getByTestId('trace-profile-note')).toContainText('Tracing is off');
+		await expect(panel(page).getByTestId('trace-silent')).toHaveCount(0);
 	});
 });
 

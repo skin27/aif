@@ -206,28 +206,23 @@ export function createTraces(env) {
 		}
 
 		const fulfil = begin(item, d, instance, messageId, 'fulfil', clock);
-		made.push(fulfilRun(d, fulfil, into, msg, amount, auth, body, false));
+		made.push(fulfilRun(d, fulfil, into, msg, amount, auth, body));
 		return made;
 	}
 
-	/** The run of fulfil from its queue (or, for a replay, from ask-price): price, then the log. */
-	function fulfilRun(d, run, parent, msg, amount, auth, body, replayFrom) {
+	/** The run of fulfil from its queue: price, then the log. */
+	function fulfilRun(d, run, parent, msg, amount, auth, body) {
 		const number = typeof amount === 'number' ? amount : Number(amount);
-		let next = parent;
-		if (replayFrom) {
-			next = run.at('fulfil', 'ask-price', 'replayed', msg, { parent });
-		} else {
-			next = run.at('fulfil', 'next', 'received', msg, { parent });
-		}
+		const next = run.at('fulfil', 'next', 'received', msg, { parent });
 		const into = run.at('price', 'in', 'received', msg, { parent: next });
 		if (!Number.isFinite(number)) {
 			const error = `jq: .amount: ${JSON.stringify(String(amount))} is not a number`;
-			const total = run.at('price', 'total', 'failed', msg, { parent: into, durationMs: 1.8, error });
+			run.at('price', 'total', 'failed', msg, { parent: into, durationMs: 1.8, error });
 			const ask = run.at('fulfil', 'ask-price', 'failed', msg, { parent: next, durationMs: 3.4, error: `flowlink price: step total: ${error}` });
 			return end(d, run.execution, 'fulfil', 'failed', ask, 'fulfil/ask-price', `flowlink price: step total: ${error}`);
 		}
 		const priced = message({ ...auth, amount: String(amount) }, { ...body, total: Number(number.toFixed(2)) }, 'json');
-		const total = run.at('price', 'total', 'completed', priced, { parent: into, durationMs: 1.2 });
+		run.at('price', 'total', 'completed', priced, { parent: into, durationMs: 1.2 });
 		const ask = run.at('fulfil', 'ask-price', 'completed', priced, { parent: next, durationMs: 2.6 });
 		const done = run.at('fulfil', 'done', 'completed', priced, { parent: ask, durationMs: 0.8 });
 		return end(d, run.execution, 'fulfil', 'completed', done);
@@ -384,6 +379,7 @@ export function createTraces(env) {
 		const transitions = related ? relatedOf(item, execution) : execution.transitions;
 		const out = {
 			id: execution.id,
+			exec: execution.first,
 			instance: execution.instance,
 			messageId: execution.messageId,
 			transitions: transitions.map((transition) => ({ ...transition })),
@@ -550,53 +546,143 @@ export function createTraces(env) {
 		if (!corrected && execution.status === 'failed') warnings.push('Replayed as it was, it may fail the same way.');
 		if (warnings.length > 0) out.warnings = warnings;
 		if (entry.message.incomplete.length > 0) out.error = `values the history did not store: ${entry.message.incomplete.join(', ')}`;
-		else if (!corrected && execution.status === 'completed' && !request.from) out.skipped = 'It completed already: a replay processes the message again.';
+		else if (lastOf(item, execution)?.status === 'completed') {
+			// As DIF does without force: a message whose last execution (or replay) completed is done.
+			out.skipped = 'its last execution completed: the message is not replayed again';
+		}
 		return out;
 	}
 
-	/** Runs the replay: a new execution of the same message, whose first transition is `replayed`. */
+	/** The last execution of the message of `execution` on its instance, replays included. */
+	function lastOf(item, execution) {
+		const d = dataOf(item);
+		const order = (candidate) => Number(candidate.first.slice(1));
+		return d.executions
+			.filter((other) => other.instance === execution.instance && other.messageId === execution.messageId && !other.expired)
+			.sort((a, b) => order(a) - order(b))
+			.at(-1);
+	}
+
+	/**
+	 * Runs the replay as DIF does: the message at `state` (with the
+	 * corrections) enters at `from`; without `from` it continues after the
+	 * step that made `state`. A new execution of the same message, whose
+	 * first transition is `replayed`; what it puts on a queue goes on in the
+	 * next flow, as other executions of the message. Answers the replayed
+	 * execution and how many steps ran.
+	 */
 	function runReplay(item, execution, entry, request) {
 		const d = dataOf(item);
+		const graph = graphOf(item);
 		const headers = { ...entry.message.headers };
 		for (const name of request.unset ?? []) delete headers[name];
 		Object.assign(headers, request.set ?? {});
 		// What the history masked stays as the runtime holds it: the mock keeps a stand-in.
 		for (const name of entry.message.masked) if (headers[name] === '***') headers[name] = 'Bearer eyJhbGciOiJIUzI1NiJ9.secret';
-		let body = entry.message.body;
-		let bodyType = entry.message.bodyType;
+		const raw = { headers, body: entry.message.body, bodyType: entry.message.bodyType };
 		if (request.body !== undefined) {
-			body = request.body;
-			bodyType = 'string';
-			try {
-				body = JSON.parse(request.body);
-				bodyType = 'json';
-			} catch {
-				// text it is
-			}
+			// A replaced body is text.
+			raw.body = request.body;
+			raw.bodyType = 'string';
 		}
-		const run = begin(item, d, execution.instance, execution.messageId, entry.transition.flow, Date.now() - 10, true);
-		const flow = entry.transition.flow;
-		let made;
-		if (flow === 'fulfil') {
-			const amount = headers.amount !== undefined ? headers.amount : body?.amount;
-			const asNumber = Number(amount);
-			const msg = message(headers, body, bodyType);
-			made = fulfilRun(d, run, request.state, msg, Number.isFinite(asNumber) && amount !== '' ? asNumber : amount, Object.fromEntries(Object.entries(headers).filter(([name]) => name !== 'amount')), typeof body === 'object' && body ? body : { id: execution.messageId }, true);
-		} else {
-			const graph = graphOf(item);
-			const node = graph.flows.find((candidate) => candidate.id === flow);
-			const msg = message(headers, body, bodyType);
-			let parent = run.at(flow, request.from ?? entry.transition.step, 'replayed', msg, { parent: request.state });
-			const startAt = node?.steps.findIndex((step) => step.id === (request.from ?? entry.transition.step)) ?? -1;
-			for (const step of (node?.steps ?? []).slice(Math.max(0, startAt + (request.from ? 0 : 1)))) {
-				if (step.kind === 'error' || step.kind === 'source') continue;
-				parent = run.at(flow, step.id, 'completed', msg, { parent, durationMs: 0.6 });
-			}
-			made = end(d, run.execution, flow, 'completed', parent);
+		const flowId = entry.transition.flow;
+		const flow = graph.flows.find((candidate) => candidate.id === flowId);
+		let entryStep = request.from;
+		if (!entryStep) {
+			const made = flow?.steps.find((step) => step.id === entry.transition.step);
+			entryStep = made?.links[0]?.target;
 		}
-		made.replayed = true;
-		told(item, [made]);
-		return made;
+		const chain = walk(item, d, execution, flowId, entryStep, raw, request.state, true);
+		const replayed = chain.executions[0];
+		replayed.replayed = true;
+		told(item, chain.executions);
+		return { made: replayed, steps: chain.steps };
+	}
+
+	/** The number in a message: its header amount, else its body's. */
+	function amountOf(raw) {
+		const value = raw.headers.amount !== undefined ? raw.headers.amount : typeof raw.body === 'object' && raw.body ? raw.body.amount : raw.body;
+		const number = Number(value);
+		return { value, number: value === '' || value === undefined ? Number.NaN : number };
+	}
+
+	/** Walks a flow from a step, as its steps do, into the flows its queues reach. */
+	function walk(item, d, execution, flowId, entryStep, raw, parentState, replayed) {
+		const graph = graphOf(item);
+		const executions = [];
+		let steps = 0;
+		let flow = graph.flows.find((candidate) => candidate.id === flowId);
+		let run = begin(item, d, execution.instance, execution.messageId, flowId, Date.now() - 10, replayed);
+		const snapshot = () => message(raw.headers, raw.body, raw.bodyType);
+		let parent = parentState;
+		if (replayed) parent = run.at(flowId, entryStep ?? entry0(flow), 'replayed', snapshot(), { parent });
+		let current = entryStep;
+		const seen = new Set();
+		for (;;) {
+			const step = current ? flow?.steps.find((candidate) => candidate.id === current) : undefined;
+			if (!step || step.kind === 'error' || seen.has(`${flow.id}/${step.id}`)) {
+				executions.push(end(d, run.execution, flow?.id ?? flowId, 'completed', parent));
+				break;
+			}
+			seen.add(`${flow.id}/${step.id}`);
+			steps += 1;
+			let next = step.links[0]?.target;
+			if (step.function === 'flowlink' && step.options?.targetFlowId === 'price') {
+				// fulfil asks price for the total: a number, or it fails.
+				const { value, number } = amountOf(raw);
+				const into = run.at('price', 'in', 'received', snapshot(), { parent });
+				if (!Number.isFinite(number)) {
+					const error = `jq: .amount: ${JSON.stringify(String(value))} is not a number`;
+					run.at('price', 'total', 'failed', snapshot(), { parent: into, durationMs: 1.8, error });
+					const failed = run.at(flow.id, step.id, 'failed', snapshot(), { parent, durationMs: 3.4, error: `flowlink price: step total: ${error}` });
+					executions.push(end(d, run.execution, flow.id, 'failed', failed, `${flow.id}/${step.id}`, `flowlink price: step total: ${error}`));
+					break;
+				}
+				raw.body = { ...(typeof raw.body === 'object' && raw.body ? raw.body : { id: execution.messageId }), amount: number, total: Number(number.toFixed(2)) };
+				raw.bodyType = 'json';
+				raw.headers = { ...raw.headers, amount: String(number) };
+				run.at('price', 'total', 'completed', snapshot(), { parent: into, durationMs: 1.2 });
+				parent = run.at(flow.id, step.id, 'completed', snapshot(), { parent, durationMs: 2.6 });
+			} else if (step.function === 'setheader') {
+				const option = step.options?.value;
+				const value = typeof option === 'string' ? option.replaceAll('${body}', typeof raw.body === 'string' ? raw.body : JSON.stringify(raw.body ?? '')) : option;
+				raw.headers = { ...raw.headers, [step.options?.name ?? 'header']: value };
+				parent = run.at(flow.id, step.id, 'completed', snapshot(), { parent, durationMs: 0.4 });
+			} else if (step.function === 'setbody' && flow.id === 'intake') {
+				const { value, number } = amountOf(raw);
+				raw.body = { id: execution.messageId, amount: Number.isFinite(number) ? number : value };
+				raw.bodyType = 'json';
+				parent = run.at(flow.id, step.id, 'completed', snapshot(), { parent, durationMs: 1.3 });
+			} else if (step.kind === 'router') {
+				const { number } = amountOf(raw);
+				const link = Number.isFinite(number) && number > 50 ? 0 : 1;
+				next = step.links[link]?.target ?? step.links[0]?.target;
+				parent = run.at(flow.id, step.id, 'routed', snapshot(), { parent, durationMs: 0.2, link: step.links[link] ? link : 0 });
+			} else if (step.kind === 'source') {
+				parent = run.at(flow.id, step.id, 'received', snapshot(), { parent });
+			} else {
+				parent = run.at(flow.id, step.id, 'completed', snapshot(), { parent, durationMs: 0.6 });
+			}
+			// A queue goes on in the next flow, as another execution of the message.
+			const onward = graph.links.find((link) => link.from === flow.id && link.step === step.id && link.kind === 'queue');
+			if (!next && onward) {
+				executions.push(end(d, run.execution, flow.id, 'completed', parent));
+				flow = graph.flows.find((candidate) => candidate.id === onward.to);
+				if (!flow) break;
+				run = begin(item, d, execution.instance, execution.messageId, flow.id, run.execution.clock + 3, false);
+				const source = entry0(flow);
+				parent = run.at(flow.id, source, 'received', snapshot(), { parent });
+				current = flow.steps.find((candidate) => candidate.id === source)?.links[0]?.target;
+				continue;
+			}
+			current = next;
+		}
+		return { executions, steps };
+	}
+
+	/** The step a flow starts at. */
+	function entry0(flow) {
+		return flow?.source ?? flow?.steps[0]?.id;
 	}
 
 	/**
@@ -609,7 +695,9 @@ export function createTraces(env) {
 		const entry = dataOf(item).states.get(replay.state);
 		if (!entry) return { ok: false, outcome: 'Not replayed: the state can no longer be read.' };
 		if (entry.message.incomplete.length > 0) return { ok: false, outcome: `Not replayed: values the history did not store: ${entry.message.incomplete.join(', ')}.` };
-		const made = runReplay(item, found.execution, entry, replay);
+		const planned = plan(item, found.execution, entry, replay);
+		if (planned.skipped) return { ok: false, outcome: `Not replayed: ${planned.skipped}.` };
+		const { made } = runReplay(item, found.execution, entry, replay);
 		return { ok: true, outcome: `Replayed ${found.execution.messageId}: it ${made.status}. New execution ${made.id}.`, traceId: made.id };
 	}
 
@@ -843,10 +931,10 @@ export function createTraces(env) {
 				return problem(response, 422, 'The message is not whole', `The history did not store ${entry.message.incomplete.join(', ')}.`, { code: 'incomplete' });
 			}
 			d.dryRuns.delete(hash);
-			const made = runReplay(item, found.execution, entry, body);
-			const steps = made.transitions.filter((transition) => transition.step && transition.status !== 'replayed').length;
+			// Skipped: nothing runs, and the item says why.
+			if (item0.skipped) return json(response, 200, { dryRun: false, hash, item: item0 });
+			const { made, steps } = runReplay(item, found.execution, entry, body);
 			const done = { ...item0, outcome: made.status === 'completed' ? 'completed' : made.status === 'handled' ? 'handled' : 'failed', newState: made.transitions[made.transitions.length - 1].state, steps, traceId: made.id };
-			delete done.skipped;
 			return json(response, 200, { dryRun: false, hash, item: done });
 		}
 

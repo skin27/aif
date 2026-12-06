@@ -21,7 +21,7 @@ function api(answers: (ReplayReport | Error)[] = []) {
 }
 
 function flow(edit: boolean, replayApi: ReplayApi) {
-	return new ReplayFlow({ api: replayApi, integration: 'orders', traceId: 'trace-failed', state: 's10', from: 'ask-price', edit, input: message() });
+	return new ReplayFlow({ api: replayApi, integration: 'orders', traceId: 'trace-failed', state: 's7', from: 'ask-price', edit, input: message() });
 }
 
 describe('a replay', () => {
@@ -37,11 +37,11 @@ describe('a replay', () => {
 		const { api: replayApi, calls } = api();
 		const replay = flow(false, replayApi);
 		expect(await replay.dryRun()).toBe(true);
-		expect(calls[0]).toEqual({ state: 's10', timeoutMs: 30_000, from: 'ask-price', dryRun: true });
+		expect(calls[0]).toEqual({ state: 's7', timeoutMs: 30_000, from: 'ask-price', dryRun: true });
 		expect(replay.phase).toBe('planned');
 		expect(replay.canConfirm).toBe(true);
 		expect(await replay.confirm()).toBe(true);
-		expect(calls[1]).toEqual({ state: 's10', timeoutMs: 30_000, from: 'ask-price', dryRun: false, dryRunHash: 'hash-1' });
+		expect(calls[1]).toEqual({ state: 's7', timeoutMs: 30_000, from: 'ask-price', dryRun: false, dryRunHash: 'hash-1' });
 		expect(replay.phase).toBe('done');
 		expect(replay.outcome?.item.traceId).toBe('trace-new');
 		expect(outcomeSentence(replay.outcome!)).toBe('Replayed: it completed after 2 steps.');
@@ -79,11 +79,12 @@ describe('a replay', () => {
 
 		replay.setHeader(auth.key, { value: 'Bearer new' });
 		replay.replaceBody();
-		expect(replay.body).toContain('"amount": "seventy"');
+		// The raw text of the body, not its pretty-printed view.
+		expect(replay.body).toBe('{"id":"ORD-7","amount":"seventy"}');
 		replay.body = '{"id":"ORD-7","amount":70}';
 		expect(await replay.dryRun()).toBe(true);
 		expect(calls[0]).toEqual({
-			state: 's10',
+			state: 's7',
 			timeoutMs: 30_000,
 			from: 'ask-price',
 			dryRun: true,
@@ -91,6 +92,33 @@ describe('a replay', () => {
 			unset: ['X-Customer'],
 			body: '{"id":"ORD-7","amount":70}'
 		});
+	});
+
+	it('is not offered after a dry run that says it is skipped, nor after one that says it cannot be', async () => {
+		const { api: replayApi } = api([report({}, { skipped: 'its last execution completed' })]);
+		const replay = flow(false, replayApi);
+		await replay.dryRun();
+		expect(replay.canConfirm).toBe(false);
+		expect(replay.refusal).toBe('It is not replayed: its last execution completed');
+		expect(await replay.confirm()).toBe(false);
+	});
+
+	it('refuses before sending: a header both removed and set, and the id or metadata of the message', async () => {
+		const { api: replayApi, calls } = api();
+		const replay = flow(true, replayApi);
+		const customer = replay.headers.find((row) => row.name === 'X-Customer')!;
+		replay.dropHeader(customer.key);
+		const again = replay.addHeader();
+		replay.setHeader(again, { name: 'X-Customer', value: 'C-1' });
+		expect(replay.errors.headers.get(again)).toBe('X-Customer is removed above and set here: keep one of the two.');
+		replay.setHeader(again, { name: 'Message-Id', value: 'x' });
+		expect(replay.errors.headers.get(again)).toContain("the message's id or metadata");
+		replay.setHeader(again, { name: 'dif.route', value: 'x' });
+		expect(replay.errors.headers.get(again)).toContain("the message's id or metadata");
+		expect(await replay.dryRun()).toBe(false);
+		expect(calls).toHaveLength(0);
+		replay.setHeader(again, { name: 'X-Fixed', value: 'x' });
+		expect(replay.valid).toBe(true);
 	});
 
 	it('a correction after the dry run makes it stale: a new dry run is needed', async () => {

@@ -12,6 +12,7 @@ import {
 	matchesFilter,
 	mergeList,
 	sameFilter,
+	silentOf,
 	traceProblemOf,
 	type TraceRow
 } from './list.ts';
@@ -67,6 +68,20 @@ describe('the list', () => {
 		expect(sameFilter({ flow: 'a' }, { status: 'failed' })).toBe(false);
 		expect(filterActive({ flow: ' ' })).toBe(false);
 		expect(filterActive({ status: 'failed' })).toBe(true);
+	});
+
+	it('does not call an instance silent when the trace profile explains its missing history', () => {
+		const instances = [
+			{ instance: 'a', answered: false, reason: 'no-history' as const },
+			{ instance: 'b', answered: false, reason: 'timeout' as const },
+			{ instance: 'c', answered: true }
+		];
+		expect(silentOf(instances, 'all')).toEqual({ unexplained: instances.slice(0, 2) });
+		const off = silentOf(instances, 'off');
+		expect(off.unexplained).toEqual([instances[1]]);
+		expect(off.note).toContain('Tracing is off');
+		expect(silentOf(instances, 'marked').note).toContain('history: true');
+		expect(silentOf([instances[1]!], 'off')).toEqual({ unexplained: [instances[1]] });
 	});
 
 	it('says plainly which instances did not answer', () => {

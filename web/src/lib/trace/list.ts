@@ -42,6 +42,29 @@ export function instanceSentence(status: TraceInstanceStatus): string {
 	return `Instance ${status.instance} ${why}.`;
 }
 
+/**
+ * The instances that did not answer, as the list says them. An instance
+ * that keeps no history because the trace profile records nothing (off),
+ * or only marked flows (marked), did not fail to answer: the profile
+ * explains it, in one note.
+ */
+export function silentOf(
+	instances: readonly TraceInstanceStatus[],
+	profile: 'off' | 'marked' | 'all' | undefined
+): { unexplained: TraceInstanceStatus[]; note?: string } {
+	const silent = instances.filter((instance) => !instance.answered);
+	const explained = profile === 'off' || profile === 'marked';
+	const unexplained = explained ? silent.filter((instance) => instance.reason !== 'no-history') : silent;
+	if (!explained || unexplained.length === silent.length) return { unexplained };
+	return {
+		unexplained,
+		note:
+			profile === 'off'
+				? 'Tracing is off for this integration: its instances record nothing. Change the trace profile in the Config tab of Design mode.'
+				: 'Tracing records only the flows marked history: true. An instance whose flows are not marked keeps no history.'
+	};
+}
+
 export const GAP_REASON: Record<TraceGap['reason'], string> = {
 	expired: 'its history dropped some executions before they were read',
 	replaced: 'the instance is gone or new'

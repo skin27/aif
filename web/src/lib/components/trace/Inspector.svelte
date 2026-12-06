@@ -68,8 +68,18 @@
 	let retrying = $state(false);
 
 	const replayWhy = $derived(session.why('operator', 'Replaying'));
+	/**
+	 * What a replay sends: the step again on its input (its parent state, and
+	 * the step as `from`), or for a step with no parent (the message came over
+	 * a wire) its own state, continuing after it. The ids are the transition's:
+	 * a plain Replay needs no payload.
+	 */
+	const target = $derived(
+		transition?.parent ? { state: transition.parent, from: step, message: input } : transition ? { state: transition.state, from: undefined, message: output } : undefined
+	);
 	const editWhy = $derived(
-		session.whyPayloads('Edit and replay', 'operator') ?? (value && !input ? 'Edit and replay starts from the input of the step, which cannot be read here.' : undefined)
+		session.whyPayloads('Edit and replay', 'operator') ??
+			(value && !target?.message ? 'Edit and replay starts from the input of the step, which cannot be read here.' : undefined)
 	);
 	const shareWhy = $derived(
 		session.whyPayloads('Sharing a message with the assistant', 'operator') ??
@@ -78,8 +88,16 @@
 	const sandboxWhy = $derived(session.why('operator', 'Running a flow in the sandbox'));
 
 	function startReplay(edit: boolean) {
-		if (!traceId || !stateId) return;
-		replay = new ReplayFlow({ api, integration: design.integration.id, traceId, state: stateId, from: step, edit, input });
+		if (!traceId || !target) return;
+		replay = new ReplayFlow({
+			api,
+			integration: design.integration.id,
+			traceId,
+			state: target.state,
+			from: target.from,
+			edit,
+			input: edit ? target.message : undefined
+		});
 	}
 
 	function openSandbox() {
@@ -218,7 +236,7 @@
 			{#key replay}
 				<ReplayPanel
 					{replay}
-					locked={replay.edit && input ? lockedHeaders(input) : []}
+					locked={replay.edit && target?.message ? lockedHeaders(target.message) : []}
 					hrefOf={(id) => design.href({ trace: id })}
 					onclose={() => (replay = undefined)}
 					onreplayed={() => void trace.refresh()}

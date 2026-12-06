@@ -77,6 +77,11 @@
 		const id = tracing ? selected : undefined;
 		untrack(() => trace.select(id));
 	});
+	// Messages read hold payloads: a page that lost access to them forgets them.
+	const payloads = $derived(session.payloads);
+	$effect(() => {
+		if (!payloads) untrack(() => trace.forgetStates());
+	});
 	const inspected = $derived(
 		tracing && design.view.flow && design.view.step && trace.selectedId ? { flow: design.view.flow, step: design.view.step } : undefined
 	);

@@ -2,7 +2,7 @@
 	import type { EdgeTypes, NodeTypes } from '@xyflow/svelte';
 	import { flowCanvas } from '#lib/design/graph.ts';
 	import { getDesign } from '#lib/stores/context.ts';
-	import { stepPath } from '#lib/trace/path.ts';
+	import { stepPath, takenStepLinks } from '#lib/trace/path.ts';
 	import Canvas from './Canvas.svelte';
 	import CanvasState from './CanvasState.svelte';
 	import StepEdgeView from './StepEdgeView.svelte';
@@ -30,7 +30,8 @@
 			diagnostics: design.content.diagnostics,
 			changes: design.tracing ? undefined : design.content.changes,
 			selected: design.view.step,
-			lit: design.tracing ? (design.trace?.selected ? stepPath(design.trace.path, flow) : new Map()) : undefined
+			lit: design.tracing ? (design.trace?.selected ? stepPath(design.trace.path, flow) : new Map()) : undefined,
+			taken: design.tracing && design.trace?.selected ? takenStepLinks(design.trace.path, flow, node.steps) : undefined
 		});
 	});
 </script>
@@ -45,6 +46,7 @@
 		testid="flow-canvas"
 		onselect={(id) => design.select(id)}
 		onleave={() => design.openIntegration()}
+		refit={design.tracing && design.view.step !== undefined && design.trace?.selectedId !== undefined}
 	/>
 {:else if design.content.graph}
 	<div class="gone" role="status">

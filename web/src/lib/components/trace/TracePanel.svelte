@@ -10,7 +10,8 @@
 		formatDuration,
 		gapSentence,
 		instanceSentence,
-		isBad
+		isBad,
+		silentOf
 	} from '#lib/trace/list.ts';
 	import { OUTCOME_LABEL, flowPath, litSentence, type LitNode } from '#lib/trace/path.ts';
 	import TraceStateNote from './TraceStateNote.svelte';
@@ -66,6 +67,7 @@
 	const LIVE_WORD = { off: 'Not following', connecting: 'Connecting', live: 'Live', reconnecting: 'Reconnecting' } as const;
 	const path = $derived(trace.selected ? flowPath(trace.path) : new Map<string, LitNode>());
 	const summary = $derived(trace.selectedSummary);
+	const silent = $derived(silentOf(trace.instances, design.integration.detail?.tracing.profile));
 </script>
 
 <aside class="panel" aria-label="Executions" data-testid="trace-panel">
@@ -118,11 +120,14 @@
 		</div>
 	</form>
 
-	{#if trace.silent.length > 0}
+	{#if silent.note}
+		<p class="quiet" role="status" data-testid="trace-profile-note">{silent.note}</p>
+	{/if}
+	{#if silent.unexplained.length > 0}
 		<div class="silent" role="status" data-testid="trace-silent">
 			<p><strong>Not every instance answered.</strong> The executions they hold are not listed.</p>
 			<ul>
-				{#each trace.silent as instance (instance.instance)}
+				{#each silent.unexplained as instance (instance.instance)}
 					<li data-testid="trace-silent-instance" data-reason={instance.reason}>{instanceSentence(instance)}</li>
 				{/each}
 			</ul>
@@ -228,7 +233,7 @@
 			</li>
 		{/each}
 	</ul>
-	{#if trace.loaded && !trace.complete && trace.silent.length === 0}
+	{#if trace.loaded && !trace.complete && silent.unexplained.length === 0 && !silent.note}
 		<p class="quiet">The list may be missing executions: an instance did not answer.</p>
 	{/if}
 </aside>

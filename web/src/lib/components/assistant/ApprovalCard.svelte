@@ -69,6 +69,7 @@
 	const capabilities = $derived(markCapabilities(review.capabilities, review.capabilitiesAdded));
 	const failures = $derived((review.tests?.results ?? []).filter((result) => !result.passed));
 	const target = $derived(change.kind === 'play' ? 'running' : change.kind === 'stop' ? 'stopped' : undefined);
+	const replaySet = $derived(Object.entries(change.replay?.set ?? {}));
 	// For a scale: the replicas from and to, and the class and bounds, as the Factory reviewed them.
 	const scale = $derived(change.kind === 'scale' ? scaleFacts(change) : undefined);
 
@@ -249,10 +250,18 @@
 					<a href={hrefOf({ id: change.integration, mode: 'trace', trace: change.replay.traceId, tab: 'config' })} data-testid="card-replay-trace"><code>{shortId(change.replay.traceId)}</code></a>
 					from state <code>{change.replay.state}</code>{#if change.replay.from}, entering at step <code>{change.replay.from}</code>{#if change.replay.after} (after it){/if}{/if}.
 				</p>
-				{#if change.replay.set && Object.keys(change.replay.set).length > 0}
+				{#if replaySet.length > 0}
 					<ul class="capabilities" data-testid="card-replay-set">
-						{#each Object.entries(change.replay.set) as [name, value] (name)}
-							<li><span class="new">set</span> <code>{name}</code> <span class="target">{value}</span></li>
+						{#each replaySet as [name, value] (name)}
+							<li>
+								<span class="new">set</span> <code>{name}</code>
+								{#if value === '***'}
+									<!-- A value from a payload, hidden from a reader without access to payloads: never shown as a value. -->
+									<span class="muted" data-testid="card-replay-hidden">value hidden: it needs access to payloads</span>
+								{:else}
+									<span class="target">{value}</span>
+								{/if}
+							</li>
 						{/each}
 					</ul>
 				{/if}
@@ -263,7 +272,7 @@
 						{/each}
 					</ul>
 				{/if}
-				{#if !change.replay.set && !change.replay.unset}<p class="muted">No header is changed.</p>{/if}
+				{#if replaySet.length === 0 && !change.replay.unset?.length}<p class="muted" data-testid="card-replay-unchanged">No header is changed.</p>{/if}
 				<p class="muted">The body is not changed: the assistant sets or removes headers only.</p>
 			{:else}
 				<p class="absent">The change request does not say what it replays.</p>

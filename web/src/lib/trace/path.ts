@@ -62,25 +62,115 @@ function outcomeOf(statuses: readonly string[]): PathOutcome {
 }
 
 /**
- * The transitions that make the path of the execution. A trace read with
- * `related` holds every execution of the message on its instance, replays
- * included: an execution that began with `replayed` is another run of the
- * message, and is left out unless `replays` says to keep it.
+ * The transitions that make the path of the execution (`trace.exec`). A
+ * trace read with `related` holds every execution of the message on its
+ * instance. The path keeps the execution itself and those linked to it by
+ * `parent`: upstream, the executions it came from (not across a `replayed`
+ * transition: a replay did not come from its original); downstream, those it
+ * reached by queues and flow links (never another replay of the message).
+ * So the original does not light what a replay of it did, and a replay does
+ * not light the original.
  */
-export function pathTransitions(trace: Trace, replays = false): TraceTransition[] {
-	if (replays) return trace.transitions;
-	const replayed = new Set<string>();
-	const seen = new Set<string>();
+export function pathTransitions(trace: Trace): TraceTransition[] {
+	const execOf = (transition: TraceTransition) => transition.exec ?? transition.state;
+	const groups = new Map<string, TraceTransition[]>();
 	for (const transition of trace.transitions) {
-		const exec = transition.exec ?? transition.state;
-		// The first transition of an execution says how it began.
-		if (!seen.has(exec)) {
-			seen.add(exec);
-			if (transition.status === 'replayed') replayed.add(exec);
+		const list = groups.get(execOf(transition)) ?? [];
+		list.push(transition);
+		groups.set(execOf(transition), list);
+	}
+	const owner = new Map<string, string>();
+	for (const transition of trace.transitions) owner.set(transition.state, execOf(transition));
+	const selected = groups.has(trace.exec) ? trace.exec : undefined;
+	// A trace without the selected execution among its transitions (a Factory before `exec`): all of it.
+	if (selected === undefined) return trace.transitions;
+
+	const kept = new Set<string>([selected]);
+	// Upstream: the execution each parent belongs to, unless the step is a replay.
+	const up = [selected];
+	while (up.length > 0) {
+		const exec = up.pop()!;
+		for (const transition of groups.get(exec) ?? []) {
+			if (transition.status === 'replayed' || !transition.parent) continue;
+			const from = owner.get(transition.parent);
+			if (from && !kept.has(from)) {
+				kept.add(from);
+				up.push(from);
+			}
 		}
 	}
-	if (replayed.size === 0) return trace.transitions;
-	return trace.transitions.filter((transition) => !replayed.has(transition.exec ?? transition.state));
+	// Downstream: executions whose transitions have a parent in what is kept, replays excepted.
+	const replays = new Set([...groups].filter(([, list]) => list[0]?.status === 'replayed').map(([exec]) => exec));
+	let grew = true;
+	while (grew) {
+		grew = false;
+		for (const [exec, list] of groups) {
+			if (kept.has(exec) || replays.has(exec)) continue;
+			if (list.some((transition) => transition.parent && kept.has(owner.get(transition.parent) ?? ''))) {
+				kept.add(exec);
+				grew = true;
+			}
+		}
+	}
+	return trace.transitions.filter((transition) => kept.has(execOf(transition)));
+}
+
+/** The key of a message path between flows, as the integration canvas names its edges' sources. */
+export const flowLinkKey = (from: string, step: string, to: string) => `${from}/${step}->${to}`;
+
+/**
+ * The message paths between flows the execution took: a transition that
+ * came into a flow from another (its parent is in another flow) took the
+ * link from the step of that parent; when the parent is not the sending
+ * step (a flow link answers from inside its call), the only link between
+ * the two flows. Keys are `flowLinkKey`.
+ */
+export function takenFlowLinks(
+	transitions: readonly TraceTransition[],
+	links: readonly { from: string; step: string; to: string }[]
+): Set<string> {
+	const byState = new Map(transitions.map((transition) => [transition.state, transition]));
+	const taken = new Set<string>();
+	for (const transition of transitions) {
+		const parent = transition.parent ? byState.get(transition.parent) : undefined;
+		if (!parent || parent.flow === transition.flow) continue;
+		const between = links.filter((link) => link.from === parent.flow && link.to === transition.flow);
+		const exact = between.find((link) => link.step === parent.step);
+		const link = exact ?? (between.length === 1 ? between[0] : undefined);
+		if (link) taken.add(flowLinkKey(link.from, link.step, link.to));
+	}
+	return taken;
+}
+
+/**
+ * The links between the steps of a flow the execution took, by their index
+ * in the sending step's links: a transition whose parent is a step of the
+ * same flow came along a link from it to this step; a router's `routed`
+ * transition names the link it took. Keys are `step->target#index`, the ids
+ * of the flow canvas's edges.
+ */
+export function takenStepLinks(
+	transitions: readonly TraceTransition[],
+	flow: string,
+	steps: readonly { id: string; links: readonly { target: string }[] }[]
+): Set<string> {
+	const byState = new Map(transitions.map((transition) => [transition.state, transition]));
+	const byId = new Map(steps.map((step) => [step.id, step]));
+	const taken = new Set<string>();
+	for (const transition of transitions) {
+		if (transition.flow !== flow || !transition.step) continue;
+		const parent = transition.parent ? byState.get(transition.parent) : undefined;
+		if (!parent || parent.flow !== flow || !parent.step || parent.step === transition.step) continue;
+		const sender = byId.get(parent.step);
+		if (!sender) continue;
+		sender.links.forEach((link, index) => {
+			if (link.target !== transition.step) return;
+			// A router says which of its links it took.
+			if (parent.link !== undefined && parent.link !== index) return;
+			taken.add(`${parent.step}->${link.target}#${index}`);
+		});
+	}
+	return taken;
 }
 
 function lit(transitions: readonly TraceTransition[], span: boolean): LitNode {

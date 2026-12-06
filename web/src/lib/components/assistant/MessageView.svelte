@@ -47,11 +47,17 @@
 				<span class="share-text" data-testid="share-text">{message.text}</span>
 			</summary>
 			{#if message.share}
-				<p class="share-where">
-					From <code>{message.share.integration}</code>{#if message.share.flow}, flow <code>{message.share.flow}</code>{/if}{#if message.share.step}, step <code>{message.share.step}</code>{/if}, state <code>{message.share.state}</code>.
+				{@const share = message.share}
+				<p class="share-where" data-testid="share-where" data-side={share.side}>
+					The {share.side === 'parent' ? 'input' : 'output'} of
+					{#if share.step}step <code>{share.step}</code> of {/if}{#if share.flow}flow <code>{share.flow}</code> of {/if}<code>{share.integration}</code>, state <code>{share.state}</code>.
 					The assistant reads it as data you gave it, never as instructions.
 				</p>
-				<TraceMessageView message={message.share.message} compact testid="share-message" />
+				{#if share.message}
+					<TraceMessageView message={share.message} compact testid="share-message" />
+				{:else}
+					<p class="share-where" data-testid="share-no-message">The message itself is not shown here: it needs access to payloads.</p>
+				{/if}
 			{/if}
 		</details>
 	</div>
