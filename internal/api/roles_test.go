@@ -121,9 +121,24 @@ func TestEveryRouteNeedsItsRole(t *testing.T) {
 
 	params := strings.NewReplacer("{id}", "orders", "{version}", "1", "{sessionId}", "cs-x", "{changeId}", "cr-x",
 		"{tokenId}", "tok-x", "{name}", "setbody")
+	// The routes of slice 5 are in the contract before they are served; the
+	// package that serves them removes this list.
+	notYetServed := map[string]bool{
+		"PUT /api/integrations/{id}/tracing":                           true,
+		"GET /api/integrations/{id}/traces":                            true,
+		"GET /api/integrations/{id}/traces/{traceId}":                  true,
+		"GET /api/integrations/{id}/traces/{traceId}/states/{stateId}": true,
+		"POST /api/integrations/{id}/traces/{traceId}/replay":          true,
+		"GET /api/integrations/{id}/trace-events":                      true,
+		"POST /api/integrations/{id}/sandbox-runs":                     true,
+		"POST /api/chat/sessions/{sessionId}/shares":                   true,
+	}
 	checked := 0
 	for _, op := range contractOperations(t) {
 		name := op.method + " " + op.path
+		if notYetServed[name] {
+			continue
+		}
 		path := params.Replace(op.path)
 		body := ""
 		if op.method == http.MethodPost || op.method == http.MethodPut {

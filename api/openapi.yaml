@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: AIF Factory API
-  version: 0.6.0
+  version: 0.7.0
   description: >
     The contract between the Factory backend and its web UI. Slice 1: the
     fleet of integrations, Play and Stop, live counts. Slice 2: versions, a
@@ -15,8 +15,11 @@ info:
     Slice 6: users, roles and personal access tokens; the Factory's own MCP
     endpoint; runtimes in DIF's sandbox with exactly the grants of their
     version; autoscaling; and the sentinel, a scheduled run of the assistant
-    that triages. Slice 5 (trace mode and replay) is not in this contract
-    yet.
+    that triages. Slice 5: trace mode, the message history of the runtimes
+    read through the Factory (executions, their transitions, and the message
+    at a state for those with access to payloads), replay with a dry run
+    first, runs in the workbench's sandbox, and payloads shared with the
+    assistant.
 
     Every operation on DIL (validate, convert, describe, catalog) is done by
     the workbench, a DIF runtime without flows that the Factory runs. When it
@@ -95,6 +98,17 @@ info:
     sentinel now; an approver also approves and rejects any change request;
     an admin also reads other users' conversations (never writes to them),
     lists and deletes other users' tokens, and sets the sentinel's schedule.
+    An operator also replays messages and runs flows in the sandbox.
+
+    **Access to payloads** is not a role: it is held beside the roles, by
+    no role implied. It reads the message at a state of a trace (headers and
+    bodies, which hold customers' data and credentials the masking does not
+    know). In `oidc` mode a user has it when the roles claim holds the group
+    configured with `--oidc-payload-group`; in `open` mode `local` has it.
+    `SessionInfo.payloads` says whether the request has it. A personal
+    access token never has it, so neither does any MCP client. An operation
+    that needs it says `x-aif-payloads: true` beside its `x-aif-role`, and
+    answers 403 `forbidden` ("needs access to payloads") without it.
 
     Change requests are approved by approvers only. An approver may approve
     a change that was proposed in their own conversation: the human in the
@@ -115,7 +129,8 @@ info:
     roles the user had at their last sign-in: a user who loses a role loses
     it on their tokens when they next sign in, and an admin deletes the
     tokens of someone who left. A token expires after the days it was made
-    for (at most 365). In `open` mode tokens belong to the user `local`.
+    for (at most 365). In `open` mode tokens belong to the user `local`. A
+    token never has access to payloads.
 
 
     **The MCP endpoint.** `POST /mcp` serves the assistant's tools to agents
@@ -163,6 +178,43 @@ info:
     on any address; with the process orchestrator nothing but DIF limits the
     network. What the Factory configures for the runtime itself (its monitor
     listener, its channel directory) is not a grant and is not checked.
+
+
+    **Trace mode and replay.** The runtimes are the store of provenance; the
+    Factory routes questions to them and stores no transition and no
+    payload. Each runtime records DIF's message history as its
+    integration's trace profile says (`IntegrationDetail.tracing`; `all` by
+    default, also for integrations made before slice 5, whose runtimes are
+    restarted once to start recording). Each instance keeps its own
+    history, and an execution is wholly on one instance: so a trace is named
+    by an opaque `traceId` that holds its instance, and lives as long as the
+    instance and its history do. A list of traces fans out to every
+    instance and merges by time; a trace, a state and a replay go to the
+    instance that holds it. What cannot be had shows as a state, not as an
+    error: `expired` (dropped from the history), `instance-gone`,
+    `instance-unavailable`, `trace-timeout` (a search that did not finish in
+    time: try again or narrow it), and in a message `incomplete` (a value
+    too large to record) and `truncated`.
+
+    The Factory reads each runtime's history with tokens of its own per
+    integration (DIF's inspect and replay tokens), which never leave the
+    Factory. Transitions (lists, traces, the live stream) hold identities,
+    steps, times, statuses and error texts, never a header value or a body:
+    a viewer reads them. The message at a state needs access to payloads,
+    and every read of one, every share and every replay is audited (who,
+    which integration, trace and state, when; never the values).
+
+    A replay continues the message from a state, on its instance, as DIF's
+    replay does. A person always sees the dry run first: the Factory refuses
+    a replay without the hash of a dry run of the same request by the same
+    user in the last 10 minutes. The assistant proposes a replay as a
+    change request of kind `replay`, whose review holds the dry run; it may
+    set or remove headers but not replace a body. The assistant reads
+    transitions (its tools `history_search` and `trace_get`) and sees a
+    payload only when its user shares one into the conversation (`POST
+    /api/chat/sessions/{sessionId}/shares`), which needs access to payloads.
+    A flow is tried with a message of one's own in the workbench's sandbox
+    (`POST .../sandbox-runs`), apart from what runs.
 servers:
   - url: /
 security:
@@ -888,6 +940,398 @@ paths:
         "404":
           $ref: "#/components/responses/Problem"
 
+  /api/integrations/{id}/tracing:
+    parameters:
+      - $ref: "#/components/parameters/IntegrationId"
+    put:
+      operationId: setTracing
+      x-aif-role: operator
+      summary: >
+        Sets what the integration's runtimes record in their message history:
+        its trace profile (see Tracing). Every runtime of the integration is
+        restarted with it, one instance at a time for a scalable integration,
+        as a rollout of its version onto itself; what an instance recorded
+        before stays readable while the instance lives, unless the profile is
+        `off`. Setting the profile it has changes nothing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TracingRequest"
+      responses:
+        "200":
+          description: The tracing as it is now.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Tracing"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/Problem"
+
+  /api/integrations/{id}/traces:
+    parameters:
+      - $ref: "#/components/parameters/IntegrationId"
+    get:
+      operationId: listTraces
+      x-aif-role: viewer
+      summary: >
+        The executions of messages that ended, newest first, from the message
+        history of every instance of the integration, merged by the time they
+        ended. Transitions only: never a header value or a body.
+      description: >
+        The Factory asks every instance that runs (ready or not) for the
+        executions it retained that match, and merges them; it stores none.
+        An execution ends with one of DIF's `exchange.*` transitions; one
+        still running is not listed (it appears in `trace-events` when it
+        ends). `instances` says, per instance, whether it answered: an
+        instance that is unreachable, keeps no history, or did not answer
+        within 5 seconds is listed with why, and the answer is still 200
+        with what the others gave (`complete: false`). When the integration
+        records nothing (profile `off`), the list is empty and every
+        instance says `no-history`.
+      parameters:
+        - name: flow
+          in: query
+          schema:
+            type: string
+        - name: step
+          in: query
+          description: Executions with a transition at this step (with `flow`, of that flow).
+          schema:
+            type: string
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/TraceStatus"
+        - name: message
+          in: query
+          description: A `Message-Id`; every execution of that message.
+          schema:
+            type: string
+            maxLength: 200
+        - name: since
+          in: query
+          description: Only executions that ended at or after this time.
+          schema:
+            type: string
+            format: date-time
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+      responses:
+        "200":
+          description: The executions.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TraceList"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/Problem"
+
+  /api/integrations/{id}/traces/{traceId}:
+    parameters:
+      - $ref: "#/components/parameters/IntegrationId"
+      - $ref: "#/components/parameters/TraceId"
+    get:
+      operationId: getTrace
+      x-aif-role: viewer
+      summary: >
+        One execution: every transition it made, in the order its instance
+        logged them, with the state ids that its payloads and replays are
+        read by. Transitions only: never a header value or a body.
+      parameters:
+        - name: related
+          in: query
+          description: >
+            True: every execution of the same message on the same instance
+            (its replays, and the flows it reached by queues, topics and flow
+            links), not only this one, still in log order.
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "200":
+          description: The execution.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Trace"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "410":
+          description: >
+            The instance that held it is gone (`code: instance-gone`), or its
+            history no longer holds it (`code: expired`).
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: >
+            The instance could not be asked (`code: instance-unavailable`),
+            or did not answer in time (`code: trace-timeout`; trying again
+            may work).
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+
+  /api/integrations/{id}/traces/{traceId}/states/{stateId}:
+    parameters:
+      - $ref: "#/components/parameters/IntegrationId"
+      - $ref: "#/components/parameters/TraceId"
+      - name: stateId
+        in: path
+        required: true
+        description: A state id of a transition of the trace, as `TraceTransition.state` gives it.
+        schema:
+          type: string
+          maxLength: 64
+    get:
+      operationId: getTraceState
+      x-aif-role: viewer
+      x-aif-payloads: true
+      summary: >
+        The message as it was at a state of the trace, and with `parent=true`
+        at its parent state too: a step's output and input. It holds payloads:
+        it needs access to payloads (see "Trace mode and replay"), each read
+        is audited, and nothing of it is stored in the Factory.
+      parameters:
+        - name: parent
+          in: query
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "200":
+          description: The message at the state.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TraceState"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "410":
+          description: >
+            The instance is gone (`code: instance-gone`), or the state, or
+            the snapshot it is built from, was dropped from its history
+            (`code: expired`).
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: "`code: instance-unavailable` or `trace-timeout`, as for the trace."
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+
+  /api/integrations/{id}/traces/{traceId}/replay:
+    parameters:
+      - $ref: "#/components/parameters/IntegrationId"
+      - $ref: "#/components/parameters/TraceId"
+    post:
+      operationId: replayTrace
+      x-aif-role: operator
+      summary: >
+        Replays the message of the trace from one of its states, on the
+        instance that holds it: the message is put together as it was there
+        and continues its flow, after the step that made the state or at
+        `from`. With `dryRun: true` it plans and reports, and replays
+        nothing. A replay that is not a dry run must send the `dryRunHash` of
+        a dry run of the same request, made by the same user less than 10
+        minutes before (409 with `code: no-dry-run` otherwise): a person
+        always sees the dry run first.
+      description: >
+        Corrections (`set`, `unset`, `body`) change the message before it
+        continues; a request with any of them needs access to payloads too
+        (the corrections are made by someone who read the message). A state
+        whose message has `incomplete` keys (values the history did not
+        store) cannot be replayed: the dry run says so in its item's `error`,
+        and the replay is refused with 422 and `code: incomplete`. The
+        replay runs in the runtime as DIF's replay does: it is a new
+        execution of the same `Message-Id`, whose first transition is
+        `replayed`, so the trace with `related=true` then shows both. Each
+        replay and each dry run is audited, without the values of the
+        corrections.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReplayRequest"
+      responses:
+        "200":
+          description: >
+            What was planned and, for a replay, what came of it. A replay
+            whose outcome took longer than `timeoutMs` reports `pending`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReplayReport"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: "No matching dry run (`code: no-dry-run`)."
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "410":
+          description: "`code: instance-gone` or `expired`."
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "422":
+          description: "`code: incomplete`: the message at the state is not whole."
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: "`code: instance-unavailable` or `trace-timeout`."
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+
+  /api/integrations/{id}/trace-events:
+    parameters:
+      - $ref: "#/components/parameters/IntegrationId"
+    get:
+      operationId: streamTraceEvents
+      x-aif-role: viewer
+      summary: The executions of the integration as they end, as server-sent events.
+      description: >
+        A `text/event-stream`, for Trace mode's live list. While at least one
+        stream of an integration is open, the Factory follows the message
+        history of each of its instances (DIF's `/history?after=`, about
+        every 2 seconds) from the moment the stream opened; it follows none
+        otherwise. Nothing before the stream opened is sent: a client reads
+        `GET /traces` first, then appends what this stream sends, keyed by
+        `id`. The same filters as `GET /traces` (`flow`, `step`, `status`).
+        An event `ping` every 15 seconds, as on `/api/events`. The stream is
+        closed as `/api/events` is, when its session or token ends.
+
+
+        Event `trace.appended`: data is a TraceSummary.
+
+        Event `trace.gap`: data is a TraceGap: some executions of an instance
+        were not seen (its history dropped them before they were read, or the
+        instance was replaced). A client shows the gap; it is not an error.
+
+        Event `ping`: data is a Ping.
+      parameters:
+        - name: flow
+          in: query
+          schema:
+            type: string
+        - name: step
+          in: query
+          schema:
+            type: string
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/TraceStatus"
+      responses:
+        "200":
+          description: The stream.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/Problem"
+
+  /api/integrations/{id}/sandbox-runs:
+    parameters:
+      - $ref: "#/components/parameters/IntegrationId"
+    post:
+      operationId: runInSandbox
+      x-aif-role: operator
+      summary: >
+        Runs one message through one flow of the integration's draft or of a
+        version, in the workbench, not in a runtime: DIF's `dif_trace`, under
+        an empty sandbox, step by step. Labelled as a sandbox run wherever it
+        is shown. Nothing that runs is touched, and nothing is recorded.
+      description: >
+        A flow whose steps (other than its source) reach outside their
+        process cannot run here: 422 with `code: not-hermetic`, whose
+        `capabilities` lists what it needs. The message is the request's: a
+        client may prefill it from a state it read (which needs access to
+        payloads to read), but this operation itself reads no history.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SandboxRunRequest"
+      responses:
+        "200":
+          description: What happened, step by step. A flow that failed is still 200, with `status` `failed`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SandboxRun"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "422":
+          description: "`code: not-hermetic` (with `capabilities`), or `invalid-document` (with `diagnostics`)."
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          $ref: "#/components/responses/Problem"
+
   /api/catalog:
     get:
       operationId: listCatalog
@@ -1104,6 +1548,61 @@ paths:
                 $ref: "#/components/schemas/Problem"
         "503":
           description: The assistant cannot answer (no credentials, or the model's API cannot be reached).
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+
+  /api/chat/sessions/{sessionId}/shares:
+    parameters:
+      - $ref: "#/components/parameters/SessionId"
+    post:
+      operationId: sharePayload
+      x-aif-role: operator
+      x-aif-payloads: true
+      summary: >
+        Shares the message at one state of a trace with the assistant, in a
+        conversation of the caller's own: the only way a payload reaches the
+        assistant. The Factory reads the state (as `GET .../states/{stateId}`
+        does, masked and capped the same way, and audited), and adds it to the
+        conversation as a message of role `share`. The assistant reads it at
+        its next turn as untrusted data the user gave it; it is stored with
+        the conversation and deleted with it. Not while a turn runs (409).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SharePayload"
+      responses:
+        "201":
+          description: The message that was added.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatMessage"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: A turn of the assistant is running in the conversation.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "410":
+          description: "`code: instance-gone` or `expired`."
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: "`code: instance-unavailable` or `trace-timeout`."
           content:
             application/problem+json:
               schema:
@@ -1724,6 +2223,13 @@ components:
       required: true
       schema:
         type: string
+    TraceId:
+      name: traceId
+      in: path
+      required: true
+      description: A trace's `id`, as `GET /traces` gives it.
+      schema:
+        $ref: "#/components/schemas/TraceIdValue"
     UserFilter:
       name: user
       in: query
@@ -1862,8 +2368,17 @@ components:
             `capabilities`). `unauthenticated`: every 401, there is no valid
             session or token. `forbidden`: a 403 because the caller lacks the
             role the operation needs, or a rule other than a role refuses it;
-            `detail` says which.
-          enum: [no-draft, stale-base, no-change, invalid-document, workbench-unavailable, workbench-timeout, singleton, out-of-bounds, ungrantable, unauthenticated, forbidden]
+            `detail` says which. Of trace mode: `expired`: a 410 because
+            the instance's history no longer holds what was asked for.
+            `instance-gone`: a 410 because the instance that held it is
+            gone. `instance-unavailable`: a 503 because that instance could
+            not be asked. `trace-timeout`: a 503 because it did not answer
+            in time. `no-dry-run`: a 409 because a replay came without the
+            hash of a matching dry run. `incomplete`: a 422 because the
+            message at the state is not whole and cannot be replayed.
+            `not-hermetic`: a 422 because a flow needs capabilities the
+            sandbox run does not grant (with `capabilities`).
+          enum: [no-draft, stale-base, no-change, invalid-document, workbench-unavailable, workbench-timeout, singleton, out-of-bounds, ungrantable, unauthenticated, forbidden, expired, instance-gone, instance-unavailable, trace-timeout, no-dry-run, incomplete, not-hermetic]
         diagnostics:
           type: array
           description: Only on a 422 that refuses a document; at most 200.
@@ -1873,7 +2388,8 @@ components:
           type: array
           description: >
             Only with `code: ungrantable`: the capabilities of the version
-            that the sandbox cannot grant.
+            that the sandbox cannot grant. With `code: not-hermetic`: those
+            the flow needs, which a sandbox run does not grant.
           items:
             $ref: "#/components/schemas/Capability"
 
@@ -2082,8 +2598,10 @@ components:
       allOf:
         - $ref: "#/components/schemas/IntegrationSummary"
         - type: object
-          required: [flows, instances, createdAt, grants, sandboxed]
+          required: [flows, instances, createdAt, grants, sandboxed, tracing]
           properties:
+            tracing:
+              $ref: "#/components/schemas/Tracing"
             flows:
               type: array
               description: >
@@ -3031,14 +3549,16 @@ components:
         `assistant` is one turn of the assistant (its text and the tools it
         called); `note` is what the Factory told the conversation by itself,
         such as the outcome of a change request, or, as the first message of
-        a sentinel run, what the sentinel found.
+        a sentinel run, what the sentinel found. `share` is a payload the
+        user shared with the assistant (`share`; `text` names it, such as
+        "Shared the input of orders/fulfil/charge").
       required: [id, role, createdAt, text]
       properties:
         id:
           type: string
         role:
           type: string
-          enum: [user, assistant, note]
+          enum: [user, assistant, note, share]
         createdAt:
           type: string
           format: date-time
@@ -3059,6 +3579,8 @@ components:
         error:
           type: string
           description: For an assistant message whose turn ended with `stopReason` `error`, one line on what failed. Plain text.
+        share:
+          $ref: "#/components/schemas/PayloadShare"
 
     ChatSessionDetail:
       allOf:
@@ -3156,7 +3678,7 @@ components:
 
     ChangeKind:
       type: string
-      enum: [deploy, play, stop, scale]
+      enum: [deploy, play, stop, scale, replay]
 
     ChangeStatus:
       type: string
@@ -3232,7 +3754,10 @@ components:
         has that the version which ran last does not (all of them when no
         version of the integration has run yet). For stop: the state now.
         For scale: the state now, the replicas from and to, and the
-        integration's `scaling` (its class and bounds).
+        integration's `scaling` (its class and bounds). For replay: the state
+        now and `dryRun`, the dry run made when it was proposed (an approval
+        replays exactly what it planned, and is `failed` if the state can no
+        longer be read).
         `validation` and `tests` are absent when they could not be made (the
         workbench refused or did not answer); a client says so rather than
         showing nothing. In the list of change requests and in
@@ -3266,6 +3791,8 @@ components:
           type: integer
         scaling:
           $ref: "#/components/schemas/Scaling"
+        dryRun:
+          $ref: "#/components/schemas/ReplayItem"
 
     ChangeRequest:
       type: object
@@ -3283,6 +3810,8 @@ components:
         replicas:
           type: integer
           description: For `scale`, the number of instances to run.
+        replay:
+          $ref: "#/components/schemas/ReplayChange"
         status:
           $ref: "#/components/schemas/ChangeStatus"
         title:
@@ -3504,8 +4033,14 @@ components:
     SessionInfo:
       type: object
       description: The answer of `GET /api/session`.
-      required: [mode, authenticated, roles]
+      required: [mode, authenticated, roles, payloads]
       properties:
+        payloads:
+          type: boolean
+          description: >
+            Whether the request has access to payloads (see "Roles"): never
+            with a token; always for `local` in `open` mode; in `oidc` mode
+            from `--oidc-payload-group`.
         mode:
           type: string
           description: >
@@ -3825,3 +4360,562 @@ components:
               type: string
             data: {}
       additionalProperties: true
+
+    # ---- Slice 5: trace mode and replay ----
+
+    TracingProfile:
+      type: string
+      description: >
+        What the integration's runtimes record in DIF's message history.
+        `off`: nothing. `marked`: only flows that say `history: true`.
+        `all`: every flow that does not say `history: false`.
+      enum: ["off", marked, all]
+
+    Tracing:
+      type: object
+      description: >
+        The integration's trace profile and how far back each instance's
+        history goes. Every instance keeps its own history, bounded by
+        `maxBytes` and `retentionMs`; it dies with the instance (a pod's
+        `emptyDir`; a process's directory when the Factory stops it). A
+        value larger than `maxValueBytes` is recorded as omitted, and a
+        message with an omitted value cannot be replayed.
+      required: [profile, maxBytes, retentionMs, maxValueBytes, instances]
+      properties:
+        profile:
+          $ref: "#/components/schemas/TracingProfile"
+        maxBytes:
+          type: integer
+          description: Per instance. 536870912 (512 MiB).
+        retentionMs:
+          type: integer
+          description: 86400000 (24 hours).
+        maxValueBytes:
+          type: integer
+          description: 262144 (256 KiB).
+        instances:
+          type: array
+          items:
+            $ref: "#/components/schemas/TracingInstance"
+
+    TracingInstance:
+      type: object
+      required: [instance, bytes, failed]
+      properties:
+        instance:
+          type: string
+        oldest:
+          type: string
+          format: date-time
+          description: When the oldest part of its history began; absent when it records nothing or does not say.
+        bytes:
+          type: integer
+          description: The size of its history now.
+        failed:
+          type: boolean
+          description: A write error stopped its recording (DIF stops recording for good until the instance restarts).
+
+    TracingRequest:
+      type: object
+      required: [profile]
+      properties:
+        profile:
+          $ref: "#/components/schemas/TracingProfile"
+
+    TraceStatus:
+      type: string
+      description: >
+        How an execution ended, from DIF's `exchange.*` transition:
+        `completed`, `handled` (a step failed and an error route handled it),
+        `failed`, `rolled_back`, `rollback_failed`.
+      enum: [completed, handled, failed, rolled_back, rollback_failed]
+
+    TraceSummary:
+      type: object
+      description: One execution that ended. Never a header value or a body.
+      required: [id, instance, messageId, flow, status, endedAt]
+      properties:
+        id:
+          $ref: "#/components/schemas/TraceIdValue"
+        instance:
+          type: string
+          description: The instance whose history holds it.
+        version:
+          type: integer
+          description: The version the instance ran, when it is known.
+        messageId:
+          type: string
+        flow:
+          type: string
+          description: The flow the execution started in.
+        status:
+          $ref: "#/components/schemas/TraceStatus"
+        startedAt:
+          type: string
+          format: date-time
+          description: When its first transition happened, when known.
+        endedAt:
+          type: string
+          format: date-time
+        durationMs:
+          type: number
+          description: From its first transition to its end, when `startedAt` is known.
+        failedAt:
+          type: string
+          description: For `failed` and `handled`, the step that failed, as `flow/step`.
+        error:
+          type: string
+          description: >
+            For `failed` and `handled`, the error of the step that failed, at
+            most 500 characters. Untrusted text from the runtime: a client
+            shows it as plain text.
+        replayed:
+          type: boolean
+          description: True when the execution was started by a replay.
+
+    TraceIdValue:
+      type: string
+      description: >
+        Opaque, URL-safe, at most 200 characters: names an execution on an
+        instance. Valid while that instance lives and its history holds the
+        execution.
+
+    TraceInstanceStatus:
+      type: object
+      required: [instance, answered]
+      properties:
+        instance:
+          type: string
+        answered:
+          type: boolean
+        reason:
+          type: string
+          description: When not answered.
+          enum: [no-history, unreachable, timeout]
+
+    TraceList:
+      type: object
+      required: [traces, instances, complete]
+      properties:
+        traces:
+          type: array
+          items:
+            $ref: "#/components/schemas/TraceSummary"
+        instances:
+          type: array
+          items:
+            $ref: "#/components/schemas/TraceInstanceStatus"
+        complete:
+          type: boolean
+          description: False when an instance that should record did not answer.
+
+    TraceTransition:
+      type: object
+      description: >
+        One state the message reached, as DIF's history logged it. Its
+        `flow` and `step` are the ids of the graph, so a client lights the
+        node. Never a header value or a body.
+      required: [state, flow, status, time]
+      properties:
+        state:
+          type: string
+          description: The state id, for `GET .../states/{stateId}` and for a replay.
+        parent:
+          type: string
+          description: The state it came from; absent for a message that came over a wire.
+        exec:
+          type: string
+          description: The state that began its execution.
+        flow:
+          type: string
+        step:
+          type: string
+          description: Absent for a transition of the exchange (`exchange.*`).
+        kind:
+          type: string
+          description: The kind of step, as DIF says (`source`, `action`, `router`, `sink`, ...).
+        scheme:
+          type: string
+          description: The step's function, such as `queue` or `setbody`.
+        status:
+          type: string
+          description: DIF's status of the transition, such as `received`, `completed`, `routed`, `failed`, `caught`, `replayed`, `exchange.failed`.
+        time:
+          type: string
+          format: date-time
+          description: When the step started.
+        durationMs:
+          type: number
+          description: For `completed` and `failed`, how long the step took.
+        error:
+          type: string
+          description: For `failed` and `caught`, at most 500 characters. Untrusted text from the runtime.
+        link:
+          type: integer
+          description: For `routed`, the index of the link the router sent the message along.
+        detached:
+          type: boolean
+          description: "A state of a detached chain (an observer), which a client draws as a side branch."
+        joins:
+          type: array
+          description: For `gathered`, the states of the branches it combined.
+          items:
+            type: string
+
+    Trace:
+      type: object
+      required: [id, instance, messageId, transitions, truncated]
+      properties:
+        id:
+          $ref: "#/components/schemas/TraceIdValue"
+        instance:
+          type: string
+        messageId:
+          type: string
+        status:
+          allOf:
+            - $ref: "#/components/schemas/TraceStatus"
+          description: Absent while it has not ended.
+        transitions:
+          type: array
+          description: In the order the instance logged them (not the order of their times).
+          items:
+            $ref: "#/components/schemas/TraceTransition"
+        truncated:
+          type: boolean
+          description: True when it was cut at 1,000 transitions; the end may be missing.
+        expiredBefore:
+          type: boolean
+          description: True when its first states were dropped from the history; the list then starts at the oldest it retained.
+
+    TraceValueCut:
+      type: object
+      required: [key, size, kept]
+      properties:
+        key:
+          type: string
+          description: "`body`, or the name of a header."
+        size:
+          type: integer
+          description: Its size in bytes as recorded.
+        kept:
+          type: integer
+          description: How many bytes are in the answer; 0 when it was left out.
+
+    TraceMessage:
+      type: object
+      description: >
+        A message as it was at a state: its headers and its body, never its
+        metadata. Credential headers (`Authorization`, `Cookie`, `X-Api-Key`
+        and the others DIF masks) read `***` and are listed in `masked`; a
+        client never sends `***` back as a correction. The body is not
+        masked. Values are cut at 256 KiB each, 8 MiB for the state and its
+        parent together, and what was cut is listed in `truncated`.
+      required: [headers, bodyType, masked, incomplete, truncated]
+      properties:
+        headers:
+          type: object
+          description: The user headers, with the types they have (a string, a number, a map, a list).
+          additionalProperties: true
+        body:
+          description: >
+            Per `bodyType`: text for `string` and `bytes`, base64 text for
+            `base64`, the value for `json`; absent for `none`.
+        bodyType:
+          type: string
+          enum: [string, bytes, base64, json, none]
+        masked:
+          type: array
+          items:
+            type: string
+        incomplete:
+          type: array
+          description: Keys whose value the history did not store (too large, or of a type it cannot keep). They are absent above.
+          items:
+            type: string
+        truncated:
+          type: array
+          items:
+            $ref: "#/components/schemas/TraceValueCut"
+
+    TraceStateSide:
+      type: object
+      description: >
+        A state and its message, or, for a parent that could not be read,
+        the state and why (`expired`, `not-found`).
+      required: [state]
+      properties:
+        state:
+          type: string
+        transition:
+          $ref: "#/components/schemas/TraceTransition"
+        message:
+          $ref: "#/components/schemas/TraceMessage"
+        error:
+          type: string
+          enum: [expired, not-found]
+
+    TraceState:
+      type: object
+      description: >
+        The message at a state (`message`), and with `parent=true` at its
+        parent state (`parent`, absent when the state has none). For a step
+        that completed, `parent` is its input and `message` its output; for
+        one that failed, `parent` is its input and `message` the message as
+        it was when it failed. Untrusted data: a client shows it as text,
+        never as HTML.
+      required: [state, transition, message]
+      properties:
+        state:
+          type: string
+        transition:
+          $ref: "#/components/schemas/TraceTransition"
+        message:
+          $ref: "#/components/schemas/TraceMessage"
+        parent:
+          $ref: "#/components/schemas/TraceStateSide"
+
+    ReplayRequest:
+      type: object
+      required: [state, dryRun]
+      properties:
+        state:
+          type: string
+          description: A state id of the trace; the message is put together as it was there.
+        from:
+          type: string
+          description: The step it enters at, with the message as it was before that step; absent, it continues after the step that made `state`.
+        after:
+          type: boolean
+          description: With `from`, continue after that step instead.
+        set:
+          type: object
+          description: Headers to set before it continues. Not `Message-Id`, not metadata. At most 50.
+          additionalProperties:
+            type: string
+            maxLength: 65536
+        unset:
+          type: array
+          description: Headers to remove. At most 50.
+          items:
+            type: string
+        body:
+          type: string
+          description: A text that replaces the body. At most 4 MiB.
+        dryRun:
+          type: boolean
+        dryRunHash:
+          type: string
+          description: For a replay that is not a dry run, the `hash` of its dry run.
+        timeoutMs:
+          type: integer
+          minimum: 1000
+          maximum: 600000
+          default: 30000
+          description: How long the outcome is waited for.
+
+    ReplayReport:
+      type: object
+      required: [dryRun, hash, item]
+      properties:
+        dryRun:
+          type: boolean
+        hash:
+          type: string
+          description: >
+            A hash of the request (the integration, the trace, the state and
+            every correction): a dry run's is sent back as `dryRunHash` to
+            replay the same thing.
+        item:
+          $ref: "#/components/schemas/ReplayItem"
+
+    ReplayItem:
+      type: object
+      description: What DIF planned for the message and, for a replay, what came of it.
+      required: [messageId, flow]
+      properties:
+        messageId:
+          type: string
+        flow:
+          type: string
+        step:
+          type: string
+          description: Where it enters the flow; with `after`, after this step.
+        after:
+          type: boolean
+        state:
+          type: string
+          description: The state it is put together from.
+        warnings:
+          type: array
+          items:
+            type: string
+        skipped:
+          type: string
+          description: Why it need not or must not be replayed. Plain text.
+        error:
+          type: string
+          description: Why it cannot be replayed, such as values the history did not store. Plain text.
+        outcome:
+          type: string
+          description: For a replay. `pending` when it was not done within `timeoutMs`; it goes on.
+          enum: [completed, handled, failed, pending]
+        newState:
+          type: string
+          description: The state the message was in when the replay ended.
+        steps:
+          type: integer
+          description: How many steps the replay ran.
+        traceId:
+          allOf:
+            - $ref: "#/components/schemas/TraceIdValue"
+          description: For a replay that ran, the trace of the new execution.
+
+    TraceGap:
+      type: object
+      required: [instance, reason]
+      properties:
+        instance:
+          type: string
+        reason:
+          type: string
+          description: "`expired`: its history dropped executions before they were read. `replaced`: the instance is gone or new."
+          enum: [expired, replaced]
+
+    SandboxRunRequest:
+      type: object
+      required: [flow]
+      properties:
+        version:
+          type: integer
+          description: The version to run; absent, the draft (404 `no-draft` when there is none).
+        flow:
+          type: string
+        headers:
+          type: object
+          additionalProperties:
+            type: string
+          description: At most 50.
+        body:
+          type: string
+          description: At most 1 MiB.
+
+    SandboxStep:
+      type: object
+      required: [step, kind]
+      properties:
+        step:
+          type: string
+        kind:
+          type: string
+        scheme:
+          type: string
+        durationMs:
+          type: number
+        bodyBefore:
+          type: string
+        bodyAfter:
+          type: string
+        headersSet:
+          type: object
+          additionalProperties: true
+        headersRemoved:
+          type: array
+          items:
+            type: string
+        error:
+          type: string
+
+    SandboxRun:
+      type: object
+      description: >
+        A run in the workbench's sandbox, never in a runtime: labelled as
+        such. Bodies are cut at 256 KiB each.
+      required: [sandbox, flow, status, steps]
+      properties:
+        sandbox:
+          type: boolean
+          enum: [true]
+        flow:
+          type: string
+        status:
+          type: string
+          enum: [ok, failed]
+        durationMs:
+          type: number
+        trail:
+          type: array
+          description: The steps it went through, in order, as `kind:step`.
+          items:
+            type: string
+        output:
+          type: object
+          properties:
+            headers:
+              type: object
+              additionalProperties: true
+            body:
+              type: string
+        steps:
+          type: array
+          items:
+            $ref: "#/components/schemas/SandboxStep"
+        error:
+          type: string
+          description: For `failed`, why. Plain text.
+
+    SharePayload:
+      type: object
+      required: [integration, traceId, state]
+      properties:
+        integration:
+          $ref: "#/components/schemas/IntegrationId"
+        traceId:
+          $ref: "#/components/schemas/TraceIdValue"
+        state:
+          type: string
+        side:
+          type: string
+          description: "`state`: the message at the state (a step's output). `parent`: at its parent (the step's input)."
+          enum: [state, parent]
+          default: state
+
+    PayloadShare:
+      type: object
+      description: What a `share` message of a conversation holds.
+      required: [integration, traceId, state, message]
+      properties:
+        integration:
+          $ref: "#/components/schemas/IntegrationId"
+        traceId:
+          $ref: "#/components/schemas/TraceIdValue"
+        state:
+          type: string
+        flow:
+          type: string
+        step:
+          type: string
+        message:
+          $ref: "#/components/schemas/TraceMessage"
+
+    ReplayChange:
+      type: object
+      description: For a change request of kind `replay`, what would be replayed.
+      required: [traceId, state]
+      properties:
+        traceId:
+          $ref: "#/components/schemas/TraceIdValue"
+        state:
+          type: string
+        from:
+          type: string
+        after:
+          type: boolean
+        set:
+          type: object
+          additionalProperties:
+            type: string
+        unset:
+          type: array
+          items:
+            type: string
