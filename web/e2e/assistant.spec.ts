@@ -154,6 +154,8 @@ test.describe('approval cards', () => {
 		await proposal.getByTestId('approve').click();
 		await expect(proposal).toHaveAttribute('data-status', 'executed');
 		await expect(proposal.getByTestId('card-outcome')).toContainText('Deployed v2 of Orders intake.');
+		// The focus goes to what came of it, not to the page.
+		await expect(proposal.getByTestId('card-outcome')).toBeFocused();
 		await expect(dock(page).locator('[data-role="note"]')).toContainText('Approved and executed: Deploy orders v2');
 		await expect(dock(page).locator('[data-role="note"]')).toContainText('Factory');
 		await expect(tile(page, 'orders').getByTestId('deployed-version')).toHaveText('v2');
@@ -169,11 +171,14 @@ test.describe('approval cards', () => {
 		await expect(proposal.getByTestId('card-target')).toHaveText('Stopped');
 		await proposal.getByTestId('reject').click();
 		await expect(proposal.getByTestId('reject-reason')).toBeFocused();
+		await expect(proposal.getByTestId('reject-reason')).toHaveAttribute('maxlength', '500');
 		await proposal.getByTestId('reject-reason').fill('Not during the demo');
 		await proposal.getByTestId('confirm-reject').click();
 
 		await expect(proposal).toHaveAttribute('data-status', 'rejected');
 		await expect(proposal.getByTestId('card-outcome')).toContainText('Rejected');
+		await expect(proposal.getByTestId('card-outcome')).toBeFocused();
+		await expect(proposal.getByTestId('reject-reason')).toHaveCount(0);
 		await expect(dock(page).locator('[data-role="note"]')).toContainText('Reason: Not during the demo');
 		await expect(tile(page, 'ticker')).toHaveAttribute('data-state', 'running');
 	});
@@ -307,6 +312,186 @@ test.describe('the keyboard', () => {
 		await page.keyboard.press('Escape');
 		await expect(panel).toBeHidden();
 		await expect(indicator).toBeFocused();
+	});
+});
+
+test.describe('the user stays where they went', () => {
+	test('a directive that comes after the user went elsewhere does not pull them back: it is offered', async ({ page }) => {
+		await openFleet(page);
+		await messageBox(page).fill('open orders intake slowly');
+		await messageBox(page).press('Enter');
+		await tile(page, 'pricing').getByRole('link').first().click();
+		await expect(page).toHaveURL(/\/i\/pricing$/);
+
+		const offer = dock(page).getByTestId('directive-offer');
+		await expect(offer).toHaveText('Open the flow intake of Orders intake');
+		await expect(dock(page).locator('[data-streaming]')).toHaveCount(0);
+		await expect(page).toHaveURL(/\/i\/pricing$/);
+
+		await offer.click();
+		await expect(page).toHaveURL(/\/i\/orders\/f\/intake$/);
+	});
+
+	test('a directive does not close an open dialog: the approvals panel stays, the directive is offered', async ({ page }) => {
+		await openFleet(page);
+		await messageBox(page).fill('open orders intake slowly');
+		await messageBox(page).press('Enter');
+		await page.getByTestId('approvals').click();
+		const panel = page.getByTestId('approvals-panel');
+		await expect(panel).toBeVisible();
+
+		await expect(dock(page).getByTestId('directive-offer')).toHaveCount(1, { timeout: 15_000 });
+		await expect(panel).toBeVisible();
+		await expect(page).toHaveURL(/\/$/);
+		await page.keyboard.press('Escape');
+		await expect(panel).toBeHidden();
+	});
+
+	test('no question is asked on the user\'s behalf: unsaved source holds a directive; refused, nothing is written', async ({ page }) => {
+		const dialogs: string[] = [];
+		page.on('dialog', (dialog) => {
+			dialogs.push(dialog.message());
+			void dialog.dismiss();
+		});
+		await openFleet(page, '/i/orders');
+		const source = page.getByTestId('source-text');
+		await source.fill(`${await source.inputValue()}\n# a note of mine`);
+
+		await ask(page, 'what is failing');
+		expect(dialogs).toEqual([]);
+		await expect(page).toHaveURL(/\/i\/orders$/);
+		const offer = dock(page).getByTestId('directive-offer');
+		await expect(offer).toHaveText('Show failed integrations');
+
+		// Clicked, the user is asked by the page; they choose to stay: nothing is written into the canvas URL.
+		await offer.click();
+		await expect.poll(() => dialogs.length).toBe(1);
+		await page.waitForTimeout(400);
+		await expect(page).toHaveURL(/\/i\/orders$/);
+		expect(new URL(page.url()).search).toBe('');
+		await expect(source).toHaveValue(/# a note of mine$/);
+	});
+
+	test('the end of a turn does not take the focus from where the user went', async ({ page }) => {
+		await openFleet(page);
+		await ask(page, 'stop ticker');
+		await messageBox(page).fill('hello slowly');
+		await messageBox(page).press('Enter');
+		await expect(messageBox(page)).toBeDisabled();
+
+		const proposal = card(dock(page));
+		await proposal.getByTestId('reject').click();
+		const reason = proposal.getByTestId('reject-reason');
+		await expect(reason).toBeFocused();
+		await expect(messageBox(page)).toBeEnabled({ timeout: 15_000 });
+		await page.keyboard.type('typed after the turn');
+		await expect(reason).toBeFocused();
+		await expect(reason).toHaveValue('typed after the turn');
+		await expect(messageBox(page)).toHaveValue('');
+	});
+
+	test('a finished answer is announced while the dock is closed', async ({ page }) => {
+		await openFleet(page);
+		await messageBox(page).fill('hello slowly');
+		await messageBox(page).press('Enter');
+		await dock(page).getByTestId('dock-toggle').click();
+		await expect(dock(page).getByTestId('dock-toggle')).toHaveAttribute('aria-expanded', 'false');
+
+		const announcement = page.getByTestId('announcement');
+		await expect(announcement).toContainText('The assistant answered: I am the mock assistant', { timeout: 15_000 });
+		expect(await announcement.evaluate((element) => element.closest('[hidden]') === null)).toBe(true);
+	});
+
+	test('after a dropped stream nothing can be sent while the turn runs on; chat.updated says when it ended', async ({ page, request }) => {
+		await openFleet(page);
+		await hook(request, 'chat/drop-next', { after: 3, linger: 2500 });
+		await messageBox(page).fill('what is failing');
+		await messageBox(page).press('Enter');
+
+		await expect(dock(page).getByTestId('interrupted')).toBeVisible();
+		await expect(messageBox(page)).toBeDisabled();
+		await expect(dock(page).getByTestId('turn-elsewhere')).toBeVisible();
+
+		await expect(messageBox(page)).toBeEnabled({ timeout: 15_000 });
+		await expect(dock(page).locator('[data-role="assistant"]').last()).toContainText('I filtered the tiles to show only those.');
+		await expect(dock(page).getByTestId('send-problem')).toHaveCount(0);
+		await ask(page, 'hello');
+		await expect(dock(page).getByTestId('send-problem')).toHaveCount(0);
+	});
+});
+
+test.describe('the card, from every side', () => {
+	test('a card in the panel of another page reads its diff when it is opened; ids are never doubled', async ({ page, context, request }) => {
+		await hook(request, 'integrations/orders/version', {});
+		await openFleet(page);
+		await ask(page, 'deploy orders v2');
+
+		const second = await context.newPage();
+		await openFleet(second);
+		await second.getByTestId('approvals').click();
+		const panelCard = card(second.getByTestId('approvals-panel'));
+		const diff = panelCard.getByTestId('card-diff');
+		await expect(diff.locator('summary')).toHaveText('Diff');
+		const read = second.waitForRequest((call) => /\/api\/changes\/[^/?]+$/.test(new URL(call.url()).pathname));
+		await diff.locator('summary').click();
+		await read;
+		await expect(diff.locator('[data-testid="diff-line"][data-op="add"]')).toHaveCount(1);
+		await expect(diff.locator('summary')).toContainText('+1 −1');
+		await second.close();
+
+		// The same change in the chat and in the panel of one page: every id once.
+		await page.getByTestId('approvals').click();
+		const doubled = await page.evaluate(() => {
+			const ids = [...document.querySelectorAll('[id]')].map((element) => element.id);
+			return ids.filter((id, index) => ids.indexOf(id) !== index);
+		});
+		expect(doubled).toEqual([]);
+	});
+
+	test('a deploy without validation or tests says so', async ({ page, request }) => {
+		await hook(request, 'integrations/orders/version', {});
+		await openFleet(page);
+		await ask(page, 'deploy orders v2 without reports');
+
+		const proposal = card(dock(page));
+		await expect(proposal.getByTestId('card-validation')).toContainText('No validation was run.');
+		await expect(proposal.getByTestId('card-tests')).toContainText('No test report.');
+	});
+
+	test('a start shows the deployed version, its validation and capabilities', async ({ page, request }) => {
+		await hook(request, 'integrations/ticker/state', { state: 'stopped' });
+		await openFleet(page);
+		await ask(page, 'start ticker');
+
+		const proposal = card(dock(page));
+		await expect(proposal.getByTestId('card-target')).toHaveText('Running');
+		await expect(proposal.getByTestId('card-versions')).toHaveText('v1, deployed');
+		await expect(proposal.getByTestId('card-validation')).toContainText('Valid');
+		await expect(proposal.getByTestId('card-capability')).toContainText('/var/log/ticker.log');
+		await expect(proposal.getByTestId('card-diff')).toHaveCount(0);
+		await expect(proposal.getByTestId('card-tests')).toHaveCount(0);
+	});
+
+	test('the header says it does not know the count until the list was read, and why when it cannot be', async ({ page }) => {
+		const pendingList = (url: URL) => url.pathname === '/api/changes' && url.searchParams.get('status') === 'pending';
+		await page.route(pendingList, (route) =>
+			route.fulfill({
+				status: 503,
+				contentType: 'application/problem+json',
+				body: JSON.stringify({ title: 'Service Unavailable', status: 503, detail: 'The store is down.' })
+			})
+		);
+		await openFleet(page);
+		await expect(page.getByTestId('approvals-count')).toHaveText('!');
+		await expect(page.getByTestId('approvals')).toHaveAccessibleName('Waiting for approval: not known, the list cannot be read');
+		await page.getByTestId('approvals').click();
+		await expect(page.getByTestId('approvals-problem')).toContainText('The store is down.');
+		await expect(page.getByTestId('approvals-none')).toHaveCount(0);
+
+		await page.unroute(pendingList);
+		await page.getByTestId('approvals-problem').getByRole('button', { name: 'Try again' }).click();
+		await expect(page.getByTestId('approvals-none')).toBeVisible();
+		await expect(page.getByTestId('approvals-count')).toHaveText('0');
 	});
 });
 
