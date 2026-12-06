@@ -1651,14 +1651,22 @@ components:
         lines:
           type: array
           description: >
-            Every line of both canonical texts, in order; a client folds long
-            runs of `equal` itself. Every line is `equal` when both are equal.
+            From `GET /diff`: every line of both canonical texts, in order; a
+            client folds long runs of `equal` itself. Every line is `equal`
+            when both are equal. In a change request's review: only the
+            changed lines with at most 3 `equal` lines of context around each
+            run, at most 2000 lines in all (`truncated` when cut).
           items:
             $ref: "#/components/schemas/DiffLine"
         added:
           type: integer
+          description: Lines added in all, also when `lines` is cut.
         removed:
           type: integer
+          description: Lines removed in all, also when `lines` is cut.
+        truncated:
+          type: boolean
+          description: True when `lines` was cut at its limit.
         changes:
           allOf:
             - $ref: "#/components/schemas/Changes"
@@ -2115,8 +2123,15 @@ components:
         replace and the one it would deploy, the diff between them (absent
         when nothing is deployed yet or both are equal), the validation and
         tests of the new version, its capabilities, and those it has that
-        the deployed version does not. For play and stop: the state now and
-        what it would be.
+        the deployed version does not. For play: the state now, the deployed
+        version (`toVersion`), its validation, its capabilities, and those it
+        has that the version which ran last does not (all of them when no
+        version of the integration has run yet). For stop: the state now.
+        `validation` and `tests` are absent when they could not be made (the
+        workbench refused or did not answer); a client says so rather than
+        showing nothing. In the list of change requests and in
+        `change.updated`, `diff` is left out to keep them small: read the
+        change request itself for it.
       required: [state, capabilities, capabilitiesAdded]
       properties:
         state:
