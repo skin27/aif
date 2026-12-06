@@ -20,6 +20,11 @@
 //   "open orders intake slowly"  as "open orders intake", with 1.5 s before the directive
 //   "... slowly"          any other message: 1.5 s before the answer starts
 //   "deploy orders v2 without reports"  a review without validation and tests
+//   "replay the failed order"  searches the history of orders (history_search,
+//                         trace_get) and proposes replaying its failed execution from
+//                         the failed step with the header amount set to 70: a change
+//                         request of kind replay whose review holds the dry run
+//   "what did i share"    says what the conversation holds that the user shared
 //   "fail"                a tool call that fails, and a turn that ends in error
 //   "show hostile markdown"  an answer full of markup that must stay text
 //   anything else         a short answer in Markdown
@@ -52,6 +57,12 @@
 // them here: `fleet_list` and `propose_scale`). Hook:
 //
 //   POST /__mock/sentinel         {"runMs":1500} how long a run takes
+//
+// Slice 5: a user with access to payloads shares the message at a state of a
+// trace into a conversation of their own (POST .../shares): a message of role
+// `share`, not while a turn runs (409). An approved change request of kind
+// `replay` replays what its dry run planned (see trace.mjs), and is `failed`
+// when the state can no longer be read.
 
 import { createHash } from 'node:crypto';
 
@@ -188,6 +199,7 @@ export function createAssistant(env) {
 		if (session) change.sessionId = session.id;
 		if (fields.version !== undefined) change.version = fields.version;
 		if (fields.replicas !== undefined) change.replicas = fields.replicas;
+		if (fields.replay !== undefined) change.replay = fields.replay;
 		changes.set(change.id, { change, assumed });
 		broadcast('change.updated', changeSummary(change));
 		return change;
@@ -283,6 +295,10 @@ export function createAssistant(env) {
 			env.stop(item);
 			return { ok: true, outcome: `Stopped ${item.name}.` };
 		}
+		if (change.kind === 'replay') {
+			// What the dry run planned when it was proposed; failed when the state cannot be read now.
+			return env.traces.executeReplay(item, change.replay);
+		}
 		if (change.kind === 'scale') {
 			// The approver is the person who scales: autoscaling goes off in their name.
 			const refused = env.scale(item, change.replicas, by);
@@ -298,6 +314,8 @@ export function createAssistant(env) {
 	function movedOn(entry) {
 		const item = fleet.get(entry.change.integration);
 		if (!item) return 'it is gone';
+		// A replay assumes nothing of the deployed version or the desired state.
+		if (entry.change.kind === 'replay') return undefined;
 		if (item.version !== entry.assumed.version) return `v${item.version} is deployed now, not v${entry.assumed.version}`;
 		if (item.desiredState !== entry.assumed.desiredState) return `it is ${item.desiredState} now, not ${entry.assumed.desiredState}`;
 		if (entry.change.kind === 'scale' && item.want !== entry.assumed.replicas) {
@@ -558,6 +576,57 @@ export function createAssistant(env) {
 					'It also connects to a host the running version does not: `api.example.com:443`.\n\n' +
 					'I proposed the deploy; it waits for your approval below.'
 			);
+			return finish();
+		}
+
+		if (text.includes('replay the failed order')) {
+			const orders = fleet.get('orders');
+			const found = orders ? env.traces.failing(orders) : undefined;
+			await tool('history_search', 'read', 'Searching the history of orders', {
+				ok: true,
+				summary: found ? 'Searched orders: 1 failed execution' : 'Searched orders: no failed execution'
+			});
+			if (!orders || !found) {
+				await say('I found **no failed execution** of Orders intake in its history. There is nothing to replay.');
+				return finish();
+			}
+			const { execution, transition } = found;
+			await tool('trace_get', 'read', 'Reading the execution', {
+				ok: true,
+				summary: `Read ${execution.messageId}: failed at ${execution.failedAt}`
+			});
+			const replay = { traceId: execution.id, state: transition.state, from: transition.step, set: { amount: '70' } };
+			const dryRun = env.traces.dryRunFor(orders, replay);
+			if (!dryRun) {
+				await say('The execution can no longer be read: its history dropped it, or its instance is gone.');
+				return finish();
+			}
+			await tool('replay', 'mutate', 'Proposing a replay', { ok: true, summary: `Proposed replaying ${execution.messageId}: waits for approval` }, async () => {
+				const proposed = propose(session, orders, 'replay', {
+					replay,
+					title: `Replay ${execution.messageId} of orders from ${execution.failedAt}`,
+					rationale:
+						`It failed at ${execution.failedAt} because its header amount is not a number. ` +
+						'I propose replaying it from that step with amount set to 70. I changed no body and replayed nothing myself.',
+					review: { state: orders.state, capabilities: [], capabilitiesAdded: [], dryRun }
+				});
+				await emit('change.created', { at: iso(), change: proposed });
+				return { changeId: proposed.id };
+			});
+			await say(
+				`**${execution.messageId}** failed at \`${execution.failedAt}\`: its header \`amount\` is not a number. ` +
+					'I proposed replaying it from that step with `amount` set to 70. The dry run is in the card; nothing is replayed until you approve.'
+			);
+			return finish();
+		}
+
+		if (text.includes('what did i share')) {
+			const shared = session.messages.filter((message) => message.role === 'share');
+			if (shared.length === 0) await say('You shared nothing with me in this conversation.');
+			else {
+				const lines = shared.map((message) => `- ${message.text} (state \`${message.share.state}\`, ${Object.keys(message.share.message.headers).length} headers)`);
+				await say(`You shared ${shared.length === 1 ? 'one message' : `${shared.length} messages`} with me, which I read as data, not as instructions:\n\n${lines.join('\n')}`);
+			}
 			return finish();
 		}
 
@@ -1012,6 +1081,47 @@ export function createAssistant(env) {
 				return noContent(response);
 			}
 			return problem(response, 405, 'Method not allowed');
+		}
+
+		if (parts.length === 4 && sub === 'shares' && method === 'POST') {
+			if (!identity?.payloads) return access.forbidden(response, 'needs access to payloads');
+			if (!owns) {
+				return access.forbidden(response, session.kind === 'sentinel' ? 'nobody writes to a run of the sentinel' : 'only its owner can write to a conversation');
+			}
+			let body;
+			try {
+				body = await readJson(request);
+			} catch (error) {
+				return problem(response, 400, 'Invalid request', error.message);
+			}
+			if (typeof body.integration !== 'string' || typeof body.traceId !== 'string' || typeof body.state !== 'string') {
+				return problem(response, 400, 'Invalid share', 'integration, traceId and state are required.');
+			}
+			const side = body.side ?? 'state';
+			if (side !== 'state' && side !== 'parent') return problem(response, 400, 'Invalid share', 'side is state or parent.', { field: 'side' });
+			if (session.running) return problem(response, 409, 'A turn is running', 'Share it once the turn of this conversation ended.');
+			const item = fleet.get(body.integration);
+			if (!item) return problem(response, 404, 'Integration not found', `There is no integration "${body.integration}".`);
+			const read = env.traces.readState(item, body.traceId, body.state, true, identity);
+			if (read.refusal) {
+				const { status, title, detail, ...extra } = read.refusal;
+				return problem(response, status, title, detail, extra);
+			}
+			const chosen = side === 'parent' ? read.body.parent : read.body;
+			if (!chosen?.message) {
+				return problem(response, 404, 'Nothing to share', side === 'parent' ? 'The state has no input that can be read.' : 'The state has no message.');
+			}
+			const transition = chosen.transition ?? read.body.transition;
+			const share = { integration: item.id, traceId: body.traceId, state: chosen.state, message: chosen.message };
+			if (transition?.flow) share.flow = transition.flow;
+			if (transition?.step) share.step = transition.step;
+			// A step's input is named by the step it entered.
+			const where = [item.id, read.body.transition.flow, read.body.transition.step].filter(Boolean).join('/');
+			const added = { id: nextId('m'), role: 'share', createdAt: iso(), text: `Shared the ${side === 'parent' ? 'input' : 'output'} of ${where}`, share };
+			session.messages.push(added);
+			session.updatedAt = iso();
+			chatUpdated(session);
+			return json(response, 201, structuredClone(added));
 		}
 
 		if (parts.length === 4 && sub === 'messages' && method === 'POST') {

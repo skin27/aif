@@ -77,6 +77,13 @@
 //                                                autoscaler sees (and the tile shows)
 //   POST   /__mock/integrations/{id}/ungrantable-version  {"target":"${host}:443"} saves a
 //                                                version with a capability the sandbox cannot grant
+//
+// Slice 5: trace mode and replay (see trace.mjs): the trace profile, the
+// executions of each instance's history, their transitions and the message
+// at each state (for those with access to payloads), replay with a dry run
+// first, the live stream of executions, runs in the sandbox; shares of a
+// payload with the assistant and replays it proposes (see assistant.mjs);
+// access to payloads (see access.mjs). Hooks at /__mock/integrations/{id}/traces.
 
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -87,6 +94,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { createAccess, roleOf } from './access.mjs';
 import { createAssistant } from './assistant.mjs';
+import { createTraces } from './trace.mjs';
 import {
 	canonicalOf,
 	changesOf,
@@ -129,6 +137,8 @@ const SELF_STARTING = new Set(['timer', 'quartz', 'repeater', 'counter', 'file',
 const NODES = ['node-a', 'node-b', 'node-c'];
 const MOST_REPLICAS = 100;
 const LOCAL = Object.freeze({ id: 'local', name: 'local' });
+/** The routes of slice 5 under an integration: trace mode, replay, runs in the sandbox. */
+const TRACE_ROUTES = new Set(['tracing', 'traces', 'trace-events', 'sandbox-runs']);
 const AUTOSCALE_DEFAULTS = Object.freeze({ enabled: false, targetInFlight: 10, cooldownSeconds: 60 });
 
 /** What the sandbox cannot grant on its own terms: a target known per message, or every target. */
@@ -534,6 +544,7 @@ export function createMock(options = {}) {
 		streamUp = true;
 		assistant.reset();
 		access.reset();
+		traces.reset();
 	}
 
 	function summary(item) {
@@ -599,7 +610,7 @@ export function createMock(options = {}) {
 			return out;
 		});
 		const grants = grantsOf(capabilitiesOfVersion(deployedOf(item)).capabilities);
-		return { ...summary(item), flows, instances, createdAt: item.createdAt, grants, sandboxed: true };
+		return { ...summary(item), flows, instances, createdAt: item.createdAt, grants, sandboxed: true, tracing: traces.tracingOf(item) };
 	}
 
 	function sorted() {
@@ -985,6 +996,7 @@ export function createMock(options = {}) {
 			streams.delete(stream);
 			stream.end();
 		}
+		traces.closeStreams(match);
 	}
 
 	function dropStreams() {
@@ -1154,6 +1166,8 @@ export function createMock(options = {}) {
 			}
 			return json(response, 200, stats(item, minutes, url.searchParams.get('flow')));
 		}
+
+		if (parts.length >= 3 && TRACE_ROUTES.has(action)) return traces.route(request, response, url, item, parts.slice(2), method);
 
 		return design(request, response, url, item, parts.slice(2), method);
 	}
@@ -1551,6 +1565,7 @@ export function createMock(options = {}) {
 				return json(response, 200, summary(created));
 			}
 			if (!item) return problem(response, 404, 'Integration not found');
+			if (parts.length === 3 && parts[2] === 'traces' && method === 'POST') return traces.hook(response, item, body);
 			if (parts.length === 3 && parts[2] === 'version' && method === 'POST') {
 				// Someone else saves a version: the latest, with one option changed.
 				const latest = latestOf(item);
@@ -1672,6 +1687,20 @@ export function createMock(options = {}) {
 
 	const access = createAccess({ json, problem, iso, closeStreams });
 
+	const traces = createTraces({
+		fleet,
+		iso,
+		json,
+		problem,
+		readJson,
+		access,
+		deployedOf,
+		versionOf,
+		capabilitiesOfVersion,
+		touch,
+		pingMs
+	});
+
 	const assistant = createAssistant({
 		fleet,
 		iso,
@@ -1690,6 +1719,7 @@ export function createMock(options = {}) {
 		capabilitiesOfVersion,
 		touch,
 		access,
+		traces,
 		pingMs,
 		turnDelayMs: options.turnDelayMs,
 		sentinelRunMs: options.sentinelRunMs
@@ -1719,6 +1749,7 @@ export function createMock(options = {}) {
 		},
 		close() {
 			assistant.close();
+			traces.close();
 			for (const timer of timers) clearInterval(timer);
 			for (const item of fleet.values()) clearTimeout(item.timer);
 			dropStreams();
