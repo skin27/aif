@@ -26,6 +26,7 @@ import (
 	"github.com/skin27/aif/internal/runtime"
 	"github.com/skin27/aif/internal/sentinel"
 	"github.com/skin27/aif/internal/store"
+	"github.com/skin27/aif/internal/trace"
 	"github.com/skin27/aif/internal/webui"
 	"github.com/skin27/aif/internal/workbench"
 )
@@ -160,7 +161,20 @@ func serve(ctx context.Context, opts options, stderr io.Writer) (err error) {
 	if err := seedFleet(ctx, fl, ds, opts.seeds, log); err != nil {
 		return err
 	}
-	chg, err := changes.New(changes.Config{Store: db, Fleet: fl, Design: ds, Publisher: hub, Logger: log})
+	// The trace router reaches the runtimes' history with their own tokens,
+	// which only the orchestrator knows.
+	tokens, ok := orch.(orchestrator.TokenSource)
+	if !ok {
+		return errors.New("the orchestrator gives its runtimes no tokens")
+	}
+	traces, err := trace.New(trace.Config{Fleet: fl, Tokens: tokens, Design: ds, Audit: db, Transport: monitorTransport, Logger: log})
+	if err != nil {
+		return err
+	}
+	// The live streams of trace mode end with the Factory; this runs again
+	// below in the orderly stop.
+	defer traces.Close()
+	chg, err := changes.New(changes.Config{Store: db, Fleet: fl, Design: ds, Publisher: hub, Replayer: traces, Logger: log})
 	if err != nil {
 		return err
 	}
@@ -170,7 +184,7 @@ func serve(ctx context.Context, opts options, stderr io.Writer) (err error) {
 	}
 	assistant, err := agent.New(agent.Config{
 		Store: db, Model: model, Checker: checker, ModelName: opts.agentModel,
-		Fleet: fl, Design: ds, Runtimes: client, Changes: chg, Sessions: hub,
+		Fleet: fl, Design: ds, Runtimes: client, Changes: chg, Traces: traces, Sessions: hub,
 		Budget: opts.agentBudget, Logger: log,
 	})
 	if err != nil {
@@ -221,6 +235,7 @@ func serve(ctx context.Context, opts options, stderr io.Writer) (err error) {
 		Assistant:   assistant,
 		Changes:     chg,
 		Sentinel:    sen,
+		Traces:      traces,
 		UI:          ui,
 		Auth:        access,
 		MCP:         mcp,
@@ -286,6 +301,7 @@ func serve(ctx context.Context, opts options, stderr io.Writer) (err error) {
 	// whose run ends with its turn.
 	stopHub()
 	hubDone.Wait()
+	traces.Close()
 	stopSentinel()
 	sentinelDone.Wait()
 	closeCtx, cancelClose := context.WithTimeout(context.WithoutCancel(ctx), assistantShutdownTimeout)
@@ -340,7 +356,7 @@ func startAuth(ctx context.Context, opts options, db *store.SQLite, log *slog.Lo
 	if opts.oidcIssuer != "" {
 		cfg.OIDC = &auth.OIDC{
 			Issuer: opts.oidcIssuer, ClientID: opts.oidcClientID, ClientSecret: opts.oidcClientSecret,
-			PublicURL: opts.publicURL, RolesClaim: opts.oidcRolesClaim, Groups: opts.oidcRoles,
+			PublicURL: opts.publicURL, RolesClaim: opts.oidcRolesClaim, Groups: opts.oidcRoles, PayloadGroup: opts.oidcPayloadGroup,
 		}
 	}
 	access, err := auth.New(cfg)
@@ -352,7 +368,7 @@ func startAuth(ctx context.Context, opts options, db *store.SQLite, log *slog.Lo
 		return access, nil
 	}
 	log.Info("authentication: oidc mode", "issuer", opts.oidcIssuer, "public_url", opts.publicURL,
-		"roles_claim", opts.oidcRolesClaim, "role_mappings", len(opts.oidcRoles))
+		"roles_claim", opts.oidcRolesClaim, "role_mappings", len(opts.oidcRoles), "payload_group", opts.oidcPayloadGroup != "")
 	if len(opts.oidcRoles) == 0 {
 		log.Warn("no --oidc-role is given: users who sign in have no role and can read nothing")
 	}

@@ -122,13 +122,15 @@ type Session struct {
 // ChatMessage is a message of a conversation as people see it.
 type ChatMessage struct {
 	ID         string
-	Role       string // user, assistant or note
+	Role       string // user, assistant, note or share
 	CreatedAt  time.Time
 	Text       string
 	Context    *Context
 	ToolCalls  []ToolCall
 	StopReason string
 	Error      string // for an assistant message whose turn ended in an error
+	// Share is, for a share, the payload that was shared.
+	Share *PayloadShare
 }
 
 // SessionDetail is a conversation with its messages.

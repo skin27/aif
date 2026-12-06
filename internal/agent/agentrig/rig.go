@@ -28,6 +28,8 @@ import (
 	rt "github.com/skin27/aif/internal/runtime"
 	"github.com/skin27/aif/internal/runtimetest"
 	"github.com/skin27/aif/internal/store"
+	"github.com/skin27/aif/internal/trace"
+	"github.com/skin27/aif/internal/trace/tracetest"
 	"github.com/skin27/aif/internal/workbench"
 )
 
@@ -80,6 +82,9 @@ type Rig struct {
 	Monitors *MonitorFleet
 	Design   *design.Service
 	Changes  *changes.Service
+	// Traces is the trace router, on the runtimes of Monitors, whose tokens
+	// are tracetest.Tokens.
+	Traces   *trace.Service
 	Runtimes *Runtimes
 	Script   *agenttest.Script
 	Agent    *agent.Service
@@ -139,7 +144,13 @@ func (r *Rig) open() {
 	if r.Opts.Publisher != nil {
 		pub = both{r.Hub, r.Opts.Publisher}
 	}
-	chg, err := changes.New(changes.Config{Store: db, Fleet: fl, Design: ds, Publisher: pub, Logger: discard})
+	traces, err := trace.New(trace.Config{Fleet: r.Monitors, Tokens: tracetest.TokenSource{}, Design: ds, Audit: db, Logger: discard,
+		FollowInterval: 50 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Traces = traces
+	chg, err := changes.New(changes.Config{Store: db, Fleet: fl, Design: ds, Publisher: pub, Replayer: traces, Logger: discard})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +162,7 @@ func (r *Rig) open() {
 	}
 	a, err := agent.New(agent.Config{
 		Store: db, Model: model, Checker: r.Opts.Checker, ModelName: name,
-		Fleet: r.Monitors, Design: ds, Runtimes: r.Runtimes, Changes: chg, Sessions: r.Opts.Sessions,
+		Fleet: r.Monitors, Design: ds, Runtimes: r.Runtimes, Changes: chg, Traces: traces, Sessions: r.Opts.Sessions,
 		Budget: r.Opts.Budget, MaxToolCalls: r.Opts.MaxToolCalls, Logger: discard,
 	})
 	if err != nil {
@@ -162,6 +173,9 @@ func (r *Rig) open() {
 }
 
 func (r *Rig) close() {
+	if r.Traces != nil {
+		r.Traces.Close()
+	}
 	if r.Agent != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = r.Agent.Close(ctx)
@@ -170,7 +184,7 @@ func (r *Rig) close() {
 	if r.DB != nil {
 		_ = r.DB.Close()
 	}
-	r.Agent, r.DB = nil, nil
+	r.Agent, r.DB, r.Traces = nil, nil, nil
 }
 
 // Reopen stops the assistant, closes the store and opens everything again,

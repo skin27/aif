@@ -66,6 +66,9 @@ type Config struct {
 	Changes   Changes
 	// Sentinel serves /api/sentinel; without it those routes answer 503.
 	Sentinel Sentinel
+	// Traces serves the routes of trace mode and the shares of payloads;
+	// without it they answer 503.
+	Traces Traces
 	// UI serves every path that is not under /api/, /auth/ or /mcp.
 	UI http.Handler
 	// Auth authenticates requests and keeps sessions and tokens; nil is
@@ -197,6 +200,9 @@ func NewHandler(cfg Config) (http.Handler, error) {
 			http.MethodDelete: operator(s.deleteSession),
 		}))
 		api.Handle("/api/chat/sessions/{sessionId}/messages", s.methods(map[string]http.HandlerFunc{http.MethodPost: operator(s.sendMessage)}))
+		api.Handle("/api/chat/sessions/{sessionId}/shares", s.methods(map[string]http.HandlerFunc{
+			http.MethodPost: auth.RequirePayloadsFunc(auth.Operator, s.sharePayload),
+		}))
 		api.Handle("/api/changes", s.methods(map[string]http.HandlerFunc{http.MethodGet: viewer(s.listChanges)}))
 		api.Handle("/api/changes/{changeId}", s.methods(map[string]http.HandlerFunc{http.MethodGet: viewer(s.getChange)}))
 		api.Handle("/api/changes/{changeId}/approve", s.methods(map[string]http.HandlerFunc{http.MethodPost: approver(s.slow(s.approveChange))}))
@@ -212,6 +218,7 @@ func NewHandler(cfg Config) (http.Handler, error) {
 		}
 	}
 	s.sentinelRoutes(api)
+	s.traceRoutes(api)
 	api.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		s.problem(w, http.StatusNotFound, "the API has no such route")
 	})

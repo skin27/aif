@@ -28,6 +28,9 @@ type Assistant interface {
 	SessionInfo(ctx context.Context, id string) (agent.Session, error)
 	DeleteSession(ctx context.Context, id string) error
 	Send(ctx context.Context, id, text string, page *agent.Context) (*agent.Turn, error)
+	// Share adds a payload that read reads to a conversation, as a message
+	// of role share.
+	Share(ctx context.Context, id string, read func(ctx context.Context) (agent.PayloadShare, string, error)) (agent.ChatMessage, error)
 }
 
 // Changes is what the routes need of the change requests.

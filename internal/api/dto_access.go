@@ -25,6 +25,8 @@ type sessionInfo struct {
 	User          *userInfo `json:"user,omitempty"`
 	Roles         []string  `json:"roles"`
 	ExpiresAt     utc       `json:"expiresAt,omitzero"`
+	// Payloads says whether the request has access to payloads.
+	Payloads bool `json:"payloads"`
 }
 
 type tokenView struct {
@@ -71,6 +73,7 @@ func sessionInfoView(mode auth.Mode, id auth.Identity) sessionInfo {
 	out.User = &userInfo{ID: id.User.ID, Name: id.User.Name, Email: id.User.Email}
 	out.Roles = id.Role.Strings()
 	out.ExpiresAt = utc(id.ExpiresAt)
+	out.Payloads = id.HasPayloads()
 	return out
 }
 

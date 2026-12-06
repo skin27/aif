@@ -7,6 +7,7 @@ import (
 	changereq "github.com/skin27/aif/internal/changes"
 	"github.com/skin27/aif/internal/design"
 	"github.com/skin27/aif/internal/store"
+	"github.com/skin27/aif/internal/trace"
 )
 
 // The schemas of slice 3 of api/openapi.yaml, field for field, and how the
@@ -68,6 +69,8 @@ type chatMessage struct {
 	ToolCalls  []toolCall   `json:"toolCalls,omitempty"`
 	StopReason string       `json:"stopReason,omitempty"`
 	Error      string       `json:"error,omitempty"`
+	// Share is, for a message of role share, what was shared.
+	Share *agent.PayloadShare `json:"share,omitempty"`
 }
 
 type chatSessionDetail struct {
@@ -133,6 +136,18 @@ type changeReview struct {
 	FromReplicas      int          `json:"fromReplicas,omitempty"`
 	ToReplicas        int          `json:"toReplicas,omitempty"`
 	Scaling           *scaling     `json:"scaling,omitempty"`
+	// DryRun is, for a replay, the dry run made when it was proposed.
+	DryRun *trace.ReplayItem `json:"dryRun,omitempty"`
+}
+
+// replayChange is the ReplayChange of api/openapi.yaml.
+type replayChange struct {
+	TraceID string            `json:"traceId"`
+	State   string            `json:"state"`
+	From    string            `json:"from,omitempty"`
+	After   bool              `json:"after,omitempty"`
+	Set     map[string]string `json:"set,omitempty"`
+	Unset   []string          `json:"unset,omitempty"`
 }
 
 type changeRequest struct {
@@ -141,6 +156,7 @@ type changeRequest struct {
 	Kind        string          `json:"kind"`
 	Version     int             `json:"version,omitempty"`
 	Replicas    int             `json:"replicas,omitempty"`
+	Replay      *replayChange   `json:"replay,omitempty"`
 	Status      string          `json:"status"`
 	Title       string          `json:"title"`
 	Rationale   string          `json:"rationale,omitempty"`
@@ -212,7 +228,7 @@ func contextView(c *agent.Context) *chatContext {
 }
 
 func messageView(m agent.ChatMessage) chatMessage {
-	out := chatMessage{ID: m.ID, Role: m.Role, CreatedAt: utc(m.CreatedAt), Text: m.Text, Context: contextView(m.Context), StopReason: m.StopReason, Error: m.Error}
+	out := chatMessage{ID: m.ID, Role: m.Role, CreatedAt: utc(m.CreatedAt), Text: m.Text, Context: contextView(m.Context), StopReason: m.StopReason, Error: m.Error, Share: m.Share}
 	for _, tc := range m.ToolCalls {
 		out.ToolCalls = append(out.ToolCalls, toolCallView(tc))
 	}
@@ -272,6 +288,15 @@ func changeViewOf(c changereq.Change, withDiff bool) changeRequest {
 		s := scalingView(*r.Scaling)
 		review.Scaling = &s
 	}
+	if r.DryRun != nil {
+		d := *r.DryRun
+		review.DryRun = &d
+	}
+	var replay *replayChange
+	if c.Replay != nil {
+		replay = &replayChange{TraceID: c.Replay.TraceID, State: c.Replay.State, From: c.Replay.From, After: c.Replay.After,
+			Set: c.Replay.Set, Unset: c.Replay.Unset}
+	}
 	if r.Diff != nil && withDiff {
 		d := diffView(*r.Diff)
 		review.Diff = &d
@@ -288,7 +313,7 @@ func changeViewOf(c changereq.Change, withDiff bool) changeRequest {
 		review.Tests = &t
 	}
 	return changeRequest{
-		ID: c.ID, Integration: c.Integration, Kind: c.Kind, Version: c.Version, Replicas: c.Replicas, Status: c.Status, Title: c.Title,
+		ID: c.ID, Integration: c.Integration, Kind: c.Kind, Version: c.Version, Replicas: c.Replicas, Replay: replay, Status: c.Status, Title: c.Title,
 		Rationale: c.Rationale, PayloadHash: c.PayloadHash, Review: review, SessionID: c.SessionID,
 		RequestedBy: requesterView(c.RequestedBy), CreatedAt: utc(c.CreatedAt), DecidedAt: utc(c.DecidedAt),
 		DecidedBy: decidedByView(c), Outcome: c.Outcome,

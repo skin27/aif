@@ -16,6 +16,7 @@ import (
 	"github.com/skin27/aif/internal/fleet"
 	"github.com/skin27/aif/internal/runtime"
 	"github.com/skin27/aif/internal/store"
+	"github.com/skin27/aif/internal/trace"
 	"github.com/skin27/aif/internal/workbench"
 )
 
@@ -107,6 +108,7 @@ type deps struct {
 	design    Design
 	runtimes  Runtimes
 	changes   Changes
+	traces    Traces     // nil: the Factory runs without trace mode
 	proposals *proposals // the sentinel's, per integration
 }
 
@@ -222,6 +224,7 @@ func failed(err error) *toolError {
 		conflict *design.ConflictError
 		refused  *design.RefusedError
 		proposal *changes.RefusedError
+		traced   *trace.Error
 	)
 	switch {
 	case errors.As(err, &te):
@@ -244,6 +247,12 @@ func failed(err error) *toolError {
 		return &toolError{Message: refused.Op, Detail: data(refused.Detail, 1000)}
 	case errors.As(err, &proposal):
 		return &toolError{Message: "not proposed: " + proposal.Reason}
+	case errors.As(err, &traced):
+		msg := traced.Detail
+		if traced.Code != "" {
+			msg += " (" + traced.Code + ")"
+		}
+		return &toolError{Message: msg}
 	case errors.Is(err, design.ErrNotOwnNote):
 		return &toolError{Message: "not written: the note there is a person's or another agent's, and the sentinel writes over its own " +
 			"notes only; it stays as it is"}
