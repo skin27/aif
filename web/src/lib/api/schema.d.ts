@@ -484,7 +484,8 @@ export interface paths {
          *     Event `fleet.snapshot`: data is a FleetSnapshot.
          *     Event `fleet.delta`: data is a FleetDelta.
          *     Event `ping`: data is a Ping.
-         *     Event `change.updated`: data is a ChangeRequest, whenever one is created or decided, so that every open page knows what waits for approval.
+         *     Event `change.updated`: data is a ChangeRequest, whenever one is created or decided, so that every open page knows what waits for approval. For a decision, the `note` message with its outcome is stored in the proposing conversation before this event is sent.
+         *     Event `chat.updated`: data is a ChatSession (without messages), whenever a conversation is created, deleted (then with `deleted: true`), starts or ends a turn, or gets a message, so that a page showing it from another tab, or after its turn's stream dropped, knows to read it again.
          */
         get: operations["streamEvents"];
         put?: never;
@@ -892,10 +893,14 @@ export interface components {
         Diff: {
             from: components["schemas"]["Revision"];
             to: components["schemas"]["Revision"];
-            /** @description Every line of both canonical texts, in order; a client folds long runs of `equal` itself. Every line is `equal` when both are equal. */
+            /** @description From `GET /diff`: every line of both canonical texts, in order; a client folds long runs of `equal` itself. Every line is `equal` when both are equal. In a change request's review: only the changed lines with at most 3 `equal` lines of context around each run, at most 2000 lines in all (`truncated` when cut). */
             lines: components["schemas"]["DiffLine"][];
+            /** @description Lines added in all, also when `lines` is cut. */
             added: number;
+            /** @description Lines removed in all, also when `lines` is cut. */
             removed: number;
+            /** @description True when `lines` was cut at its limit. */
+            truncated?: boolean;
             /** @description Absent when one of the two does not parse. */
             changes?: components["schemas"]["Changes"];
         };
@@ -980,6 +985,8 @@ export interface components {
             tokensUsed: number;
             /** @description The most it may use. A message sent beyond it is refused with 429. */
             tokenBudget: number;
+            /** @description Only in a `chat.updated` event, true when the conversation was deleted. */
+            deleted?: boolean;
         };
         ChatSessionList: {
             sessions: components["schemas"]["ChatSession"][];
@@ -989,13 +996,14 @@ export interface components {
          * @enum {string}
          */
         ToolTier: "read" | "ui" | "draft" | "mutate";
+        /** @description A call of a tool by the assistant. While it runs (in `tool.start`) it has no `ok`, `error` or `durationMs`; once done it has `ok`. */
         ToolCall: {
             id: string;
             name: string;
             tier: components["schemas"]["ToolTier"];
             /** @description One line saying what the call did, for people, such as "Validated orders (draft), 1 error". Plain text. */
             summary: string;
-            ok: boolean;
+            ok?: boolean;
             /** @description One line, when not ok. Plain text. */
             error?: string;
             durationMs?: number;
@@ -1028,6 +1036,8 @@ export interface components {
             context?: components["schemas"]["ChatContext"];
             toolCalls?: components["schemas"]["ToolCall"][];
             stopReason?: components["schemas"]["StopReason"];
+            /** @description For an assistant message whose turn ended with `stopReason` `error`, one line on what failed. Plain text. */
+            error?: string;
         };
         ChatSessionDetail: components["schemas"]["ChatSession"] & {
             messages: components["schemas"]["ChatMessage"][];
@@ -1096,7 +1106,7 @@ export interface components {
             failed: number;
             results: components["schemas"]["TestResult"][];
         };
-        /** @description What a human needs to decide, made by the Factory when the change is proposed, not by the assistant. For a deploy: the version it would replace and the one it would deploy, the diff between them (absent when nothing is deployed yet or both are equal), the validation and tests of the new version, its capabilities, and those it has that the deployed version does not. For play and stop: the state now and what it would be. */
+        /** @description What a human needs to decide, made by the Factory when the change is proposed, not by the assistant. For a deploy: the version it would replace and the one it would deploy, the diff between them (absent when nothing is deployed yet or both are equal), the validation and tests of the new version, its capabilities, and those it has that the deployed version does not. For play: the state now, the deployed version (`toVersion`), its validation, its capabilities, and those it has that the version which ran last does not (all of them when no version of the integration has run yet). For stop: the state now. `validation` and `tests` are absent when they could not be made (the workbench refused or did not answer); a client says so rather than showing nothing. In the list of change requests and in `change.updated`, `diff` is left out to keep them small: read the change request itself for it. */
         ChangeReview: {
             state: components["schemas"]["IntegrationState"];
             fromVersion?: number;
