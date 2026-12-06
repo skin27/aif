@@ -30,6 +30,19 @@ func (s *Service) view(ctx context.Context, id string, d store.Draft) (Draft, er
 	if out.Validation.Diagnostics == nil {
 		out.Validation.Diagnostics = []Diagnostic{}
 	}
+	if out.Validation.Valid {
+		caps := d.Derived.Capabilities
+		if !d.Derived.HasCapabilities {
+			// A draft kept before manifests were: the workbench says.
+			v, err := s.cfg.Workbench.Validate(ctx, d.Source)
+			if err != nil {
+				return Draft{}, fmt.Errorf("validate: %w", err)
+			}
+			caps = storeCaps(v.Capabilities)
+		}
+		out.Capabilities = designCaps(caps)
+		out.Ungrantable = Ungrantable(out.Capabilities)
+	}
 	g, err := graphOf(d.Derived)
 	if err != nil || g == nil {
 		return out, err
@@ -205,7 +218,7 @@ func (s *Service) EditDraft(ctx context.Context, id string, base *int, edits []d
 	if err != nil {
 		return Draft{}, err
 	}
-	a, err := s.finish(ctx, text, canonicalJSON, edited, validationOf(c.validation, true, s.now()), c.links)
+	a, err := s.finish(ctx, text, canonicalJSON, edited, validationOf(c.validation, true, s.now()), c.links, c.validation.Capabilities)
 	if err != nil {
 		return Draft{}, err
 	}
@@ -294,6 +307,7 @@ func (s *Service) SaveDraftBy(ctx context.Context, id, message, author string) (
 	}
 	s.cfg.Fleet.VersionAdded(id, number, a.derived.EntryFlows)
 	s.cfg.Fleet.SetScaling(id, number, a.derived.Scaling, a.derived.ScalingReason)
+	s.cfg.Fleet.SetCapabilities(id, number, a.derived.Capabilities)
 	s.log.Info("version saved", "integration", id, "version", number)
 	v, err := s.version(ctx, id, number)
 	if err != nil {
@@ -301,5 +315,7 @@ func (s *Service) SaveDraftBy(ctx context.Context, id, message, author string) (
 	}
 	out := versionOf(v.VersionHead, detail.Version)
 	out.Source, out.Canonical, out.Graph = v.Source, a.derived.CanonicalText, a.graph
+	out.Capabilities = designCaps(a.derived.Capabilities)
+	out.Ungrantable = Ungrantable(out.Capabilities)
 	return out, nil
 }

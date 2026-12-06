@@ -26,6 +26,8 @@ type Fleet interface {
 	SetEntryFlows(id string, version int, flows []string) (countsAll bool)
 	// SetScaling records the scaling class of a version, once it is known.
 	SetScaling(id string, version int, scaling, reason string)
+	// SetCapabilities records the manifest of a version, once it is known.
+	SetCapabilities(id string, version int, caps []store.Capability)
 	VersionAdded(id string, latest int, flows []string)
 	DraftChanged(id string, has bool)
 }
@@ -36,8 +38,11 @@ type Config struct {
 	Store     store.Store
 	Workbench workbench.Workbench
 	Fleet     Fleet
-	Logger    *slog.Logger     // default slog.Default()
-	Now       func() time.Time // default time.Now
+	// Runtime keeps the manifests of versions derived before they were
+	// kept; default Store, when it is one.
+	Runtime store.Runtime
+	Logger  *slog.Logger     // default slog.Default()
+	Now     func() time.Time // default time.Now
 }
 
 // Service is the Design mode. Its methods are safe for concurrent use; the

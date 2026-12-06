@@ -28,13 +28,13 @@ func TestScalingClassFromTheVersion(t *testing.T) {
 	r.createScaled("api", store.ScalingScalable, "", store.DesiredRunning)
 	r.createScaled("old", "", "", store.DesiredStopped)
 
-	if s := r.summary("tick").Scaling; s != (Scaling{Class: ClassSingleton, Reason: "flow intake, source tick (timer)", Min: 1, Max: 1}) {
+	if s := r.summary("tick").Scaling; s != (Scaling{Class: ClassSingleton, Reason: "flow intake, source tick (timer)", Min: 1, Max: 1, Autoscale: defaultAutoscale}) {
 		t.Errorf("timer = %+v", s)
 	}
 	if !r.lastSpecOf("tick").Singleton {
 		t.Error("a singleton was applied as scalable")
 	}
-	if s := r.summary("api").Scaling; s != (Scaling{Class: ClassScalable, Min: 1, Max: 5}) {
+	if s := r.summary("api").Scaling; s != (Scaling{Class: ClassScalable, Min: 1, Max: 5, Autoscale: defaultAutoscale}) {
 		t.Errorf("listener = %+v", s)
 	}
 	if r.lastSpecOf("api").Singleton {
@@ -133,7 +133,7 @@ func TestScaleAndBounds(t *testing.T) {
 
 	// New bounds bring the replicas within them.
 	s, err = r.f.SetBounds(ctx, "api", 1, 2)
-	if err != nil || s.Replicas != 2 || s.Scaling != (Scaling{Class: ClassScalable, Min: 1, Max: 2}) || r.lastSpecOf("api").Replicas != 2 {
+	if err != nil || s.Replicas != 2 || s.Scaling != (Scaling{Class: ClassScalable, Min: 1, Max: 2, Autoscale: defaultAutoscale}) || r.lastSpecOf("api").Replicas != 2 {
 		t.Errorf("bounds 1..2: %+v, %v", s, err)
 	}
 	s, err = r.f.SetBounds(ctx, "api", 4, 10)

@@ -314,8 +314,15 @@ func (f *Fleet) deploy(ctx context.Context, e *entry, id string, version int, ro
 	// The new version has not been ready yet.
 	e.ran, e.failure = false, ""
 	f.refresh(e, now)
+	single := e.scaling[version].singleton
 	f.mu.Unlock()
 	f.log.Info("version deployed", "integration", id, "version", version)
+	if single {
+		// A singleton does not autoscale.
+		if err := f.turnOffAutoscale(ctx, e, store.AutoscaleOffSingleton, Actor{}, now); err != nil {
+			f.log.Error("autoscaling of a singleton not turned off", "integration", id, "error", err)
+		}
+	}
 
 	f.apply(ctx, id)
 	return nil

@@ -46,6 +46,8 @@ type fakeFleet struct {
 	countsAll bool
 	// scaling is what SetScaling was told: "id/version" -> "class reason".
 	scaling map[string]string
+	// caps is what SetCapabilities was told: "id/version" -> manifest.
+	caps map[string][]store.Capability
 }
 
 func (f *fakeFleet) Get(id string) (fleet.Detail, error) {
@@ -104,6 +106,15 @@ func (f *fakeFleet) SetScaling(id string, version int, scaling, reason string) {
 		f.scaling = make(map[string]string)
 	}
 	f.scaling[fmt.Sprintf("%s/%d", id, version)] = scaling + " " + reason
+}
+
+func (f *fakeFleet) SetCapabilities(id string, version int, caps []store.Capability) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.caps == nil {
+		f.caps = make(map[string][]store.Capability)
+	}
+	f.caps[fmt.Sprintf("%s/%d", id, version)] = caps
 }
 
 func (f *fakeFleet) VersionAdded(id string, latest int, flows []string) {

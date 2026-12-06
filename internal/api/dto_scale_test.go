@@ -37,7 +37,7 @@ func TestScaleChangeView(t *testing.T) {
 	if review["fromReplicas"] != float64(1) || review["toReplicas"] != float64(3) {
 		t.Errorf("review = %v", review)
 	}
-	wantKeys(t, "scaling", review["scaling"].(map[string]any), "class", "minReplicas", "maxReplicas")
+	wantKeys(t, "scaling", review["scaling"].(map[string]any), "class", "minReplicas", "maxReplicas", "autoscale")
 
 	// A deploy has none of it.
 	c.Kind, c.Replicas, c.Review.FromReplicas, c.Review.ToReplicas, c.Review.Scaling = changereq.KindDeploy, 0, 0, 0, nil

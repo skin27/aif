@@ -240,7 +240,7 @@ func eventView(e agent.Event) chatEvent {
 func capabilityViews(list []design.Capability) []capability {
 	out := make([]capability, 0, len(list))
 	for _, c := range list {
-		out = append(out, capability(c))
+		out = append(out, capability{Flow: c.Flow, Step: c.Step, Kind: c.Kind, Target: c.Target})
 	}
 	return out
 }

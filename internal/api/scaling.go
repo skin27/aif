@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -40,11 +41,17 @@ func (s *server) scaleIntegration(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) setScaling(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		MinReplicas *int `json:"minReplicas"`
-		MaxReplicas *int `json:"maxReplicas"`
+		MinReplicas *int            `json:"minReplicas"`
+		MaxReplicas *int            `json:"maxReplicas"`
+		Autoscale   json.RawMessage `json:"autoscale"`
 	}
-	if status, detail := decodeBody(w, r, &req, "minReplicas", "maxReplicas"); status != 0 {
+	if status, detail := decodeBody(w, r, &req, "minReplicas", "maxReplicas", "autoscale"); status != 0 {
 		s.problem(w, status, detail)
+		return
+	}
+	settings, field, detail := readAutoscale(req.Autoscale)
+	if detail != "" {
+		s.problemAbout(w, http.StatusBadRequest, "", detail, field, "")
 		return
 	}
 	inRange := func(n int) bool { return n >= minReplicas && n <= maxReplicas }
@@ -66,12 +73,46 @@ func (s *server) setScaling(w http.ResponseWriter, r *http.Request) {
 		s.problemAbout(w, http.StatusBadRequest, "", "maxReplicas must not be below minReplicas", "maxReplicas", "")
 		return
 	}
-	summary, err := s.cfg.Fleet.SetBounds(r.Context(), r.PathValue("id"), *req.MinReplicas, *req.MaxReplicas)
+	summary, err := s.cfg.Fleet.ConfigureScaling(r.Context(), r.PathValue("id"), *req.MinReplicas, *req.MaxReplicas, settings)
 	if err != nil {
-		s.scalingError(w, r, err, "maxReplicas")
+		field := "maxReplicas"
+		var single *fleet.SingletonError
+		if errors.As(err, &single) && settings != nil && settings.Enabled && *req.MaxReplicas <= 1 {
+			field = "autoscale.enabled"
+		}
+		s.scalingError(w, r, err, field)
 		return
 	}
 	s.ok(w, http.StatusOK, summaryView(summary))
+}
+
+// readAutoscale reads the optional autoscale of a ScalingRequest: nil when
+// absent. A problem with it is the field it is about and a detail.
+func readAutoscale(raw json.RawMessage) (*fleet.AutoscaleSettings, string, string) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, "", ""
+	}
+	var a struct {
+		Enabled         *bool `json:"enabled"`
+		TargetInFlight  *int  `json:"targetInFlight"`
+		CooldownSeconds *int  `json:"cooldownSeconds"`
+	}
+	if status, detail := decodeExact(raw, "autoscale", &a, "enabled", "targetInFlight", "cooldownSeconds"); status != 0 {
+		return nil, "autoscale", detail
+	}
+	switch {
+	case a.Enabled == nil:
+		return nil, "autoscale.enabled", "autoscale.enabled is required"
+	case a.TargetInFlight == nil:
+		return nil, "autoscale.targetInFlight", "autoscale.targetInFlight is required"
+	case a.CooldownSeconds == nil:
+		return nil, "autoscale.cooldownSeconds", "autoscale.cooldownSeconds is required"
+	case *a.TargetInFlight < fleet.MinTargetInFlight || *a.TargetInFlight > fleet.MaxTargetInFlight:
+		return nil, "autoscale.targetInFlight", fmt.Sprintf("autoscale.targetInFlight must be a whole number from %d to %d", fleet.MinTargetInFlight, fleet.MaxTargetInFlight)
+	case *a.CooldownSeconds < fleet.MinCooldownSeconds || *a.CooldownSeconds > fleet.MaxCooldownSeconds:
+		return nil, "autoscale.cooldownSeconds", fmt.Sprintf("autoscale.cooldownSeconds must be a whole number from %d to %d", fleet.MinCooldownSeconds, fleet.MaxCooldownSeconds)
+	}
+	return &fleet.AutoscaleSettings{Enabled: *a.Enabled, TargetInFlight: *a.TargetInFlight, CooldownSeconds: *a.CooldownSeconds}, "", ""
 }
 
 // scalingError answers for an error of scaling: 409 with code singleton for
@@ -90,6 +131,8 @@ func (s *server) scalingError(w http.ResponseWriter, r *http.Request, err error,
 			fmt.Sprintf("%d replicas is outside the scaling bounds, %d to %d", bounds.Replicas, bounds.Min, bounds.Max), field, codeOutOfBounds)
 	case errors.Is(err, fleet.ErrInvalidBounds):
 		s.problemAbout(w, http.StatusBadRequest, "", err.Error(), field, "")
+	case errors.Is(err, fleet.ErrInvalidAutoscale):
+		s.problemAbout(w, http.StatusBadRequest, "", err.Error(), "autoscale", "")
 	default:
 		s.fleetError(w, r, err)
 	}

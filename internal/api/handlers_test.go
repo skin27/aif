@@ -188,7 +188,8 @@ func TestListIntegrations(t *testing.T) {
 		"reason": "the runtime does not answer", "version": float64(3),
 		"replicas": map[string]any{"desired": float64(1), "ready": float64(0), "wanted": float64(1)},
 		"counters": map[string]any{"processed": float64(42), "failed": float64(2), "inFlight": float64(1)},
-		"scaling":  map[string]any{"class": "scalable", "minReplicas": float64(1), "maxReplicas": float64(5)},
+		"scaling": map[string]any{"class": "scalable", "minReplicas": float64(1), "maxReplicas": float64(5),
+			"autoscale": map[string]any{"enabled": false, "targetInFlight": float64(10), "cooldownSeconds": float64(60)}},
 	}
 	for k, v := range want {
 		if !reflect.DeepEqual(orders[k], v) {
@@ -206,7 +207,7 @@ func TestListIntegrations(t *testing.T) {
 		t.Errorf("rollout = %v", ro)
 	}
 	wantUTC(t, "rollout startedAt", ro["startedAt"], at)
-	wantKeys(t, "singleton scaling", billing["scaling"].(map[string]any), "class", "reason", "minReplicas", "maxReplicas")
+	wantKeys(t, "singleton scaling", billing["scaling"].(map[string]any), "class", "reason", "minReplicas", "maxReplicas", "autoscale")
 	if billing["scaling"].(map[string]any)["reason"] != "flow tick, source t (timer)" {
 		t.Errorf("scaling = %v", billing["scaling"])
 	}
@@ -225,7 +226,7 @@ func TestGetIntegration(t *testing.T) {
 	h := newTestHandler(t, newFakeFleet(ordersDetail(), billingDetail()), nil)
 
 	m := wantJSON(t, do(t, h, http.MethodGet, "/api/integrations/orders", ""), http.StatusOK)
-	wantKeys(t, "detail", m, append([]string{"flows", "instances", "createdAt"}, summaryAll...)...)
+	wantKeys(t, "detail", m, append([]string{"flows", "instances", "createdAt", "grants", "sandboxed"}, summaryAll...)...)
 	at := ordersDetail().CreatedAt
 	wantUTC(t, "createdAt", m["createdAt"], at)
 
@@ -414,7 +415,7 @@ func TestCreateIntegration(t *testing.T) {
 	if loc := rec.Header().Get("Location"); loc != "/api/integrations/orders-sync" {
 		t.Errorf("Location = %q", loc)
 	}
-	wantKeys(t, "created detail", m, append([]string{"flows", "instances", "createdAt"}, summaryRequired...)...)
+	wantKeys(t, "created detail", m, append([]string{"flows", "instances", "createdAt", "grants", "sandboxed"}, summaryRequired...)...)
 	if m["id"] != "orders-sync" || m["name"] != "Orders Sync!" || m["desiredState"] != "stopped" || m["version"] != float64(1) {
 		t.Errorf("created = %v", m)
 	}

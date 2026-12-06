@@ -17,6 +17,9 @@ type Session struct {
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
 	TokensUsed int64
+	// Sentinel says that it is a run of the sentinel, owned by no user.
+	// Read only: a run marks its conversation (see Runtime).
+	Sentinel bool
 }
 
 // The roles of a ChatMessage.

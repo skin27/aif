@@ -71,12 +71,15 @@ type Validation struct {
 
 // Capability is one thing a program may touch outside its process, as
 // dif_validate reports it: net.connect, net.listen, fs.read, fs.write or
-// env, and its target.
+// env, and its target. Dynamic says that DIF knows the target only per
+// message: it shows it with its placeholders, such as ${header.host}:443,
+// or as *.
 type Capability struct {
-	Flow   string `json:"flow"`
-	Step   string `json:"step"`
-	Kind   string `json:"kind"`
-	Target string `json:"target"`
+	Flow    string `json:"flow"`
+	Step    string `json:"step"`
+	Kind    string `json:"kind"`
+	Target  string `json:"target"`
+	Dynamic bool   `json:"dynamic,omitempty"`
 }
 
 // TestReport is what dif_test says of the test blocks of a document. The

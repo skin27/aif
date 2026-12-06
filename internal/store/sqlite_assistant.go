@@ -23,7 +23,7 @@ func (s *SQLite) CreateSession(ctx context.Context, sess Session) error {
 func scanSession(row interface{ Scan(...any) error }) (Session, error) {
 	var sess Session
 	var created, updated int64
-	if err := row.Scan(&sess.ID, &sess.Title, &created, &updated, &sess.TokensUsed); err != nil {
+	if err := row.Scan(&sess.ID, &sess.Title, &created, &updated, &sess.TokensUsed, &sess.Sentinel); err != nil {
 		return Session{}, err
 	}
 	sess.CreatedAt, sess.UpdatedAt = fromMillis(created), fromMillis(updated)
@@ -32,7 +32,9 @@ func scanSession(row interface{ Scan(...any) error }) (Session, error) {
 
 // Sessions implements Assistant.
 func (s *SQLite) Sessions(ctx context.Context, limit int) ([]Session, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, title, created_at, updated_at, tokens_used FROM chat_session
+	// The sentinel's runs are listed by SentinelSessions.
+	rows, err := s.db.QueryContext(ctx, `SELECT id, title, created_at, updated_at, tokens_used, 0 FROM chat_session
+		WHERE id NOT IN (SELECT session_id FROM sentinel_run)
 		ORDER BY updated_at DESC, created_at DESC, id LIMIT ?`, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list sessions: %w", err)
@@ -54,7 +56,8 @@ func (s *SQLite) Sessions(ctx context.Context, limit int) ([]Session, error) {
 
 // Session implements Assistant.
 func (s *SQLite) Session(ctx context.Context, id string) (Session, error) {
-	sess, err := scanSession(s.db.QueryRowContext(ctx, `SELECT id, title, created_at, updated_at, tokens_used
+	sess, err := scanSession(s.db.QueryRowContext(ctx, `SELECT id, title, created_at, updated_at, tokens_used,
+			EXISTS (SELECT 1 FROM sentinel_run WHERE session_id = chat_session.id)
 		FROM chat_session WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, fmt.Errorf("session %q: %w", id, ErrNotFound)

@@ -45,6 +45,15 @@ type Config struct {
 	Sink         Sink
 	Logger       *slog.Logger     // default slog.Default()
 	Now          func() time.Time // default time.Now
+	// Runtime keeps the manifests of versions and autoscaling; default
+	// Store, when it is one. Without it autoscaling is kept in memory only.
+	Runtime store.Runtime
+
+	// AutoscaleInterval is how often the autoscaler looks. Default 15s.
+	AutoscaleInterval time.Duration
+	// AutoscaleWindow is how far back it takes the mean of the messages in
+	// flight. Default 60s.
+	AutoscaleWindow time.Duration
 
 	// PollInterval is how often every instance is asked for its status.
 	// Default 2s.
@@ -116,6 +125,19 @@ func (c Config) withDefaults() (Config, error) {
 	if c.StatsRetention <= 0 {
 		c.StatsRetention = 48 * time.Hour
 	}
+	if c.AutoscaleInterval <= 0 {
+		c.AutoscaleInterval = DefaultAutoscaleInterval
+	}
+	if c.AutoscaleWindow <= 0 {
+		c.AutoscaleWindow = DefaultAutoscaleWindow
+	}
+	if c.Runtime == nil {
+		if r, ok := c.Store.(store.Runtime); ok {
+			c.Runtime = r
+		} else {
+			c.Runtime = nopRuntime{st: c.Store}
+		}
+	}
 	return c, nil
 }
 
@@ -183,12 +205,29 @@ func (f *Fleet) Load(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("load fleet: %w", err)
 	}
+	manifests, err := f.cfg.Runtime.VersionCapabilities(ctx)
+	if err != nil {
+		return fmt.Errorf("load fleet: %w", err)
+	}
+	autoscales, err := f.cfg.Runtime.Autoscales(ctx)
+	if err != nil {
+		return fmt.Errorf("load fleet: %w", err)
+	}
 	now := f.now()
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, in := range integrations {
-		f.entries[in.ID] = newEntry(in)
+		e := newEntry(in)
+		if a, ok := autoscales[in.ID]; ok {
+			e.auto.settings = a
+		}
+		f.entries[in.ID] = e
+	}
+	for _, m := range manifests {
+		if e := f.entries[m.IntegrationID]; e != nil {
+			e.setManifest(m.Version, m.Capabilities)
+		}
 	}
 	for _, t := range totals {
 		if e := f.entries[t.IntegrationID]; e != nil {
@@ -237,6 +276,7 @@ func (f *Fleet) Run(ctx context.Context) error {
 	loops.Go(func() { f.consume(ctx) })
 	loops.Go(func() { f.pollLoop(ctx) })
 	loops.Go(func() { f.flushLoop(ctx) })
+	loops.Go(func() { f.autoscaleLoop(ctx) })
 	loops.Wait()
 
 	// ctx is done; the last look and the last write get time of their own.
@@ -388,6 +428,9 @@ func (f *Fleet) Create(ctx context.Context, n NewIntegration) (Detail, error) {
 		e.entries[in.Version] = counting{entry: d.EntryFlows, all: d.CountsAll}
 		e.setClass(in.Version, d.Scaling, d.ScalingReason)
 	}
+	if d := version.Derived; d != nil && d.HasCapabilities {
+		e.setManifest(in.Version, d.Capabilities)
+	}
 	f.entries[in.ID] = e
 	e.summary = f.summarize(e, now)
 	e.summary.UpdatedAt = now
@@ -469,6 +512,13 @@ func (f *Fleet) setDesired(ctx context.Context, id string, desired store.Desired
 	if err := e.check(expect); err != nil {
 		f.mu.Unlock()
 		return Summary{}, err
+	}
+	if desired == store.DesiredRunning {
+		// What the sandbox cannot grant does not run.
+		if err := e.refuseUngrantable(e.in.Version); err != nil {
+			f.mu.Unlock()
+			return Summary{}, err
+		}
 	}
 	if e.in.Desired == desired {
 		summary := e.summary
@@ -607,6 +657,16 @@ func (f *Fleet) apply(ctx context.Context, id string) {
 	in := e.in
 	run := in.Desired == store.DesiredRunning && !f.draining
 	spec := orchestrator.Spec{IntegrationID: id, Version: in.Version, Singleton: e.scalingOf(in.Version).Class == ClassSingleton}
+	// The runtime is granted the capabilities of its version's manifest, and
+	// a version that needs what cannot be granted does not run: one deployed
+	// before the sandbox, or created so, reads failed with the reason.
+	m, _ := e.manifestOf(in.Version)
+	spec.Grants = m.grants
+	ungrantable := ""
+	if run && len(m.ungrantable) > 0 {
+		ungrantable = orchestrator.OneLine(fmt.Sprintf("version %d is not started: it needs %s", in.Version, UngrantableText(m.ungrantable)))
+		run = false
+	}
 	if run {
 		spec.Replicas = e.replicas()
 	}
@@ -646,6 +706,9 @@ func (f *Fleet) apply(ctx context.Context, id string) {
 		if run {
 			e.failure = orchestrator.OneLine("the runtime could not be started: " + err.Error())
 		}
+	}
+	if ungrantable != "" {
+		e.failure = ungrantable
 	}
 	f.refresh(e, now)
 }

@@ -92,6 +92,10 @@ func (f *Fleet) DeployIf(ctx context.Context, id string, version int, expect *Ex
 		f.mu.Unlock()
 		return summary, nil
 	}
+	if err := e.refuseUngrantable(version); err != nil {
+		f.mu.Unlock()
+		return Summary{}, err
+	}
 	// While it runs, the deploy is a rollout that the fleet follows, from
 	// the version that was ready last (a deploy during a rollout keeps the
 	// version that rollout would go back to). While it is stopped, only the

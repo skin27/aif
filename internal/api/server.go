@@ -28,7 +28,9 @@ type Fleet interface {
 	Stop(ctx context.Context, id string) (fleet.Summary, error)
 	Stats(ctx context.Context, id, flow string, minutes int) ([]store.Bucket, error)
 	Scale(ctx context.Context, id string, replicas int) (fleet.Summary, error)
-	SetBounds(ctx context.Context, id string, minReplicas, maxReplicas int) (fleet.Summary, error)
+	// ConfigureScaling sets the scaling bounds and, when not nil, the
+	// autoscaling of an integration.
+	ConfigureScaling(ctx context.Context, id string, minReplicas, maxReplicas int, autoscale *fleet.AutoscaleSettings) (fleet.Summary, error)
 }
 
 // Design is what the routes need of the Design mode: everything on DIL

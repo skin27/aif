@@ -11,13 +11,13 @@ import (
 // Draft implements Store.
 func (s *SQLite) Draft(ctx context.Context, id string) (Draft, error) {
 	d := Draft{IntegrationID: id}
-	var entries string
+	var entries, caps string
 	var updated int64
 	err := s.db.QueryRowContext(ctx, `SELECT base_version, source, parsed, canonical_text, canonical_json, graph,
-			flow_count, entry_flows, validation, updated_at
+			flow_count, entry_flows, validation, updated_at, capabilities
 		FROM draft WHERE integration_id = ?`, id).Scan(&d.BaseVersion, &d.Source, &d.Derived.Parsed,
 		&d.Derived.CanonicalText, &d.Derived.CanonicalJSON, &d.Derived.Graph, &d.Derived.FlowCount, &entries,
-		&d.Validation, &updated)
+		&d.Validation, &updated, &caps)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Draft{}, fmt.Errorf("draft of integration %q: %w", id, ErrNotFound)
 	}
@@ -26,6 +26,9 @@ func (s *SQLite) Draft(ctx context.Context, id string) (Draft, error) {
 	}
 	if err := json.Unmarshal([]byte(entries), &d.Derived.EntryFlows); err != nil {
 		return Draft{}, fmt.Errorf("read draft: entry flows: %w", err)
+	}
+	if d.Derived.Capabilities, d.Derived.HasCapabilities, err = decodeCapabilities(caps); err != nil {
+		return Draft{}, fmt.Errorf("read draft: %w", err)
 	}
 	d.UpdatedAt = fromMillis(updated)
 	return d, nil
@@ -44,15 +47,19 @@ func (s *SQLite) PutDraft(ctx context.Context, d Draft) error {
 	if !ok {
 		return fmt.Errorf("integration %q: %w", d.IntegrationID, ErrNotFound)
 	}
+	caps, err := encodeCapabilities(d.Derived.HasCapabilities, d.Derived.Capabilities)
+	if err != nil {
+		return fmt.Errorf("store draft: %w", err)
+	}
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO draft (integration_id, base_version, source, parsed, canonical_text,
-			canonical_json, graph, flow_count, entry_flows, validation, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			canonical_json, graph, flow_count, entry_flows, validation, updated_at, capabilities)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (integration_id) DO UPDATE SET base_version = excluded.base_version, source = excluded.source,
 			parsed = excluded.parsed, canonical_text = excluded.canonical_text, canonical_json = excluded.canonical_json,
 			graph = excluded.graph, flow_count = excluded.flow_count, entry_flows = excluded.entry_flows,
-			validation = excluded.validation, updated_at = excluded.updated_at`,
+			validation = excluded.validation, updated_at = excluded.updated_at, capabilities = excluded.capabilities`,
 		d.IntegrationID, d.BaseVersion, d.Source, d.Derived.Parsed, d.Derived.CanonicalText, d.Derived.CanonicalJSON,
-		d.Derived.Graph, d.Derived.FlowCount, string(entries), d.Validation, toMillis(d.UpdatedAt)); err != nil {
+		d.Derived.Graph, d.Derived.FlowCount, string(entries), d.Validation, toMillis(d.UpdatedAt), caps); err != nil {
 		return fmt.Errorf("store draft: %w", err)
 	}
 	return nil

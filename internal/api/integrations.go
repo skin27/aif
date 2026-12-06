@@ -192,6 +192,9 @@ func bodyError(err error) (status int, detail string) {
 // fleetError answers for an error of the fleet: 404 for an integration that
 // does not exist, 500 for the rest.
 func (s *server) fleetError(w http.ResponseWriter, r *http.Request, err error) {
+	if s.ungrantable(w, err) {
+		return
+	}
 	if errors.Is(err, fleet.ErrNotFound) {
 		s.problem(w, http.StatusNotFound, "there is no integration "+strconv.Quote(r.PathValue("id")))
 		return

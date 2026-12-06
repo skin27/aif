@@ -142,7 +142,7 @@ func TestTheFlowOfSlice2(t *testing.T) {
 
 	// Version 1 has the golden graph.
 	v := wantJSON(t, do(t, env.h, http.MethodGet, "/api/integrations/orders/versions/1", ""), http.StatusOK)
-	wantKeys(t, "version", v, "number", "createdAt", "author", "flowCount", "sha256", "deployed", "source", "canonical", "graph")
+	wantKeys(t, "version", v, "number", "createdAt", "author", "flowCount", "sha256", "deployed", "source", "canonical", "graph", "capabilities", "ungrantable")
 	if !sameValue(t, v["graph"], fixture(t, "factory-graph-orders.json")) {
 		t.Errorf("graph = %s", jsonOf(t, v["graph"]))
 	}
@@ -168,7 +168,7 @@ func TestTheFlowOfSlice2(t *testing.T) {
 	teach(t, env.fake, orders)
 	d := wantJSON(t, do(t, env.h, http.MethodPost, "/api/integrations/orders/draft/edits",
 		`{"edits":[{"op":"setOption","flow":"intake","step":"tick","option":"period","value":500}]}`), http.StatusOK)
-	wantKeys(t, "draft", d, "baseVersion", "source", "validation", "graph", "changes", "updatedAt")
+	wantKeys(t, "draft", d, "baseVersion", "source", "validation", "graph", "changes", "updatedAt", "capabilities", "ungrantable")
 	wantKeys(t, "validation", d["validation"].(map[string]any), "valid", "diagnostics", "checkedAt")
 	changes := d["changes"].(map[string]any)
 	if jsonOf(t, changes) != `{"flowsAdded":[],"flowsChanged":["intake"],"flowsRemoved":[],"steps":[{"change":"changed","flow":"intake","options":["period"],"step":"tick"}]}` {

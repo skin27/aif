@@ -95,7 +95,7 @@ func TestProposeScaleApprovedExecutes(t *testing.T) {
 		t.Errorf("change = %+v", c)
 	}
 	rv := c.Review
-	if rv.FromReplicas != 1 || rv.ToReplicas != 3 || rv.Scaling == nil || *rv.Scaling != (fleet.Scaling{Class: fleet.ClassScalable, Min: 1, Max: 5}) || rv.State == "" {
+	if rv.FromReplicas != 1 || rv.ToReplicas != 3 || rv.Scaling == nil || *rv.Scaling != (fleet.Scaling{Class: fleet.ClassScalable, Min: 1, Max: 5, Autoscale: fleet.Autoscale{TargetInFlight: 10, CooldownSeconds: 60}}) || rv.State == "" {
 		t.Errorf("review = %+v", rv)
 	}
 	if d := r.Detail("api"); d.Replicas != 1 {

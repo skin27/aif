@@ -239,9 +239,12 @@ func (f *Fleet) count(e *entry, in *instance, status runtime.Status, now time.Ti
 			})
 		}
 	}
-	if inFlight := e.inFlight(); inFlight > 0 {
+	inFlight := e.inFlight()
+	if inFlight > 0 {
 		f.pending.gauge(e.in.ID, now, inFlight)
 	}
+	// What the autoscaler and the sentinel look at.
+	e.auto.observe(now, inFlight, e.readyCount(), f.cfg.AutoscaleWindow)
 	for flow, inFlight := range e.inFlightByFlow() {
 		if inFlight > 0 {
 			f.pending.flowGauge(e.in.ID, flow, now, inFlight)

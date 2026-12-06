@@ -26,13 +26,17 @@ func insertVersion(ctx context.Context, tx *sql.Tx, id string, number int, v New
 	if err != nil {
 		return fmt.Errorf("create version: %w", err)
 	}
+	caps, err := encodeCapabilities(d.HasCapabilities, d.Capabilities)
+	if err != nil {
+		return fmt.Errorf("create version: %w", err)
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO version (integration_id, number, source, sha256, created_at,
 			author, message, derived, parsed, canonical_text, canonical_json, graph, flow_count, entry_flows, counts_all,
-			scaling, scaling_reason)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			scaling, scaling_reason, capabilities)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, number, v.Source, hex.EncodeToString(sum[:]), toMillis(v.CreatedAt),
 		author, v.Message, derived, d.Parsed, d.CanonicalText, d.CanonicalJSON, d.Graph, d.FlowCount, string(entries), d.CountsAll,
-		d.Scaling, d.ScalingReason); err != nil {
+		d.Scaling, d.ScalingReason, caps); err != nil {
 		return fmt.Errorf("create version: %w", err)
 	}
 	return nil
@@ -92,12 +96,12 @@ func (s *SQLite) Version(ctx context.Context, id string, number int) (Version, e
 	var v Version
 	var created int64
 	var d Derived
-	var entries string
+	var entries, caps string
 	err := s.db.QueryRowContext(ctx, `SELECT number, sha256, author, message, created_at, derived, parsed, flow_count,
-			source, canonical_text, canonical_json, graph, entry_flows, counts_all, scaling, scaling_reason
+			source, canonical_text, canonical_json, graph, entry_flows, counts_all, scaling, scaling_reason, capabilities
 		FROM version WHERE integration_id = ? AND number = ?`, id, number).Scan(
 		&v.Number, &v.SHA256, &v.Author, &v.Message, &created, &v.IsDerived, &v.Parsed, &v.FlowCount,
-		&v.Source, &d.CanonicalText, &d.CanonicalJSON, &d.Graph, &entries, &d.CountsAll, &d.Scaling, &d.ScalingReason)
+		&v.Source, &d.CanonicalText, &d.CanonicalJSON, &d.Graph, &entries, &d.CountsAll, &d.Scaling, &d.ScalingReason, &caps)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Version{}, fmt.Errorf("version %d of integration %q: %w", number, id, ErrNotFound)
 	}
@@ -110,6 +114,9 @@ func (s *SQLite) Version(ctx context.Context, id string, number int) (Version, e
 		if err := json.Unmarshal([]byte(entries), &d.EntryFlows); err != nil {
 			return Version{}, fmt.Errorf("read version: entry flows: %w", err)
 		}
+		if d.Capabilities, d.HasCapabilities, err = decodeCapabilities(caps); err != nil {
+			return Version{}, fmt.Errorf("read version: %w", err)
+		}
 		v.Derived = &d
 	}
 	return v, nil
@@ -121,10 +128,15 @@ func (s *SQLite) SetDerived(ctx context.Context, id string, number int, d Derive
 	if err != nil {
 		return fmt.Errorf("set derived: %w", err)
 	}
+	caps, err := encodeCapabilities(d.HasCapabilities, d.Capabilities)
+	if err != nil {
+		return fmt.Errorf("set derived: %w", err)
+	}
 	res, err := s.db.ExecContext(ctx, `UPDATE version SET derived = 1, parsed = ?, canonical_text = ?, canonical_json = ?,
-			graph = ?, flow_count = ?, entry_flows = ?, counts_all = ?, scaling = ?, scaling_reason = ?
+			graph = ?, flow_count = ?, entry_flows = ?, counts_all = ?, scaling = ?, scaling_reason = ?,
+			capabilities = CASE WHEN capabilities = '' THEN ? ELSE capabilities END
 		WHERE integration_id = ? AND number = ? AND derived = 0`,
-		d.Parsed, d.CanonicalText, d.CanonicalJSON, d.Graph, d.FlowCount, string(entries), d.CountsAll, d.Scaling, d.ScalingReason, id, number)
+		d.Parsed, d.CanonicalText, d.CanonicalJSON, d.Graph, d.FlowCount, string(entries), d.CountsAll, d.Scaling, d.ScalingReason, caps, id, number)
 	if err != nil {
 		return fmt.Errorf("set derived: %w", err)
 	}

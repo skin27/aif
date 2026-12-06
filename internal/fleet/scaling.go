@@ -92,13 +92,24 @@ var ErrInvalidBounds = errors.New("the scaling bounds must be whole numbers with
 func (f *Fleet) SetScaling(id string, version int, scaling, reason string) {
 	now := f.now()
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	e := f.entries[id]
 	if e == nil {
+		f.mu.Unlock()
 		return
 	}
 	e.setClass(version, scaling, reason)
 	f.refresh(e, now)
+	single := version == e.in.Version && e.scaling[version].singleton && e.auto.settings.Enabled
+	f.mu.Unlock()
+	if single {
+		// The deployed version turned out a singleton, which does not
+		// autoscale.
+		f.commands.Lock()
+		defer f.commands.Unlock()
+		if err := f.turnOffAutoscale(context.Background(), e, store.AutoscaleOffSingleton, Actor{}, now); err != nil {
+			f.log.Error("autoscaling of a singleton not turned off", "integration", id, "error", err)
+		}
+	}
 }
 
 // Scale sets how many instances of an integration run while it runs, within
@@ -155,7 +166,10 @@ func (f *Fleet) scale(ctx context.Context, id string, replicas int, expect *Expe
 		f.mu.Unlock()
 		return Summary{}, err
 	}
-	if e.in.Replicas == replicas {
+	// A scale by a person turns autoscaling off, also to the number it has,
+	// so that the number stays.
+	autoscaled := e.auto.settings.Enabled
+	if e.in.Replicas == replicas && !autoscaled {
 		summary := e.summary
 		f.mu.Unlock()
 		return summary, nil
@@ -164,6 +178,18 @@ func (f *Fleet) scale(ctx context.Context, id string, replicas int, expect *Expe
 	f.mu.Unlock()
 
 	now := f.now()
+	if autoscaled {
+		if err := f.turnOffAutoscale(ctx, e, store.AutoscaleOffScale, ActorFrom(ctx), now); err != nil {
+			return Summary{}, err
+		}
+		f.mu.Lock()
+		same := e.in.Replicas == replicas
+		summary := e.summary
+		f.mu.Unlock()
+		if same {
+			return summary, nil
+		}
+	}
 	if err := f.cfg.Store.SetReplicas(ctx, id, replicas, now); err != nil {
 		return Summary{}, err
 	}
@@ -171,6 +197,7 @@ func (f *Fleet) scale(ctx context.Context, id string, replicas int, expect *Expe
 	defer cancel()
 	f.mu.Lock()
 	e.in.Replicas = replicas
+	e.auto.wantedAt = now
 	f.refresh(e, now)
 	f.mu.Unlock()
 	f.log.Info("replicas changed", "integration", id, "replicas", replicas)
@@ -224,6 +251,9 @@ func (f *Fleet) SetBounds(ctx context.Context, id string, minReplicas, maxReplic
 	e.in.MinReplicas, e.in.MaxReplicas, e.in.Replicas = minReplicas, maxReplicas, replicas
 	f.refresh(e, now)
 	changed := e.replicas() != before
+	if changed {
+		e.auto.wantedAt = now
+	}
 	f.mu.Unlock()
 	f.log.Info("scaling bounds changed", "integration", id, "min", minReplicas, "max", maxReplicas, "replicas", replicas)
 	if running && changed {

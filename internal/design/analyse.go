@@ -70,13 +70,13 @@ func (s *Service) analyse(ctx context.Context, source string) (analysis, error) 
 			return analysis{}, fmt.Errorf("the workbench answered canonical JSON that is not JSON: %w", err)
 		}
 	}
-	return s.finish(ctx, text, canonical, doc, a.validation, c.links)
+	return s.finish(ctx, text, canonical, doc, a.validation, c.links, c.validation.Capabilities)
 }
 
 // finish derives the graph of a canonical document and what the store keeps
 // of it. links are the workbench's, nil when it could not describe the
-// document.
-func (s *Service) finish(ctx context.Context, text, canonical string, doc *dil.Node, v Validation, links []dil.FlowLink) (analysis, error) {
+// document; caps the manifest its validation reported.
+func (s *Service) finish(ctx context.Context, text, canonical string, doc *dil.Node, v Validation, links []dil.FlowLink, caps []workbench.Capability) (analysis, error) {
 	if !v.Valid {
 		links = nil
 	}
@@ -86,6 +86,7 @@ func (s *Service) finish(ctx context.Context, text, canonical string, doc *dil.N
 	}
 	a := analysis{validation: v, graph: g}
 	a.derived, err = derivedOf(text, canonical, g)
+	a.derived.Capabilities, a.derived.HasCapabilities = storeCaps(caps), true
 	return a, err
 }
 

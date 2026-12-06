@@ -50,7 +50,7 @@ func (s *Service) Check(ctx context.Context, source string) (Validation, []Capab
 		}
 		caps = append(caps, Capability{
 			Flow: runtime.Truncate(c.Flow, maxFieldRunes), Step: runtime.Truncate(c.Step, maxFieldRunes),
-			Kind: runtime.Truncate(c.Kind, maxFieldRunes), Target: runtime.Truncate(c.Target, maxMessageRunes),
+			Kind: runtime.Truncate(c.Kind, maxFieldRunes), Target: runtime.Truncate(c.Target, maxMessageRunes), Dynamic: c.Dynamic,
 		})
 	}
 	return validationOf(v, true, s.now()), caps, nil
