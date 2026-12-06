@@ -243,7 +243,8 @@ test.describe('editing, saving and deploying', () => {
 		// Deploy version 2, confirmed; the tile shows it.
 		await versions.first().getByTestId('deploy-version').click();
 		const confirm = page.getByTestId('confirm-deploy-version');
-		await expect(confirm).toContainText('The running runtime is replaced');
+		// Orders is scalable: its instances are replaced one at a time.
+		await expect(confirm).toContainText('The instances are replaced one at a time with version 2');
 		await confirm.getByTestId('confirm').click();
 		await expect(versions.first().getByTestId('deployed-mark')).toBeVisible();
 
@@ -683,7 +684,8 @@ test.describe('the source editor keeps what is not applied', () => {
 		await expect(page.getByTestId('source-label')).toContainText('version 2');
 		await expect(source).toHaveValue(/# a note of mine$/);
 
-		await page.getByRole('button', { name: 'Revert' }).click();
+		// The source editor's Revert, not the one of the bounds of scaling above it.
+		await page.getByTestId('source-editor').getByRole('button', { name: 'Revert' }).click();
 		await expect(source).not.toHaveValue(/# a note of mine/);
 	});
 });
