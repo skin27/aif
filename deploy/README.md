@@ -84,7 +84,7 @@ restarting forward of `cluster-up`, since it deletes the pod a plain
 | `k8s/pvc.yaml` | 1 GiB for the Factory's SQLite database at `/data`. |
 | `k8s/factory.yaml` | The Factory's Deployment: one replica, `Recreate`; the container `aif` (the kubernetes orchestrator, the runtime image `dif:dev`, the workbench at `http://127.0.0.1:8090/mcp`) and the container `workbench` (DIF, sandboxed, MCP on loopback, and without the ServiceAccount's token: an empty directory covers its mount path). Both read the MCP token from the Secret `aif-workbench-token`. |
 | `k8s/service.yaml` | The ClusterIP Service `aif-factory`, port 8080: what the port-forward goes to. |
-| `k8s/networkpolicy.yaml` | No ingress to the Factory's pod from any pod: its API has no authentication yet. A port-forward and the kubelet's probes are not pod traffic and still reach it. |
+| `k8s/networkpolicy.yaml` | No ingress to the Factory's pod from any pod: nothing in the cluster needs its API. A port-forward and the kubelet's probes are not pod traffic and still reach it. |
 | `seed/` | Two of the three demo integrations; the third is `examples/orders.dil`. |
 | `../scripts/cluster-up` | Creates the cluster, builds and loads both images, makes the workbench token, applies `k8s/`, waits for the Factory, starts the forward. |
 | `../scripts/cluster-forward` | The forward to `127.0.0.1:18080`, which starts `kubectl port-forward` again whenever the Factory's pod is replaced. `cluster-up` runs it in the background and keeps its process id in `aif-cluster-forward.pid` in the temporary directory; the forward removes that file when it ends, and the scripts stop a process only when its command line names the forward. Its log is next to it, kept under 1 MiB (the one before is `.1`). |
@@ -119,6 +119,29 @@ and finds it again by its labels (`aif.dev/managed-by: aif`).
 - **The workbench token** is made once and kept. To change it: `kubectl
   --context kind-aif -n aif delete secret aif-workbench-token`, then
   `cluster-up` again.
+- **Signing in (slice 6).** In its pod the Factory listens beyond loopback
+  (`--allow-remote`), which it does only with an OpenID Connect issuer: it
+  runs in `oidc` mode, and does not start without one. Before `kubectl apply
+  -k deploy/k8s`, register a client at your issuer with the redirect URI
+  `<public URL>/auth/callback` (for the forward, `http://127.0.0.1:18080/auth/callback`)
+  and a groups claim in its ID token, then make the ConfigMap and the Secret
+  the Deployment reads:
+
+  ```sh
+  kubectl --context kind-aif -n aif create configmap aif-oidc \
+    --from-literal=issuer=https://id.example/realms/aif \
+    --from-literal=client-id=aif \
+    --from-literal=public-url=http://127.0.0.1:18080
+  kubectl --context kind-aif -n aif create secret generic aif-oidc-client --from-file=client-secret=<file>
+  ```
+
+  A public client has no secret: give an empty file. The groups that give
+  each role are the `--oidc-role` arguments in `k8s/factory.yaml`
+  (`aif-viewers`, `aif-operators`, `aif-approvers`, `aif-admins`); change
+  them to your issuer's. The claim is `groups` (`--oidc-roles-claim` to
+  change it). Scripts and the MCP endpoint (`/mcp`) use personal access
+  tokens, which a signed-in user makes in the UI. `scripts/cluster-up` does
+  not make the ConfigMap or the Secret yet.
 - **The assistant** needs credentials for the Claude API. Without them it
   says it is unavailable and the rest works. To give them, make a Secret
   (`kubectl --context kind-aif -n aif create secret generic aif-anthropic
@@ -130,9 +153,10 @@ and finds it again by its labels (`aif.dev/managed-by: aif`).
 ## Known limits
 
 - **No Ingress and no TLS.** The Factory is reached through a port-forward
-  only. Its API has no authentication, so its NetworkPolicy admits no pod
-  at all; where policies are not enforced (an older kind), any pod in the
-  cluster that reaches the Service can use it.
+  only, and its NetworkPolicy admits no pod. Its API authenticates every
+  request (oidc mode), but over the forward the session cookie is not
+  Secure: put TLS in front, with an https `public-url`, before anything
+  else reaches it.
 - **No inbound Services for integrations yet.** A listener in an integration
   (`https`, `rest`, `as2`, ...) is reachable only through a port-forward to
   one of its pods.
