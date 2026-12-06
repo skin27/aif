@@ -1,0 +1,72 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "resultType": "complete",
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "dif",
+        "version": "0.1.0"
+      }
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"total\":2,\"passed\":1,\"failed\":1,\"durationMs\":0,\"results\":[{\"name\":\"checkout asks for the total\",\"flow\":\"checkout\",\"origin\":\"inline.dil\",\"passed\":false,\"durationMs\":0,\"failures\":[\"body: expected \\\"Please pay 8 EUR\\\", got \\\"Please pay 7.5 EUR\\\"\"],\"trace\":[{\"stepId\":\"ask-price\",\"kind\":\"action\",\"uri\":\"flowlink\",\"durationMs\":0,\"bodyBefore\":\"{\\\"items\\\":[{\\\"price\\\":3},{\\\"price\\\":4.5}]}\",\"bodyAfter\":\"{\\\"total\\\":7.5}\"},{\"stepId\":\"invoice\",\"kind\":\"sink\",\"uri\":\"setbody\",\"durationMs\":0,\"bodyBefore\":\"{\\\"total\\\":7.5}\",\"bodyAfter\":\"Please pay 7.5 EUR\"}]},{\"name\":\"price adds up the basket\",\"flow\":\"price\",\"origin\":\"inline.dil\",\"passed\":true,\"durationMs\":0,\"trace\":[{\"stepId\":\"total\",\"kind\":\"sink\",\"uri\":\"setbody\",\"durationMs\":0,\"bodyBefore\":\"{\\\"items\\\":[{\\\"price\\\":3},{\\\"price\\\":4.5}]}\",\"bodyAfter\":\"{\\\"total\\\":7.5}\"}]}]}"
+      }
+    ],
+    "structuredContent": {
+      "total": 2,
+      "passed": 1,
+      "failed": 1,
+      "durationMs": 0,
+      "results": [
+        {
+          "name": "checkout asks for the total",
+          "flow": "checkout",
+          "origin": "inline.dil",
+          "passed": false,
+          "durationMs": 0,
+          "failures": [
+            "body: expected \"Please pay 8 EUR\", got \"Please pay 7.5 EUR\""
+          ],
+          "trace": [
+            {
+              "stepId": "ask-price",
+              "kind": "action",
+              "uri": "flowlink",
+              "durationMs": 0,
+              "bodyBefore": "{\"items\":[{\"price\":3},{\"price\":4.5}]}",
+              "bodyAfter": "{\"total\":7.5}"
+            },
+            {
+              "stepId": "invoice",
+              "kind": "sink",
+              "uri": "setbody",
+              "durationMs": 0,
+              "bodyBefore": "{\"total\":7.5}",
+              "bodyAfter": "Please pay 7.5 EUR"
+            }
+          ]
+        },
+        {
+          "name": "price adds up the basket",
+          "flow": "price",
+          "origin": "inline.dil",
+          "passed": true,
+          "durationMs": 0,
+          "trace": [
+            {
+              "stepId": "total",
+              "kind": "sink",
+              "uri": "setbody",
+              "durationMs": 0,
+              "bodyBefore": "{\"items\":[{\"price\":3},{\"price\":4.5}]}",
+              "bodyAfter": "{\"total\":7.5}"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

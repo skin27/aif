@@ -58,6 +58,22 @@ Factory's MCP client:
   (`orders-canonical.dil`).
 - `catalog-list.json` and `catalog-get-<name>.json` for the seven steps the
   example uses.
+- Slice 3, for the review of a change request:
+  - `validate-capabilities.json`: `dif_validate` of `reach.dil`, a flow that
+    calls an HTTPS endpoint and writes files. Its `capabilities` list what the
+    program may touch: per entry `flow`, `step`, `kind` (`net.connect`,
+    `fs.read`, `fs.write`, `env`; `net.listen` for listeners) and `target`.
+    `examples/orders.dil` has none.
+  - `test-pass.json` and `test-fail.json`: `dif_test` of DIF's example
+    `steps/impl/examples/flowlink-action/1-call-another-flow.dil`, as it is
+    and with one expectation broken. The answer is
+    `{total, passed, failed, durationMs, results}`; per result `name`, `flow`,
+    `passed`, `failures` (when it failed) and a `trace` of the steps with the
+    body before and after each one. The Factory's `TestReport` leaves the trace
+    and the bodies out.
+  - `trace-orders-price.json`: `dif_trace` of the flow `price` of
+    `examples/orders.dil` with the body `{"amount":42}`: `flow`, `status`,
+    `trail`, `output` (body and headers) and `steps`.
 
 The Factory's own answers for the same document, in the shapes of
 `openapi.yaml`, made by the script that recorded the above from those answers

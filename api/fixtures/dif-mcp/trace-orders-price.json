@@ -1,0 +1,45 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "resultType": "complete",
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "dif",
+        "version": "0.1.0"
+      }
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"flow\":\"price\",\"status\":\"ok\",\"durationMs\":0,\"trail\":[\"source:in\",\"sink:total\"],\"output\":{\"body\":\"{\\\"total\\\":42}\",\"headers\":{\"Correlation-Id\":\"f7e36d806c6a3e88f874faa59f864120\",\"Message-Id\":\"f7e36d806c6a3e88f874faa59f864120\"}},\"steps\":[{\"stepId\":\"total\",\"kind\":\"sink\",\"uri\":\"setbody\",\"durationMs\":0,\"bodyBefore\":\"{\\\"amount\\\":42}\",\"bodyAfter\":\"{\\\"total\\\":42}\"}]}"
+      }
+    ],
+    "structuredContent": {
+      "flow": "price",
+      "status": "ok",
+      "durationMs": 0,
+      "trail": [
+        "source:in",
+        "sink:total"
+      ],
+      "output": {
+        "body": "{\"total\":42}",
+        "headers": {
+          "Correlation-Id": "f7e36d806c6a3e88f874faa59f864120",
+          "Message-Id": "f7e36d806c6a3e88f874faa59f864120"
+        }
+      },
+      "steps": [
+        {
+          "stepId": "total",
+          "kind": "sink",
+          "uri": "setbody",
+          "durationMs": 0,
+          "bodyBefore": "{\"amount\":42}",
+          "bodyAfter": "{\"total\":42}"
+        }
+      ]
+    }
+  }
+}

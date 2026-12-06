@@ -1,13 +1,15 @@
 openapi: 3.0.3
 info:
   title: AIF Factory API
-  version: 0.2.0
+  version: 0.3.0
   description: >
     The contract between the Factory backend and its web UI. Slice 1: the
     fleet of integrations, Play and Stop, live counts. Slice 2: versions, a
     draft per integration with validation and edits, the graph of a version
     (flows, steps, the links between them), diffs, deployment of a version,
-    notes, and the step catalog.
+    notes, and the step catalog. Slice 3: the assistant, its conversations
+    (each turn streamed as events), and change requests, the only way the
+    assistant can change what runs: it proposes, a human approves or rejects.
 
     Every operation on DIL (validate, convert, describe, catalog) is done by
     the workbench, a DIF runtime without flows that the Factory runs. When it
@@ -545,6 +547,223 @@ paths:
         "503":
           $ref: "#/components/responses/Problem"
 
+  /api/assistant:
+    get:
+      operationId: getAssistant
+      summary: >
+        Whether the assistant can answer, and with which model. It cannot
+        when the Factory has no credentials for the model's API; `reason`
+        then says how to give it some.
+      responses:
+        "200":
+          description: The assistant's status.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AssistantStatus"
+
+  /api/chat/sessions:
+    get:
+      operationId: listChatSessions
+      summary: The conversations, newest first, without their messages. At most 100.
+      responses:
+        "200":
+          description: The conversations.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatSessionList"
+    post:
+      operationId: createChatSession
+      summary: Starts a conversation with no messages.
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatSession"
+
+  /api/chat/sessions/{sessionId}:
+    parameters:
+      - $ref: "#/components/parameters/SessionId"
+    get:
+      operationId: getChatSession
+      summary: A conversation with every message.
+      responses:
+        "200":
+          description: The conversation.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatSessionDetail"
+        "404":
+          $ref: "#/components/responses/Problem"
+    delete:
+      operationId: deleteChatSession
+      summary: >
+        Deletes a conversation and its messages. Its change requests stay
+        (they are part of the audit), with `sessionId` kept as it was.
+      responses:
+        "204":
+          description: Deleted.
+        "404":
+          $ref: "#/components/responses/Problem"
+
+  /api/chat/sessions/{sessionId}/messages:
+    parameters:
+      - $ref: "#/components/parameters/SessionId"
+    post:
+      operationId: sendChatMessage
+      summary: >
+        Sends a message of the user and answers the assistant's turn as a
+        stream of server-sent events (read it with `fetch`, not
+        `EventSource`, since this is a POST). The turn runs on the Factory:
+        a client that disconnects does not stop it, and what it says is
+        kept in the conversation either way. One turn at a time per
+        conversation.
+      description: >
+        Events, each with a ChatEvent as data, in this order: one
+        `turn.start`; then any number of `text.delta`, `tool.start`,
+        `tool.end`, `ui.directive` and `change.created`, interleaved as the
+        turn goes; then exactly one `turn.end` (also after an error, with
+        `stopReason: error`). An event `ping` every 15 seconds while the
+        turn runs.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SendChatMessage"
+      responses:
+        "200":
+          description: The turn, as it happens.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: A turn of this conversation is still running.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: The conversation used its token budget.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: The assistant cannot answer (no credentials, or the model's API cannot be reached).
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+
+  /api/changes:
+    get:
+      operationId: listChangeRequests
+      summary: Change requests, newest first. At most 200.
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/ChangeStatus"
+        - name: integration
+          in: query
+          schema:
+            $ref: "#/components/schemas/IntegrationId"
+      responses:
+        "200":
+          description: The change requests.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChangeRequestList"
+
+  /api/changes/{changeId}:
+    parameters:
+      - $ref: "#/components/parameters/ChangeId"
+    get:
+      operationId: getChangeRequest
+      summary: One change request, with everything a human needs to decide.
+      responses:
+        "200":
+          description: The change request.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChangeRequest"
+        "404":
+          $ref: "#/components/responses/Problem"
+
+  /api/changes/{changeId}/approve:
+    parameters:
+      - $ref: "#/components/parameters/ChangeId"
+    post:
+      operationId: approveChangeRequest
+      summary: >
+        Approves a pending change request and executes it. `payloadHash` must
+        be the hash of the change as the human saw it: when the change no
+        longer matches (the integration moved on since it was proposed, so
+        that executing it would do something else than what was shown), the
+        approval is refused with 409 and the request becomes `stale`.
+        Executing a deploy, play or stop does what the REST call of that
+        name does. The outcome is told to the assistant in its conversation.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ApproveChange"
+      responses:
+        "200":
+          description: Executed (or failed while executing; `status` says which).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChangeRequest"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: Not pending any more, stale, or `payloadHash` does not match.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+
+  /api/changes/{changeId}/reject:
+    parameters:
+      - $ref: "#/components/parameters/ChangeId"
+    post:
+      operationId: rejectChangeRequest
+      summary: Rejects a pending change request. Nothing is executed. The assistant is told.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RejectChange"
+      responses:
+        "200":
+          description: Rejected.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChangeRequest"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "409":
+          description: Not pending any more.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+
   /api/events:
     get:
       operationId: streamEvents
@@ -566,6 +785,10 @@ paths:
         Event `fleet.delta`: data is a FleetDelta.
 
         Event `ping`: data is a Ping.
+
+        Event `change.updated`: data is a ChangeRequest, whenever one is
+        created or decided, so that every open page knows what waits for
+        approval.
       responses:
         "200":
           description: The stream.
@@ -582,6 +805,18 @@ components:
       required: true
       schema:
         $ref: "#/components/schemas/IntegrationId"
+    SessionId:
+      name: sessionId
+      in: path
+      required: true
+      schema:
+        type: string
+    ChangeId:
+      name: changeId
+      in: path
+      required: true
+      schema:
+        type: string
     VersionNumber:
       name: version
       in: path
@@ -1554,3 +1789,402 @@ components:
           description: One per kind the step has.
           items:
             $ref: "#/components/schemas/CatalogStep"
+
+    # ---- Slice 3: the assistant, its conversations and change requests ----
+
+    AssistantStatus:
+      type: object
+      required: [available]
+      properties:
+        available:
+          type: boolean
+        model:
+          type: string
+          description: The model the assistant uses, such as `claude-opus-5-5`.
+        reason:
+          type: string
+          description: When not available, why, and what to do about it. Plain text.
+
+    ChatSession:
+      type: object
+      required: [id, title, createdAt, updatedAt, running, tokensUsed, tokenBudget]
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+          description: The start of the first message of the user, at most 80 characters; empty before it.
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        running:
+          type: boolean
+          description: Whether a turn of the assistant is running now.
+        tokensUsed:
+          type: integer
+          description: Input plus output tokens the conversation used so far.
+        tokenBudget:
+          type: integer
+          description: The most it may use. A message sent beyond it is refused with 429.
+
+    ChatSessionList:
+      type: object
+      required: [sessions]
+      properties:
+        sessions:
+          type: array
+          items:
+            $ref: "#/components/schemas/ChatSession"
+
+    ToolTier:
+      type: string
+      description: >
+        `read` looks and changes nothing. `ui` changes only what this user's
+        page shows. `draft` changes drafts, versions that are not deployed,
+        notes, or creates a stopped integration: nothing that runs. `mutate`
+        would change what runs, and is never executed by the assistant: it
+        proposes a change request a human approves or rejects.
+      enum: [read, ui, draft, mutate]
+
+    ToolCall:
+      type: object
+      required: [id, name, tier, summary, ok]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        tier:
+          $ref: "#/components/schemas/ToolTier"
+        summary:
+          type: string
+          description: One line saying what the call did, for people, such as "Validated orders (draft), 1 error". Plain text.
+        ok:
+          type: boolean
+        error:
+          type: string
+          description: One line, when not ok. Plain text.
+        durationMs:
+          type: number
+        changeId:
+          type: string
+          description: The change request the call proposed, for a `mutate` tool.
+
+    ChatContext:
+      type: object
+      description: What the user is looking at when they send a message, so that "this flow" means something.
+      properties:
+        route:
+          type: string
+          description: The path of the page, such as `/i/orders/f/fulfil`.
+        integration:
+          $ref: "#/components/schemas/IntegrationId"
+        flow:
+          type: string
+        step:
+          type: string
+        filter:
+          $ref: "#/components/schemas/TileFilter"
+
+    TileFilter:
+      type: object
+      properties:
+        query:
+          type: string
+          description: Free text over name and id.
+        states:
+          type: array
+          items:
+            $ref: "#/components/schemas/IntegrationState"
+
+    ChatMessage:
+      type: object
+      description: >
+        A message of the conversation. `user` is what the user sent;
+        `assistant` is one turn of the assistant (its text and the tools it
+        called); `note` is what the Factory told the conversation by itself,
+        such as the outcome of a change request.
+      required: [id, role, createdAt, text]
+      properties:
+        id:
+          type: string
+        role:
+          type: string
+          enum: [user, assistant, note]
+        createdAt:
+          type: string
+          format: date-time
+        text:
+          type: string
+          description: >
+            For the assistant: Markdown. A client renders it without raw HTML
+            (escaped), or as plain text. It may quote untrusted text from
+            runtimes and documents.
+        context:
+          $ref: "#/components/schemas/ChatContext"
+        toolCalls:
+          type: array
+          items:
+            $ref: "#/components/schemas/ToolCall"
+        stopReason:
+          $ref: "#/components/schemas/StopReason"
+
+    ChatSessionDetail:
+      allOf:
+        - $ref: "#/components/schemas/ChatSession"
+        - type: object
+          required: [messages]
+          properties:
+            messages:
+              type: array
+              items:
+                $ref: "#/components/schemas/ChatMessage"
+
+    SendChatMessage:
+      type: object
+      required: [text]
+      properties:
+        text:
+          type: string
+          minLength: 1
+          maxLength: 20000
+        context:
+          $ref: "#/components/schemas/ChatContext"
+
+    StopReason:
+      type: string
+      description: >
+        Why a turn ended: `end` (the assistant finished), `budget` (the
+        conversation's token budget ran out), `limit` (too many tool calls in
+        one turn), `refusal` (the model declined), `error` (something failed;
+        the event says what).
+      enum: [end, budget, limit, refusal, error]
+
+    UiDirective:
+      type: object
+      description: >
+        Something the assistant asks this user's page to show. `filterTiles`
+        sets the tile filter (`filter`; an empty filter clears it). `open`
+        goes to an integration, a flow or a step (`integration`, and
+        optionally `flow` and `step`), on the main view's canvas. A client
+        applies it as the user would, through the same state.
+      required: [action]
+      properties:
+        action:
+          type: string
+          enum: [filterTiles, open]
+        filter:
+          $ref: "#/components/schemas/TileFilter"
+        integration:
+          $ref: "#/components/schemas/IntegrationId"
+        flow:
+          type: string
+        step:
+          type: string
+
+    ChatEvent:
+      type: object
+      description: >
+        The data of an event of a turn's stream. Which fields are there
+        depends on the event: `turn.start` has `messageId`; `text.delta` has
+        `text` (to append to the assistant's message); `tool.start` has
+        `tool` (without `ok`, `error`, `durationMs`); `tool.end` has `tool`
+        (complete); `ui.directive` has `directive`; `change.created` has
+        `change`; `turn.end` has `messageId`, `stopReason`, `error` when it
+        is `error`, and `usage`.
+      required: [at]
+      properties:
+        at:
+          type: string
+          format: date-time
+        messageId:
+          type: string
+        text:
+          type: string
+        tool:
+          $ref: "#/components/schemas/ToolCall"
+        directive:
+          $ref: "#/components/schemas/UiDirective"
+        change:
+          $ref: "#/components/schemas/ChangeRequest"
+        stopReason:
+          $ref: "#/components/schemas/StopReason"
+        error:
+          type: string
+        usage:
+          $ref: "#/components/schemas/Usage"
+
+    Usage:
+      type: object
+      required: [inputTokens, outputTokens]
+      properties:
+        inputTokens:
+          type: integer
+        outputTokens:
+          type: integer
+
+    ChangeKind:
+      type: string
+      enum: [deploy, play, stop]
+
+    ChangeStatus:
+      type: string
+      description: >
+        `pending` waits for a human. `executed` was approved and done.
+        `failed` was approved and could not be done (`outcome` says why).
+        `rejected` was rejected. `stale` was not done because the
+        integration moved on before a human decided (its deployed version or
+        desired state is no longer what the change assumed).
+      enum: [pending, executed, failed, rejected, stale]
+
+    Capability:
+      type: object
+      description: >
+        Something a program may touch outside its process, as DIF's
+        validation reports it: `net.connect` (a host:port it connects to),
+        `net.listen` (an address it listens on), `fs.read` and `fs.write` (a
+        path), `env` (an environment variable).
+      required: [kind, target]
+      properties:
+        flow:
+          type: string
+        step:
+          type: string
+        kind:
+          type: string
+          example: net.connect
+        target:
+          type: string
+          example: api.example.com:443
+
+    TestResult:
+      type: object
+      required: [name, passed]
+      properties:
+        name:
+          type: string
+        flow:
+          type: string
+        passed:
+          type: boolean
+        failures:
+          type: array
+          items:
+            type: string
+
+    TestReport:
+      type: object
+      description: The outcome of the `test` blocks of the document, run in DIF's sandbox. `total` is 0 when it has none.
+      required: [total, passed, failed, results]
+      properties:
+        total:
+          type: integer
+        passed:
+          type: integer
+        failed:
+          type: integer
+        results:
+          type: array
+          items:
+            $ref: "#/components/schemas/TestResult"
+
+    ChangeReview:
+      type: object
+      description: >
+        What a human needs to decide, made by the Factory when the change is
+        proposed, not by the assistant. For a deploy: the version it would
+        replace and the one it would deploy, the diff between them (absent
+        when nothing is deployed yet or both are equal), the validation and
+        tests of the new version, its capabilities, and those it has that
+        the deployed version does not. For play and stop: the state now and
+        what it would be.
+      required: [state, capabilities, capabilitiesAdded]
+      properties:
+        state:
+          $ref: "#/components/schemas/IntegrationState"
+        fromVersion:
+          type: integer
+        toVersion:
+          type: integer
+        diff:
+          $ref: "#/components/schemas/Diff"
+        validation:
+          $ref: "#/components/schemas/Validation"
+        tests:
+          $ref: "#/components/schemas/TestReport"
+        capabilities:
+          type: array
+          items:
+            $ref: "#/components/schemas/Capability"
+        capabilitiesAdded:
+          type: array
+          items:
+            $ref: "#/components/schemas/Capability"
+
+    ChangeRequest:
+      type: object
+      required: [id, integration, kind, status, title, payloadHash, review, createdAt]
+      properties:
+        id:
+          type: string
+        integration:
+          $ref: "#/components/schemas/IntegrationId"
+        kind:
+          $ref: "#/components/schemas/ChangeKind"
+        version:
+          type: integer
+          description: For `deploy`, the version to deploy.
+        status:
+          $ref: "#/components/schemas/ChangeStatus"
+        title:
+          type: string
+          description: One line, made by the Factory, such as "Deploy orders v3 (replaces v2)".
+        rationale:
+          type: string
+          description: Why the assistant proposes it, in its words. Plain text, at most 2000 characters.
+        payloadHash:
+          type: string
+          description: >
+            A hash of what would be executed and of what it assumes (kind,
+            integration, version, the deployed version and desired state at
+            the time it was proposed). An approval must send it back.
+        review:
+          $ref: "#/components/schemas/ChangeReview"
+        sessionId:
+          type: string
+          description: The conversation that proposed it.
+        createdAt:
+          type: string
+          format: date-time
+        decidedAt:
+          type: string
+          format: date-time
+        outcome:
+          type: string
+          description: One line on what happened after the decision. Plain text.
+
+    ChangeRequestList:
+      type: object
+      required: [changes]
+      properties:
+        changes:
+          type: array
+          items:
+            $ref: "#/components/schemas/ChangeRequest"
+
+    ApproveChange:
+      type: object
+      required: [payloadHash]
+      properties:
+        payloadHash:
+          type: string
+
+    RejectChange:
+      type: object
+      properties:
+        reason:
+          type: string
+          maxLength: 500

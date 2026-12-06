@@ -1,0 +1,49 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "resultType": "complete",
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "dif",
+        "version": "0.1.0"
+      }
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"valid\":true,\"diagnostics\":[],\"capabilities\":[{\"flow\":\"fetch-rates\",\"step\":\"get-rates\",\"kind\":\"net.connect\",\"target\":\"api.example.com:443\"},{\"flow\":\"fetch-rates\",\"step\":\"get-rates\",\"kind\":\"fs.read\",\"target\":\"security/outbound-truststore.p12\"},{\"flow\":\"fetch-rates\",\"step\":\"get-rates\",\"kind\":\"env\",\"target\":\"DIF_TRUSTSTORE_PASSWORD\"},{\"flow\":\"fetch-rates\",\"step\":\"store\",\"kind\":\"fs.write\",\"target\":\"out/rates\"}]}"
+      }
+    ],
+    "structuredContent": {
+      "valid": true,
+      "diagnostics": [],
+      "capabilities": [
+        {
+          "flow": "fetch-rates",
+          "step": "get-rates",
+          "kind": "net.connect",
+          "target": "api.example.com:443"
+        },
+        {
+          "flow": "fetch-rates",
+          "step": "get-rates",
+          "kind": "fs.read",
+          "target": "security/outbound-truststore.p12"
+        },
+        {
+          "flow": "fetch-rates",
+          "step": "get-rates",
+          "kind": "env",
+          "target": "DIF_TRUSTSTORE_PASSWORD"
+        },
+        {
+          "flow": "fetch-rates",
+          "step": "store",
+          "kind": "fs.write",
+          "target": "out/rates"
+        }
+      ]
+    }
+  }
+}

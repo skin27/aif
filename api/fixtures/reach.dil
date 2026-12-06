@@ -1,0 +1,5 @@
+flow fetch-rates {
+  timer:rates(period: 60000) as tick
+    -> "https://api.example.com/rates"(httpMethod: "GET") as get-rates
+    -> file(path: "out/rates") as store
+}
