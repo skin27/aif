@@ -12,6 +12,10 @@
 //                         capabilities with one new
 //   "stop ticker"         proposes stopping ticker
 //   "start ticker"        proposes starting ticker (once it is stopped), with its review
+//   "scale orders to 3"   proposes scaling orders (any integration, any number) to 3
+//                         instances, with the replicas from and to and the scaling in
+//                         its review; for a singleton or a number outside the bounds
+//                         it says why and proposes nothing
 //   "open orders intake slowly"  as "open orders intake", with 1.5 s before the directive
 //   "... slowly"          any other message: 1.5 s before the answer starts
 //   "deploy orders v2 without reports"  a review without validation and tests
@@ -125,7 +129,7 @@ export function createAssistant(env) {
 	// --- change requests -----------------------------------------------------
 
 	function propose(session, item, kind, fields) {
-		const assumed = { version: item.version, desiredState: item.desiredState };
+		const assumed = { version: item.version, desiredState: item.desiredState, replicas: item.want };
 		const change = {
 			id: nextId('c'),
 			integration: item.id,
@@ -133,12 +137,13 @@ export function createAssistant(env) {
 			status: 'pending',
 			title: fields.title,
 			rationale: fields.rationale,
-			payloadHash: sha256(JSON.stringify({ kind, integration: item.id, version: fields.version, assumed })),
+			payloadHash: sha256(JSON.stringify({ kind, integration: item.id, version: fields.version, replicas: fields.replicas, assumed })),
 			review: fields.review,
 			sessionId: session.id,
 			createdAt: iso()
 		};
 		if (fields.version !== undefined) change.version = fields.version;
+		if (fields.replicas !== undefined) change.replicas = fields.replicas;
 		changes.set(change.id, { change, assumed });
 		broadcast('change.updated', changeSummary(change));
 		return change;
@@ -226,6 +231,11 @@ export function createAssistant(env) {
 			env.stop(item);
 			return { ok: true, outcome: `Stopped ${item.name}.` };
 		}
+		if (change.kind === 'scale') {
+			const refused = env.scale(item, change.replicas);
+			if (refused) return { ok: false, outcome: `${refused.title}: ${refused.detail}` };
+			return { ok: true, outcome: `${item.name} runs ${change.replicas} ${change.replicas === 1 ? 'instance' : 'instances'} now.` };
+		}
 		env.play(item);
 		return { ok: true, outcome: `Started ${item.name}.` };
 	}
@@ -235,6 +245,9 @@ export function createAssistant(env) {
 		if (!item) return 'it is gone';
 		if (item.version !== entry.assumed.version) return `v${item.version} is deployed now, not v${entry.assumed.version}`;
 		if (item.desiredState !== entry.assumed.desiredState) return `it is ${item.desiredState} now, not ${entry.assumed.desiredState}`;
+		if (entry.change.kind === 'scale' && item.want !== entry.assumed.replicas) {
+			return `it is set to ${item.want} instances now, not ${entry.assumed.replicas}`;
+		}
 		return undefined;
 	}
 
@@ -530,6 +543,53 @@ export function createAssistant(env) {
 			return finish();
 		}
 
+		const scaleAsked = /\bscale\s+([a-z][a-z0-9-]*)\s+to\s+(\d+)\b/.exec(text);
+		if (scaleAsked) {
+			const [, id, number] = scaleAsked;
+			const replicas = Number(number);
+			const item = fleet.get(id);
+			if (!item) {
+				await say(`There is no integration \`${id}\`.`);
+				return finish();
+			}
+			const scaling = { ...item.scaling };
+			await tool('get_rollout', 'read', `Reading ${id}`, {
+				ok: true,
+				summary: `Read ${item.name}: ${item.want} wanted, ${item.replicas.ready} ready, ${scaling.class} ${scaling.minReplicas} to ${scaling.maxReplicas}`
+			});
+			if (scaling.class === 'singleton' && replicas > 1) {
+				await say(`**${item.name}** is a singleton: ${scaling.reason}. Two instances would each fire, so I propose nothing.`);
+				return finish();
+			}
+			if (replicas < scaling.minReplicas || replicas > scaling.maxReplicas) {
+				await say(`${replicas} is outside the bounds of **${item.name}** (${scaling.minReplicas} to ${scaling.maxReplicas}). Change the bounds first.`);
+				return finish();
+			}
+			if (replicas === item.want) {
+				await say(`${item.name} is set to ${replicas} already. There is nothing to propose.`);
+				return finish();
+			}
+			await tool('propose_scale', 'mutate', 'Proposing a scale', { ok: true, summary: `Proposed scaling ${id} to ${replicas}: waits for approval` }, async () => {
+				const proposed = propose(session, item, 'scale', {
+					replicas,
+					title: `Scale ${item.name} to ${replicas} (from ${item.want})`,
+					rationale: `You asked for ${replicas} instances. It is scalable up to ${scaling.maxReplicas}, and every instance takes its share of the messages.`,
+					review: {
+						state: item.state,
+						fromReplicas: item.want,
+						toReplicas: replicas,
+						scaling,
+						capabilities: [],
+						capabilitiesAdded: []
+					}
+				});
+				await emit('change.created', { at: iso(), change: proposed });
+				return { changeId: proposed.id };
+			});
+			await say(`I proposed scaling **${item.name}** from ${item.want} to ${replicas} instances. Nothing changes until you approve.`);
+			return finish();
+		}
+
 		if (text === 'fail') {
 			await tool('errors_list', 'read', 'Reading the errors', {
 				ok: false,
@@ -552,7 +612,7 @@ export function createAssistant(env) {
 
 		await say(
 			'I am the **mock assistant**. I answer a few requests:\n\n' +
-				'- `what is failing`\n- `open orders intake`\n- `deploy orders v2`\n- `stop ticker`\n- `fail`\n\n' +
+				'- `what is failing`\n- `open orders intake`\n- `deploy orders v2`\n- `stop ticker`\n- `scale orders to 3`\n- `fail`\n\n' +
 				`Everything else gets this answer — “${text.slice(0, 80)}” included.`
 		);
 		return finish();

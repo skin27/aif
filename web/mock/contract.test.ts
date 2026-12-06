@@ -146,7 +146,7 @@ let mock: ReturnType<typeof createMock>;
 let base: string;
 
 beforeAll(async () => {
-	mock = createMock({ tickMs: 20, deltaMs: 60, transitionMs: 40, turnDelayMs: 1 });
+	mock = createMock({ tickMs: 20, deltaMs: 60, transitionMs: 40, rolloutStepMs: 60, turnDelayMs: 1 });
 	base = (await mock.listen()).url;
 });
 
@@ -226,6 +226,8 @@ describe('the contract', () => {
 			'/api/integrations/{id}/draft/save',
 			'/api/integrations/{id}/notes',
 			'/api/integrations/{id}/play',
+			'/api/integrations/{id}/scale',
+			'/api/integrations/{id}/scaling',
 			'/api/integrations/{id}/stats',
 			'/api/integrations/{id}/stop',
 			'/api/integrations/{id}/versions',
@@ -1162,5 +1164,250 @@ describe('slice 3: the mock answers with the shapes of the contract', () => {
 		expect(detail.running).toBe(false);
 		expect(detail.messages.at(-1)).toMatchObject({ role: 'assistant', stopReason: 'end' });
 		expect(detail.messages.at(-1)?.text).toContain('EDI inbound');
+	});
+});
+
+// --- slice 4: scaling, rollouts, instances --------------------------------------
+
+type Summary = {
+	id: string;
+	version: number;
+	state: string;
+	desiredState: string;
+	updatedAt: string;
+	replicas: { desired: number; ready: number };
+	scaling: { class: string; reason?: string; minReplicas: number; maxReplicas: number };
+	rollout?: { fromVersion?: number; toVersion: number; phase: string; reason?: string; startedAt: string; endedAt?: string };
+};
+type Detail = Summary & { instances: { id: string; version?: number; node?: string; state: string; restarts: number }[] };
+
+async function detailOf(id: string): Promise<Detail> {
+	const answer = await call('GET', `/api/integrations/${id}`);
+	expect(check(answer.body, 'IntegrationDetail')).toEqual([]);
+	return answer.body as Detail;
+}
+
+describe('slice 4: the mock answers with the shapes of the contract', () => {
+	it('every summary carries its scaling: a singleton with the flow and step that make it one, and scalable ones', async () => {
+		await call('POST', '/__mock/reset');
+		const { integrations } = (await call('GET', '/api/integrations')).body as { integrations: Summary[] };
+		const byId = new Map(integrations.map((summary) => [summary.id, summary]));
+
+		expect(byId.get('ticker')?.scaling).toEqual({ class: 'singleton', reason: 'flow main, source tick (timer)', minReplicas: 1, maxReplicas: 1 });
+		expect(byId.get('orders')?.scaling).toEqual({ class: 'scalable', minReplicas: 1, maxReplicas: 5 });
+		expect(byId.get('pricing')?.replicas).toEqual({ desired: 2, ready: 2 });
+		expect(byId.get('invoices')?.replicas).toEqual({ desired: 0, ready: 0 });
+	});
+
+	it('the detail lists instances with their version and node, as pods', async () => {
+		await call('POST', '/__mock/reset');
+		const pricing = await detailOf('pricing');
+
+		expect(pricing.instances).toHaveLength(2);
+		for (const instance of pricing.instances) {
+			expect(instance).toMatchObject({ version: 2, state: 'ready', restarts: 0, node: expect.any(String) });
+			expect(instance.id).toMatch(/^pricing-v2-/);
+		}
+		expect(new Set(pricing.instances.map((instance) => instance.id)).size).toBe(2);
+		expect((await detailOf('invoices')).instances).toEqual([]);
+	});
+
+	it('POST scale: 202 with the summary; instances are added, then removed, a step at a time', async () => {
+		await call('POST', '/__mock/reset');
+		const up = await call('POST', '/api/integrations/orders/scale', { replicas: 3 });
+		expect(up.status).toBe(202);
+		expect(check(up.body, 'IntegrationSummary')).toEqual([]);
+		expect(up.body).toMatchObject({ replicas: { desired: 3 } });
+
+		await expect.poll(async () => (await detailOf('orders')).instances.filter((instance) => instance.state === 'ready').length).toBe(3);
+		expect((await detailOf('orders')).replicas).toEqual({ desired: 3, ready: 3 });
+
+		// The same number again changes nothing.
+		const before = (await detailOf('orders')).updatedAt;
+		await call('POST', '/api/integrations/orders/scale', { replicas: 3 });
+		expect((await detailOf('orders')).updatedAt).toBe(before);
+
+		await call('POST', '/api/integrations/orders/scale', { replicas: 1 });
+		await expect.poll(async () => (await detailOf('orders')).instances.length).toBe(1);
+		expect((await detailOf('orders')).replicas).toEqual({ desired: 1, ready: 1 });
+	});
+
+	it('POST scale: 409 singleton naming its source, 400 out-of-bounds, 400 for what is not a number of replicas', async () => {
+		await call('POST', '/__mock/reset');
+		const singleton = await call('POST', '/api/integrations/ticker/scale', { replicas: 2 });
+		expect(singleton.status).toBe(409);
+		expect(singleton.type).toBe('application/problem+json');
+		expect(check(singleton.body, 'Problem')).toEqual([]);
+		expect(singleton.body).toMatchObject({ code: 'singleton', detail: expect.stringContaining('flow main, source tick (timer)') });
+
+		const outside = await call('POST', '/api/integrations/orders/scale', { replicas: 9 });
+		expect(outside.status).toBe(400);
+		expect(check(outside.body, 'Problem')).toEqual([]);
+		expect(outside.body).toMatchObject({ code: 'out-of-bounds', detail: expect.stringContaining('1 to 5') });
+
+		for (const replicas of [0, 101, 'x', 1.5]) {
+			const bad = await call('POST', '/api/integrations/orders/scale', { replicas });
+			expect(bad.status, String(replicas)).toBe(400);
+			expect(check(bad.body, 'Problem')).toEqual([]);
+		}
+		expect((await call('POST', '/api/integrations/nope/scale', { replicas: 1 })).status).toBe(404);
+	});
+
+	it('the number is kept across Stop and Play: 0 desired while stopped, scaled while stopped, started by Play', async () => {
+		await call('POST', '/__mock/reset');
+		await call('POST', '/api/integrations/orders/scale', { replicas: 2 });
+		await call('POST', '/api/integrations/orders/stop');
+		await expect.poll(async () => (await detailOf('orders')).state).toBe('stopped');
+		expect((await detailOf('orders')).replicas).toEqual({ desired: 0, ready: 0 });
+
+		const whileStopped = await call('POST', '/api/integrations/orders/scale', { replicas: 3 });
+		expect(whileStopped.status).toBe(202);
+		expect(whileStopped.body).toMatchObject({ replicas: { desired: 0 } });
+
+		const play = await call('POST', '/api/integrations/orders/play');
+		expect(play.body).toMatchObject({ replicas: { desired: 3, ready: 0 } });
+		await expect.poll(async () => (await detailOf('orders')).replicas).toEqual({ desired: 3, ready: 3 });
+	});
+
+	it('PUT scaling: 200 with the new bounds, the number brought within them; 409 for a singleton; 400 for bounds that cross', async () => {
+		await call('POST', '/__mock/reset');
+		await call('POST', '/api/integrations/orders/scale', { replicas: 4 });
+
+		const set = await call('PUT', '/api/integrations/orders/scaling', { minReplicas: 2, maxReplicas: 3 });
+		expect(set.status).toBe(200);
+		expect(check(set.body, 'IntegrationSummary')).toEqual([]);
+		expect(set.body).toMatchObject({ scaling: { class: 'scalable', minReplicas: 2, maxReplicas: 3 }, replicas: { desired: 3 } });
+
+		const singleton = await call('PUT', '/api/integrations/ticker/scaling', { minReplicas: 1, maxReplicas: 3 });
+		expect(singleton.status).toBe(409);
+		expect(check(singleton.body, 'Problem')).toEqual([]);
+		expect(singleton.body).toMatchObject({ code: 'singleton' });
+
+		const crossed = await call('PUT', '/api/integrations/orders/scaling', { minReplicas: 4, maxReplicas: 2 });
+		expect(crossed.status).toBe(400);
+		expect(check(crossed.body, 'Problem')).toEqual([]);
+		expect((await call('PUT', '/api/integrations/orders/scaling', { minReplicas: 0, maxReplicas: 2 })).status).toBe(400);
+		expect((await call('POST', '/api/integrations/orders/scaling', { minReplicas: 1, maxReplicas: 2 })).status).toBe(405);
+	});
+
+	it('a deploy rolls out one instance at a time: a rollout progressing, two versions listed, then gone once complete', async () => {
+		await call('POST', '/__mock/reset');
+		await call('POST', '/api/integrations/orders/scale', { replicas: 3 });
+		await expect.poll(async () => (await detailOf('orders')).replicas.ready).toBe(3);
+		await call('POST', '/__mock/integrations/orders/version', {});
+
+		const deployed = await call('POST', '/api/integrations/orders/deploy', { version: 2 });
+		expect(check(deployed.body, 'IntegrationSummary')).toEqual([]);
+		expect(deployed.body).toMatchObject({ version: 2, rollout: { fromVersion: 1, toVersion: 2, phase: 'progressing' } });
+
+		const seen = new Set<string>();
+		await expect
+			.poll(async () => {
+				const detail = await detailOf('orders');
+				// Never fewer ready than wanted while it rolls.
+				expect(detail.replicas.ready).toBeGreaterThanOrEqual(detail.rollout ? 3 : 0);
+				seen.add([...new Set(detail.instances.map((instance) => instance.version))].sort().join(','));
+				return detail.rollout === undefined && detail.instances.every((instance) => instance.version === 2 && instance.state === 'ready');
+			})
+			.toBe(true);
+		expect(seen).toContain('1,2');
+		expect((await detailOf('orders')).instances).toHaveLength(3);
+	});
+
+	it('a deploy that never becomes ready is reverted: the version before it again, the rollout reverted with the reason', async () => {
+		await call('POST', '/__mock/reset');
+		await call('POST', '/__mock/integrations/orders/version', {});
+		const reason = 'v2 was not ready within 2m: runtime exited with status 1 <b>boom</b>';
+		expect((await call('POST', '/__mock/integrations/orders/revert-next', { reason, afterMs: 200 })).status).toBe(200);
+
+		await call('POST', '/api/integrations/orders/deploy', { version: 2 });
+		await expect.poll(async () => (await detailOf('orders')).rollout?.phase).toBe('reverted');
+		const reverted = await detailOf('orders');
+		expect(reverted).toMatchObject({ version: 1, latestVersion: 2, rollout: { fromVersion: 1, toVersion: 2, phase: 'reverted', reason } });
+		expect(reverted.rollout?.endedAt).toEqual(expect.any(String));
+		await expect.poll(async () => (await detailOf('orders')).instances.map((instance) => [instance.version, instance.state])).toEqual([[1, 'ready']]);
+
+		// It stays until the next deploy, which starts a new rollout.
+		const again = await call('POST', '/api/integrations/orders/deploy', { version: 2 });
+		expect(again.body).toMatchObject({ rollout: { phase: 'progressing', toVersion: 2 } });
+		await expect.poll(async () => (await detailOf('orders')).rollout).toBeUndefined();
+	});
+
+	it('a singleton is replaced old first; a reverted singleton starts its old version again', async () => {
+		await call('POST', '/__mock/reset');
+		await call('POST', '/__mock/integrations/ticker/version', {});
+		await call('POST', '/__mock/integrations/ticker/revert-next', { afterMs: 150 });
+		await call('POST', '/api/integrations/ticker/deploy', { version: 2 });
+
+		const during = await detailOf('ticker');
+		expect(during.instances.every((instance) => instance.version === 2)).toBe(true);
+		await expect.poll(async () => (await detailOf('ticker')).rollout?.phase).toBe('reverted');
+		await expect.poll(async () => (await detailOf('ticker')).state).toBe('running');
+		expect((await detailOf('ticker')).instances.map((instance) => instance.version)).toEqual([1]);
+	});
+
+	it('a deploy of a stopped integration changes only the version and ends what a rollout said', async () => {
+		await call('POST', '/__mock/reset');
+		const deployed = await call('POST', '/api/integrations/invoices/deploy', { version: 2 });
+		expect(deployed.body).toMatchObject({ version: 2, state: 'stopped' });
+		expect(deployed.body).not.toHaveProperty('rollout');
+	});
+
+	it('fail-next takes the routes scale and scaling', async () => {
+		await call('POST', '/__mock/reset');
+		await call('POST', '/__mock/fail-next', { route: 'scale', status: 400, title: 'Bad Request', detail: 'out', code: 'out-of-bounds' });
+		const scale = await call('POST', '/api/integrations/orders/scale', { replicas: 2 });
+		expect(scale.status).toBe(400);
+		expect(scale.body).toEqual({ title: 'Bad Request', status: 400, detail: 'out', code: 'out-of-bounds' });
+
+		await call('POST', '/__mock/fail-next', { route: 'scaling', status: 409, title: 'Conflict', code: 'singleton' });
+		const scaling = await call('PUT', '/api/integrations/orders/scaling', { minReplicas: 1, maxReplicas: 2 });
+		expect(scaling.status).toBe(409);
+		expect(check(scaling.body, 'Problem')).toEqual([]);
+	});
+
+	it('deltas carry the scaling and the rollout as whole summaries', async () => {
+		await call('POST', '/__mock/reset');
+		await call('POST', '/__mock/integrations/orders/version', {});
+		const stream = events((seen) =>
+			seen.some((event) => (event.data as { changed?: Summary[] }).changed?.some((summary) => summary.rollout?.phase === 'progressing'))
+		);
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		await call('POST', '/api/integrations/orders/deploy', { version: 2 });
+		const { seen } = await stream;
+		expect(seen.some((event) => (event.data as { changed?: Summary[] }).changed?.some((summary) => summary.rollout))).toBe(true);
+		for (const event of seen.slice(1)) {
+			if (event.event === 'fleet.delta') expect(check(event.data, 'FleetDelta')).toEqual([]);
+		}
+	});
+
+	it('"scale orders to 3": a change request of kind scale with the replicas and the scaling; approved, it runs 3', async () => {
+		await call('POST', '/__mock/reset');
+		const id = await newSession();
+		const proposal = await turn(id, 'scale orders to 3');
+		for (const event of proposal.events) expect(checkEvent(event), event.event).toEqual([]);
+		const change = proposal.events.find((event) => event.event === 'change.created')?.data.change as {
+			id: string;
+			payloadHash: string;
+			review: object;
+		};
+		expect(check(change, 'ChangeRequest')).toEqual([]);
+		expect(change).toMatchObject({
+			kind: 'scale',
+			replicas: 3,
+			status: 'pending',
+			review: { fromReplicas: 1, toReplicas: 3, scaling: { class: 'scalable', minReplicas: 1, maxReplicas: 5 } }
+		});
+
+		const approved = await call('POST', `/api/changes/${change.id}/approve`, { payloadHash: change.payloadHash });
+		expect(approved.status).toBe(200);
+		expect(check(approved.body, 'ChangeRequest')).toEqual([]);
+		expect(approved.body).toMatchObject({ status: 'executed' });
+		await expect.poll(async () => (await detailOf('orders')).replicas).toEqual({ desired: 3, ready: 3 });
+
+		// A singleton gets no proposal, and says why.
+		const refused = await turn(id, 'scale ticker to 2');
+		expect(refused.events.some((event) => event.event === 'change.created')).toBe(false);
+		expect(refused.events.filter((event) => event.event === 'text.delta').map((event) => event.data.text).join('')).toContain('singleton');
 	});
 });
