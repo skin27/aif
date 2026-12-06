@@ -319,6 +319,157 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/assistant": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Whether the assistant can answer, and with which model. It cannot when the Factory has no credentials for the model's API; `reason` then says how to give it some. */
+        get: operations["getAssistant"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/chat/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The conversations, newest first, without their messages. At most 100. */
+        get: operations["listChatSessions"];
+        put?: never;
+        /** Starts a conversation with no messages. */
+        post: operations["createChatSession"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/chat/sessions/{sessionId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sessionId: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        /** A conversation with every message. */
+        get: operations["getChatSession"];
+        put?: never;
+        post?: never;
+        /** Deletes a conversation and its messages. Its change requests stay (they are part of the audit), with `sessionId` kept as it was. */
+        delete: operations["deleteChatSession"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/chat/sessions/{sessionId}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sessionId: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Sends a message of the user and answers the assistant's turn as a stream of server-sent events (read it with `fetch`, not `EventSource`, since this is a POST). The turn runs on the Factory: a client that disconnects does not stop it, and what it says is kept in the conversation either way. One turn at a time per conversation.
+         * @description Events, each with a ChatEvent as data, in this order: one `turn.start`; then any number of `text.delta`, `tool.start`, `tool.end`, `ui.directive` and `change.created`, interleaved as the turn goes; then exactly one `turn.end` (also after an error, with `stopReason: error`). An event `ping` every 15 seconds while the turn runs.
+         */
+        post: operations["sendChatMessage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/changes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Change requests, newest first. At most 200. */
+        get: operations["listChangeRequests"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/changes/{changeId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                changeId: components["parameters"]["ChangeId"];
+            };
+            cookie?: never;
+        };
+        /** One change request, with everything a human needs to decide. */
+        get: operations["getChangeRequest"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/changes/{changeId}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                changeId: components["parameters"]["ChangeId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Approves a pending change request and executes it. `payloadHash` must be the hash of the change as the human saw it: when the change no longer matches (the integration moved on since it was proposed, so that executing it would do something else than what was shown), the approval is refused with 409 and the request becomes `stale`. Executing a deploy, play or stop does what the REST call of that name does. The outcome is told to the assistant in its conversation. */
+        post: operations["approveChangeRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/changes/{changeId}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                changeId: components["parameters"]["ChangeId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Rejects a pending change request. Nothing is executed. The assistant is told. */
+        post: operations["rejectChangeRequest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/events": {
         parameters: {
             query?: never;
@@ -333,6 +484,7 @@ export interface paths {
          *     Event `fleet.snapshot`: data is a FleetSnapshot.
          *     Event `fleet.delta`: data is a FleetDelta.
          *     Event `ping`: data is a Ping.
+         *     Event `change.updated`: data is a ChangeRequest, whenever one is created or decided, so that every open page knows what waits for approval.
          */
         get: operations["streamEvents"];
         put?: never;
@@ -807,6 +959,186 @@ export interface components {
             /** @description One per kind the step has. */
             steps: components["schemas"]["CatalogStep"][];
         };
+        AssistantStatus: {
+            available: boolean;
+            /** @description The model the assistant uses, such as `claude-opus-5-5`. */
+            model?: string;
+            /** @description When not available, why, and what to do about it. Plain text. */
+            reason?: string;
+        };
+        ChatSession: {
+            id: string;
+            /** @description The start of the first message of the user, at most 80 characters; empty before it. */
+            title: string;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+            /** @description Whether a turn of the assistant is running now. */
+            running: boolean;
+            /** @description Input plus output tokens the conversation used so far. */
+            tokensUsed: number;
+            /** @description The most it may use. A message sent beyond it is refused with 429. */
+            tokenBudget: number;
+        };
+        ChatSessionList: {
+            sessions: components["schemas"]["ChatSession"][];
+        };
+        /**
+         * @description `read` looks and changes nothing. `ui` changes only what this user's page shows. `draft` changes drafts, versions that are not deployed, notes, or creates a stopped integration: nothing that runs. `mutate` would change what runs, and is never executed by the assistant: it proposes a change request a human approves or rejects.
+         * @enum {string}
+         */
+        ToolTier: "read" | "ui" | "draft" | "mutate";
+        ToolCall: {
+            id: string;
+            name: string;
+            tier: components["schemas"]["ToolTier"];
+            /** @description One line saying what the call did, for people, such as "Validated orders (draft), 1 error". Plain text. */
+            summary: string;
+            ok: boolean;
+            /** @description One line, when not ok. Plain text. */
+            error?: string;
+            durationMs?: number;
+            /** @description The change request the call proposed, for a `mutate` tool. */
+            changeId?: string;
+        };
+        /** @description What the user is looking at when they send a message, so that "this flow" means something. */
+        ChatContext: {
+            /** @description The path of the page, such as `/i/orders/f/fulfil`. */
+            route?: string;
+            integration?: components["schemas"]["IntegrationId"];
+            flow?: string;
+            step?: string;
+            filter?: components["schemas"]["TileFilter"];
+        };
+        TileFilter: {
+            /** @description Free text over name and id. */
+            query?: string;
+            states?: components["schemas"]["IntegrationState"][];
+        };
+        /** @description A message of the conversation. `user` is what the user sent; `assistant` is one turn of the assistant (its text and the tools it called); `note` is what the Factory told the conversation by itself, such as the outcome of a change request. */
+        ChatMessage: {
+            id: string;
+            /** @enum {string} */
+            role: "user" | "assistant" | "note";
+            /** Format: date-time */
+            createdAt: string;
+            /** @description For the assistant: Markdown. A client renders it without raw HTML (escaped), or as plain text. It may quote untrusted text from runtimes and documents. */
+            text: string;
+            context?: components["schemas"]["ChatContext"];
+            toolCalls?: components["schemas"]["ToolCall"][];
+            stopReason?: components["schemas"]["StopReason"];
+        };
+        ChatSessionDetail: components["schemas"]["ChatSession"] & {
+            messages: components["schemas"]["ChatMessage"][];
+        };
+        SendChatMessage: {
+            text: string;
+            context?: components["schemas"]["ChatContext"];
+        };
+        /**
+         * @description Why a turn ended: `end` (the assistant finished), `budget` (the conversation's token budget ran out), `limit` (too many tool calls in one turn), `refusal` (the model declined), `error` (something failed; the event says what).
+         * @enum {string}
+         */
+        StopReason: "end" | "budget" | "limit" | "refusal" | "error";
+        /** @description Something the assistant asks this user's page to show. `filterTiles` sets the tile filter (`filter`; an empty filter clears it). `open` goes to an integration, a flow or a step (`integration`, and optionally `flow` and `step`), on the main view's canvas. A client applies it as the user would, through the same state. */
+        UiDirective: {
+            /** @enum {string} */
+            action: "filterTiles" | "open";
+            filter?: components["schemas"]["TileFilter"];
+            integration?: components["schemas"]["IntegrationId"];
+            flow?: string;
+            step?: string;
+        };
+        /** @description The data of an event of a turn's stream. Which fields are there depends on the event: `turn.start` has `messageId`; `text.delta` has `text` (to append to the assistant's message); `tool.start` has `tool` (without `ok`, `error`, `durationMs`); `tool.end` has `tool` (complete); `ui.directive` has `directive`; `change.created` has `change`; `turn.end` has `messageId`, `stopReason`, `error` when it is `error`, and `usage`. */
+        ChatEvent: {
+            /** Format: date-time */
+            at: string;
+            messageId?: string;
+            text?: string;
+            tool?: components["schemas"]["ToolCall"];
+            directive?: components["schemas"]["UiDirective"];
+            change?: components["schemas"]["ChangeRequest"];
+            stopReason?: components["schemas"]["StopReason"];
+            error?: string;
+            usage?: components["schemas"]["Usage"];
+        };
+        Usage: {
+            inputTokens: number;
+            outputTokens: number;
+        };
+        /** @enum {string} */
+        ChangeKind: "deploy" | "play" | "stop";
+        /**
+         * @description `pending` waits for a human. `executed` was approved and done. `failed` was approved and could not be done (`outcome` says why). `rejected` was rejected. `stale` was not done because the integration moved on before a human decided (its deployed version or desired state is no longer what the change assumed).
+         * @enum {string}
+         */
+        ChangeStatus: "pending" | "executed" | "failed" | "rejected" | "stale";
+        /** @description Something a program may touch outside its process, as DIF's validation reports it: `net.connect` (a host:port it connects to), `net.listen` (an address it listens on), `fs.read` and `fs.write` (a path), `env` (an environment variable). */
+        Capability: {
+            flow?: string;
+            step?: string;
+            /** @example net.connect */
+            kind: string;
+            /** @example api.example.com:443 */
+            target: string;
+        };
+        TestResult: {
+            name: string;
+            flow?: string;
+            passed: boolean;
+            failures?: string[];
+        };
+        /** @description The outcome of the `test` blocks of the document, run in DIF's sandbox. `total` is 0 when it has none. */
+        TestReport: {
+            total: number;
+            passed: number;
+            failed: number;
+            results: components["schemas"]["TestResult"][];
+        };
+        /** @description What a human needs to decide, made by the Factory when the change is proposed, not by the assistant. For a deploy: the version it would replace and the one it would deploy, the diff between them (absent when nothing is deployed yet or both are equal), the validation and tests of the new version, its capabilities, and those it has that the deployed version does not. For play and stop: the state now and what it would be. */
+        ChangeReview: {
+            state: components["schemas"]["IntegrationState"];
+            fromVersion?: number;
+            toVersion?: number;
+            diff?: components["schemas"]["Diff"];
+            validation?: components["schemas"]["Validation"];
+            tests?: components["schemas"]["TestReport"];
+            capabilities: components["schemas"]["Capability"][];
+            capabilitiesAdded: components["schemas"]["Capability"][];
+        };
+        ChangeRequest: {
+            id: string;
+            integration: components["schemas"]["IntegrationId"];
+            kind: components["schemas"]["ChangeKind"];
+            /** @description For `deploy`, the version to deploy. */
+            version?: number;
+            status: components["schemas"]["ChangeStatus"];
+            /** @description One line, made by the Factory, such as "Deploy orders v3 (replaces v2)". */
+            title: string;
+            /** @description Why the assistant proposes it, in its words. Plain text, at most 2000 characters. */
+            rationale?: string;
+            /** @description A hash of what would be executed and of what it assumes (kind, integration, version, the deployed version and desired state at the time it was proposed). An approval must send it back. */
+            payloadHash: string;
+            review: components["schemas"]["ChangeReview"];
+            /** @description The conversation that proposed it. */
+            sessionId?: string;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            decidedAt?: string;
+            /** @description One line on what happened after the decision. Plain text. */
+            outcome?: string;
+        };
+        ChangeRequestList: {
+            changes: components["schemas"]["ChangeRequest"][];
+        };
+        ApproveChange: {
+            payloadHash: string;
+        };
+        RejectChange: {
+            reason?: string;
+        };
     };
     responses: {
         /** @description The request cannot be served; the body says why. */
@@ -830,6 +1162,8 @@ export interface components {
     };
     parameters: {
         IntegrationId: components["schemas"]["IntegrationId"];
+        SessionId: string;
+        ChangeId: string;
         VersionNumber: number;
     };
     requestBodies: never;
@@ -1450,6 +1784,283 @@ export interface operations {
             };
             404: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
+        };
+    };
+    getAssistant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The assistant's status. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantStatus"];
+                };
+            };
+        };
+    };
+    listChatSessions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The conversations. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatSessionList"];
+                };
+            };
+        };
+    };
+    createChatSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Created. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatSession"];
+                };
+            };
+        };
+    };
+    getChatSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sessionId: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The conversation. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatSessionDetail"];
+                };
+            };
+            404: components["responses"]["Problem"];
+        };
+    };
+    deleteChatSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sessionId: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: components["responses"]["Problem"];
+        };
+    };
+    sendChatMessage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sessionId: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SendChatMessage"];
+            };
+        };
+        responses: {
+            /** @description The turn, as it happens. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            400: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            /** @description A turn of this conversation is still running. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The conversation used its token budget. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The assistant cannot answer (no credentials, or the model's API cannot be reached). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listChangeRequests: {
+        parameters: {
+            query?: {
+                status?: components["schemas"]["ChangeStatus"];
+                integration?: components["schemas"]["IntegrationId"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The change requests. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangeRequestList"];
+                };
+            };
+        };
+    };
+    getChangeRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                changeId: components["parameters"]["ChangeId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The change request. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangeRequest"];
+                };
+            };
+            404: components["responses"]["Problem"];
+        };
+    };
+    approveChangeRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                changeId: components["parameters"]["ChangeId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApproveChange"];
+            };
+        };
+        responses: {
+            /** @description Executed (or failed while executing; `status` says which). */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangeRequest"];
+                };
+            };
+            404: components["responses"]["Problem"];
+            /** @description Not pending any more, stale, or `payloadHash` does not match. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    rejectChangeRequest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                changeId: components["parameters"]["ChangeId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RejectChange"];
+            };
+        };
+        responses: {
+            /** @description Rejected. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangeRequest"];
+                };
+            };
+            404: components["responses"]["Problem"];
+            /** @description Not pending any more. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
         };
     };
     streamEvents: {

@@ -2,7 +2,7 @@
 // read from the generated contract types, so a change of the contract that
 // this client does not follow fails `npm run check`.
 
-import type { paths } from './schema.d.ts';
+import type { components, paths } from './schema.d.ts';
 import type { Problem } from './types.ts';
 
 type Method = 'get' | 'post' | 'put' | 'delete';
@@ -102,6 +102,32 @@ export interface Api {
 	deleteNote(id: string, query: QueryOf<P<'/notes'>, 'delete'>): Promise<void>;
 	listCatalog(): Promise<Answer<'/api/catalog', 'get', 200>>;
 	getCatalogEntry(name: string): Promise<Answer<'/api/catalog/{name}', 'get', 200>>;
+
+	getAssistant(): Promise<Answer<'/api/assistant', 'get', 200>>;
+	listChatSessions(): Promise<Answer<'/api/chat/sessions', 'get', 200>>;
+	createChatSession(): Promise<Answer<'/api/chat/sessions', 'post', 201>>;
+	getChatSession(sessionId: string): Promise<Answer<'/api/chat/sessions/{sessionId}', 'get', 200>>;
+	deleteChatSession(sessionId: string): Promise<void>;
+	/**
+	 * Sends a message and answers the body of the turn's stream, once the
+	 * Factory took the message (200). A refusal (409, 429, 503, ...) is
+	 * thrown as an ApiError before any of the stream is read.
+	 */
+	sendChatMessage(
+		sessionId: string,
+		body: BodyOf<'/api/chat/sessions/{sessionId}/messages', 'post'>,
+		signal?: AbortSignal
+	): Promise<ReadableStream<Uint8Array>>;
+	listChangeRequests(query?: QueryOf<'/api/changes'>): Promise<Answer<'/api/changes', 'get', 200>>;
+	getChangeRequest(changeId: string): Promise<Answer<'/api/changes/{changeId}', 'get', 200>>;
+	approveChangeRequest(
+		changeId: string,
+		body: BodyOf<'/api/changes/{changeId}/approve', 'post'>
+	): Promise<Answer<'/api/changes/{changeId}/approve', 'post', 200>>;
+	rejectChangeRequest(
+		changeId: string,
+		body: components['schemas']['RejectChange']
+	): Promise<Answer<'/api/changes/{changeId}/reject', 'post', 200>>;
 }
 
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
@@ -158,6 +184,8 @@ interface CallOptions {
 	signal?: AbortSignal;
 	/** For the message of a timeout. */
 	timeout?: number;
+	/** The Accept header; JSON by default. */
+	accept?: string;
 }
 
 export function createApi(
@@ -171,14 +199,14 @@ export function createApi(
 		method: 'GET' | 'POST' | 'PUT' | 'DELETE',
 		path: string,
 		params: Record<string, string>,
-		{ query = {}, body, signal, timeout = commandTimeout }: CallOptions = {}
+		{ query = {}, body, signal, timeout = commandTimeout, accept }: CallOptions = {}
 	): Promise<Response> {
 		const search = new URLSearchParams();
 		for (const [key, value] of Object.entries(query)) {
 			if (value !== undefined && value !== null) search.set(key, String(value));
 		}
 		const url = fill(path, params) + (search.size > 0 ? `?${search}` : '');
-		const headers: Record<string, string> = { Accept: 'application/json, application/problem+json' };
+		const headers: Record<string, string> = { Accept: accept ?? 'application/json, application/problem+json' };
 		if (body !== undefined) headers['Content-Type'] = 'application/json';
 
 		let response: Response;
@@ -309,6 +337,39 @@ export function createApi(
 		putNote: (id, body) => change('PUT', '/api/integrations/{id}/notes', { id }, body),
 		deleteNote: (id, query) => remove('/api/integrations/{id}/notes', { id }, query),
 		listCatalog: () => get('/api/catalog'),
-		getCatalogEntry: (name) => get('/api/catalog/{name}', { name })
+		getCatalogEntry: (name) => get('/api/catalog/{name}', { name }),
+
+		getAssistant: () => get('/api/assistant'),
+		listChatSessions: () => get('/api/chat/sessions'),
+		async createChatSession() {
+			const response = await call('POST', '/api/chat/sessions', {}, {
+				signal: AbortSignal.timeout(commandTimeout),
+				timeout: commandTimeout
+			});
+			return (await response.json()) as Answer<'/api/chat/sessions', 'post', 201>;
+		},
+		getChatSession: (sessionId) => get('/api/chat/sessions/{sessionId}', { sessionId }),
+		deleteChatSession: (sessionId) => remove('/api/chat/sessions/{sessionId}', { sessionId }),
+		async sendChatMessage(sessionId, body, signal) {
+			// No timeout: a turn takes as long as it takes, and says that it lives with pings.
+			const response = await call('POST', '/api/chat/sessions/{sessionId}/messages', { sessionId }, {
+				body,
+				signal,
+				accept: 'text/event-stream, application/problem+json'
+			});
+			if (!response.body) {
+				throw new ApiError({
+					title: 'The Factory did not answer as expected',
+					status: response.status,
+					detail: 'The answer to the message has no body.'
+				});
+			}
+			return response.body;
+		},
+		listChangeRequests: (query) => get('/api/changes', {}, query),
+		getChangeRequest: (changeId) => get('/api/changes/{changeId}', { changeId }),
+		approveChangeRequest: (changeId, body) =>
+			change('POST', '/api/changes/{changeId}/approve', { changeId }, body),
+		rejectChangeRequest: (changeId, body) => change('POST', '/api/changes/{changeId}/reject', { changeId }, body)
 	};
 }
