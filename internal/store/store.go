@@ -217,6 +217,10 @@ type Store interface {
 	Notes(ctx context.Context, id string) ([]Note, error)
 	// PutNote stores the note of its target, replacing any.
 	PutNote(ctx context.Context, n Note) error
+	// PutAgentNote stores the note of its target, written by an agent,
+	// unless the target has a note of a person, or, with onlyBy, a note that
+	// is not by onlyBy: then it returns ErrNoteProtected and changes nothing.
+	PutAgentNote(ctx context.Context, n Note, onlyBy string) error
 	// DeleteNote deletes the note of a target, if there is one.
 	DeleteNote(ctx context.Context, id, flow, step string) error
 

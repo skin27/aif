@@ -41,6 +41,7 @@ type Design interface {
 	Diff(ctx context.Context, id, from, to string) (design.Diff, error)
 	Notes(ctx context.Context, id string) ([]design.Note, error)
 	PutNoteBy(ctx context.Context, id, flow, step, markdown, author string) (design.Note, error)
+	PutAgentNote(ctx context.Context, id, flow, step, markdown, onlyBy string) (design.Note, error)
 	Catalog(ctx context.Context) ([]workbench.CatalogItem, error)
 	CatalogEntry(ctx context.Context, name string) (workbench.CatalogEntry, error)
 	Check(ctx context.Context, source string) (design.Validation, []design.Capability, error)
@@ -77,6 +78,10 @@ type call struct {
 	toolUse string // the id of the tool call
 	input   json.RawMessage
 	deps    *deps
+
+	// requester is who a mutate tool proposes for; zero in a conversation,
+	// where it is the assistant for the user the context acts for.
+	requester changes.Requester
 
 	summary   string
 	directive *UIDirective
@@ -233,6 +238,12 @@ func failed(err error) *toolError {
 		return &toolError{Message: refused.Op, Detail: data(refused.Detail, 1000)}
 	case errors.As(err, &proposal):
 		return &toolError{Message: "not proposed: " + proposal.Reason}
+	case errors.Is(err, design.ErrNotOwnNote):
+		return &toolError{Message: "not written: the note there is a person's or another agent's, and the sentinel writes over its own " +
+			"notes only; it stays as it is"}
+	case errors.Is(err, design.ErrHumanNote):
+		return &toolError{Message: "not written: the note there was written by a person, and an agent never replaces or deletes it; " +
+			"it stays as it is. Leave your finding in your answer, or on another target that has no note of a person"}
 	case errors.Is(err, design.ErrTooLarge):
 		return &toolError{Message: "the document is too large: it may be at most 512 KiB"}
 	case errors.Is(err, design.ErrTimeout):

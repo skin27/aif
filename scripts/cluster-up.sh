@@ -6,7 +6,8 @@
 # them. Steps: create the kind cluster (unless it exists); build dif:dev from
 # a DIF checkout and aif:dev from this repository; load both into kind; make
 # the Secret aif-workbench-token with a random value (unless it exists);
-# apply deploy/k8s; wait until the Factory is ready; port-forward its Service
+# apply deploy/kind/open (deploy/k8s with the Factory in open mode on its
+# pod's loopback); wait until the Factory is ready; port-forward its Service
 # in the background, restarting the forward when the Factory's pod is
 # replaced.
 #
@@ -74,7 +75,7 @@ existed=
 if kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" get deployment aif-factory >/dev/null 2>&1; then
 	existed=1
 fi
-kubectl --context "$KUBE_CONTEXT" apply -k "$REPO_ROOT/deploy/k8s"
+kubectl --context "$KUBE_CONTEXT" apply -k "$REPO_ROOT/deploy/kind/open"
 if [ -n "$existed" ] && [ -z "$skip_build" ]; then
 	kubectl --context "$KUBE_CONTEXT" -n "$NAMESPACE" rollout restart deployment/aif-factory
 fi

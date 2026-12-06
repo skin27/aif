@@ -4,6 +4,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/skin27/aif/internal/auth"
 	"github.com/skin27/aif/internal/changes"
 )
 
@@ -112,6 +113,10 @@ type Session struct {
 	Running     bool
 	TokensUsed  int64
 	TokenBudget int64
+	// Kind is store.SessionUser, a conversation of Owner, or
+	// store.SessionSentinel, a run of the sentinel, owned by no one.
+	Kind  string
+	Owner auth.User
 }
 
 // ChatMessage is a message of a conversation as people see it.

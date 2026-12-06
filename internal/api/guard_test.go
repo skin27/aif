@@ -1,9 +1,14 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
+
+	"github.com/skin27/aif/internal/auth"
+	"github.com/skin27/aif/internal/store"
 )
 
 func TestLoopbackHost(t *testing.T) {
@@ -35,7 +40,13 @@ func TestLoopbackHost(t *testing.T) {
 
 func TestGuardRefusesARemoteHost(t *testing.T) {
 	for _, allow := range []bool{false, true} {
-		h := newTestHandler(t, newFakeFleet(billingDetail()), func(c *Config) { c.AllowRemote = allow })
+		h := newTestHandler(t, newFakeFleet(billingDetail()), func(c *Config) {
+			c.AllowRemote = allow
+			if allow {
+				// Slice 6: remote access only with authentication.
+				c.Auth = oidcService(t)
+			}
+		})
 		req := httptest.NewRequest(http.MethodGet, "/api/health", nil)
 		req.Host = "evil.example.com"
 		rec := httptest.NewRecorder()
@@ -46,6 +57,40 @@ func TestGuardRefusesARemoteHost(t *testing.T) {
 			wantProblem(t, rec, http.StatusForbidden)
 		}
 	}
+}
+
+// oidcService is a service of oidc mode whose issuer is never reached.
+func oidcService(t *testing.T) *auth.Service {
+	t.Helper()
+	db, err := store.OpenSQLite(context.Background(), filepath.Join(t.TempDir(), "aif.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	a, err := auth.New(auth.Config{Store: db, Logger: discard, OIDC: &auth.OIDC{Issuer: "http://127.0.0.1:1", ClientID: "c", PublicURL: "http://127.0.0.1:2"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+func TestOpenModeRefusesRemoteAccess(t *testing.T) {
+	ff := newFakeFleet()
+	for _, a := range []*auth.Service{nil, mustOpen(t)} {
+		if _, err := NewHandler(Config{Fleet: ff, Design: &fakeDesign{fleet: ff}, Hub: NewHub(HubConfig{Logger: discard}), UI: http.NotFoundHandler(),
+			Auth: a, AllowRemote: true, Logger: discard}); err == nil {
+			t.Error("open mode with remote access")
+		}
+	}
+}
+
+func mustOpen(t *testing.T) *auth.Service {
+	t.Helper()
+	a, err := auth.New(auth.Config{Logger: discard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
 }
 
 func TestGuardRefusesACrossOriginChange(t *testing.T) {
