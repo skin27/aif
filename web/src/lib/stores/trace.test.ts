@@ -51,12 +51,15 @@ describe('the trace store', () => {
 		store.start();
 		await vi.waitFor(() => expect(store.loaded).toBe(true));
 		streams.latest.emit('trace.gap', { instance: 'orders-v1-a', reason: 'expired' });
+		streams.latest.emit('trace.gap', { instance: 'orders-v1-a', reason: 'behind' });
+		streams.latest.emit('trace.gap', { instance: 'orders-v1-a', reason: 'unknown' });
 		streams.latest.emit('trace.appended', summary('c', { endedAt: '2026-12-06T10:00:03Z' }));
 		streams.latest.emit('trace.appended', summary('c', { endedAt: '2026-12-06T10:00:03Z', status: 'failed' }));
 		// What is not a summary or a gap is ignored.
 		streams.latest.emit('trace.appended', { nothing: true });
 		streams.latest.emitRaw('trace.gap', 'not json');
-		expect(ids(store)).toEqual(['c', 'gap', 'a']);
+		expect(ids(store)).toEqual(['c', 'gap', 'gap', 'a']);
+		expect(store.rows.filter((row) => row.kind === 'gap').map((row) => (row.kind === 'gap' ? row.gap.reason : ''))).toEqual(['behind', 'expired']);
 		expect(store.traces.find((trace) => trace.id === 'c')?.status).toBe('failed');
 	});
 

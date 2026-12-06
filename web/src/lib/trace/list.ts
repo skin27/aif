@@ -67,7 +67,8 @@ export function silentOf(
 
 export const GAP_REASON: Record<TraceGap['reason'], string> = {
 	expired: 'its history dropped some executions before they were read',
-	replaced: 'the instance is gone or new'
+	replaced: 'the instance is gone or new',
+	behind: 'it records faster than the live list can follow, so the list skipped ahead'
 };
 
 /** The filter of the list. Every field is optional; `message` is a `Message-Id`. */
@@ -242,7 +243,8 @@ export function traceProblemOf(problem: Problem, what: 'execution' | 'message' =
 			return {
 				kind: 'instance-unavailable',
 				title: 'Instance unavailable',
-				detail: 'The instance that holds it could not be asked now. It may answer again in a moment.',
+				// The Factory's detail says why, such as a Factory that reaches its runtimes through a proxy.
+				detail: `The instance that holds it could not be asked now.${problem.detail ? ` ${problem.detail}` : ' It may answer again in a moment.'}`,
 				retry: true
 			};
 		default:

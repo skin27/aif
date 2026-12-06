@@ -2373,3 +2373,71 @@ describe('slice 5: shares and replays proposed by the assistant', () => {
 		expect(list.some((trace) => trace.replayed && trace.status === 'completed')).toBe(true);
 	});
 });
+
+describe('slice 5, amended: approving replays, planning again, a stream that falls behind', () => {
+	/** A whole turn of a conversation, as its signed-in user: the change it proposed, if any. */
+	async function proposeAs(cookie: string, text: string) {
+		const session = (await callWith({ cookie }, 'POST', '/api/chat/sessions')).body as { id: string };
+		const stream = await callWith({ cookie }, 'POST', `/api/chat/sessions/${session.id}/messages`, { text });
+		const events = String(stream.body)
+			.split('\n\n')
+			.map((block) => ({ event: /^event: (.+)$/m.exec(block)?.[1], data: /^data: (.+)$/m.exec(block)?.[1] }))
+			.filter((event) => event.event === 'change.created' && event.data);
+		return (JSON.parse(events[0]!.data!) as { change: { id: string; payloadHash: string; replay: { set?: object } } }).change;
+	}
+
+	it('approving a replay that sets headers needs access to payloads; the assistant sets none for an owner without it', async () => {
+		await call('POST', '/__mock/reset');
+		const withAccess = await (async () => {
+			await call('POST', '/__mock/auth', { mode: 'oidc', signInAs: { id: 'pam', name: 'Pam', roles: ['approver'], payloads: true } });
+			const login = await callWith({}, 'GET', '/auth/login?redirect=%2F');
+			return (login.headers.get('set-cookie') ?? '').split(';')[0]!;
+		})();
+		const corrected = await proposeAs(withAccess, 'replay the failed order');
+		expect(corrected.replay.set).toEqual({ amount: '70' });
+
+		const without = await signIn('abe', 'approver', 'Abe');
+		const refused = await callWith({ cookie: without }, 'POST', `/api/changes/${corrected.id}/approve`, { payloadHash: corrected.payloadHash });
+		expect(refused.status).toBe(403);
+		expect(check(refused.body, 'Problem')).toEqual([]);
+		expect(refused.body).toMatchObject({ code: 'forbidden', detail: expect.stringContaining('access to payloads') });
+		// Rejecting needs the role only.
+		expect((await callWith({ cookie: without }, 'POST', `/api/changes/${corrected.id}/reject`, {})).status).toBe(200);
+
+		// Abe has no access to payloads: the assistant proposes the replay as it was, which Abe may approve.
+		const plain = await proposeAs(without, 'replay the failed order');
+		expect(plain.replay).not.toHaveProperty('set');
+		const approved = await callWith({ cookie: without }, 'POST', `/api/changes/${plain.id}/approve`, { payloadHash: plain.payloadHash });
+		expect(approved.status).toBe(200);
+		expect(approved.body).toMatchObject({ status: 'executed' });
+	});
+
+	it('at approval the replay is planned again: a plan other than the reviewed dry run makes it stale, and nothing is replayed', async () => {
+		await call('POST', '/__mock/reset');
+		const id = await newSession();
+		const proposal = await turn(id, 'replay the failed order');
+		const change = proposal.events.find((event) => event.event === 'change.created')?.data.change as { id: string; payloadHash: string };
+		const before = (await traces('orders', '?message=ORD-FAIL')).body.traces.length;
+		await call('POST', '/__mock/changes/replan-next');
+		const stale = await call('POST', `/api/changes/${change.id}/approve`, { payloadHash: change.payloadHash });
+		expect(stale.status).toBe(409);
+		expect(check(stale.body, 'Problem')).toEqual([]);
+		const read = (await call('GET', `/api/changes/${change.id}`)).body;
+		expect(check(read, 'ChangeRequest')).toEqual([]);
+		expect(read).toMatchObject({ status: 'stale', outcome: expect.stringContaining('planned again at approval') });
+		expect((await traces('orders', '?message=ORD-FAIL')).body.traces).toHaveLength(before);
+	});
+
+	it('a stream that falls behind says so with a gap of reason behind', async () => {
+		await call('POST', '/__mock/reset');
+		const { seen } = await traceEvents(
+			'orders',
+			'',
+			() => call('POST', '/__mock/integrations/orders/traces', { gap: { reason: 'behind' } }),
+			(events) => events.some((event) => event.event === 'trace.gap')
+		);
+		const gap = seen.find((event) => event.event === 'trace.gap')!;
+		expect(check(gap.data, 'TraceGap')).toEqual([]);
+		expect(gap.data).toMatchObject({ reason: 'behind' });
+	});
+});

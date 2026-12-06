@@ -88,7 +88,7 @@ function isSummary(value: object): value is TraceSummary {
 
 function isGap(value: object): value is TraceGap {
 	const gap = value as Partial<TraceGap>;
-	return typeof gap.instance === 'string' && (gap.reason === 'expired' || gap.reason === 'replaced');
+	return typeof gap.instance === 'string' && (gap.reason === 'expired' || gap.reason === 'replaced' || gap.reason === 'behind');
 }
 
 const stateKey = (traceId: string, stateId: string) => `${traceId}\u0000${stateId}`;

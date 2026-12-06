@@ -29,7 +29,7 @@
 //                                        it is listed with reason timeout
 //   {"unreachable":"<instance>"|false}   that instance cannot be reached by the list
 //   {"append":2,"status":"failed"}       two new executions end now, sent on the live stream
-//   {"gap":{"instance":"...","reason":"expired"}}   a gap, sent on the live stream
+//   {"gap":{"instance":"...","reason":"expired"}}   a gap (expired, replaced, behind), sent on the live stream
 //   {"live":3000}                        a new execution every 3 s on the live stream (0: off)
 
 import { createHash } from 'node:crypto';
@@ -967,7 +967,7 @@ export function createTraces(env) {
 		let appended = [];
 		if (Number.isInteger(body.append) && body.append > 0) appended = appendNew(item, Math.min(body.append, 50), body.status);
 		if (body.gap && typeof body.gap === 'object') {
-			const gap = { instance: typeof body.gap.instance === 'string' ? body.gap.instance : (first() ?? item.id), reason: body.gap.reason === 'replaced' ? 'replaced' : 'expired' };
+			const gap = { instance: typeof body.gap.instance === 'string' ? body.gap.instance : (first() ?? item.id), reason: ['replaced', 'behind'].includes(body.gap.reason) ? body.gap.reason : 'expired' };
 			for (const stream of streams) if (stream.id === item.id) sendEvent(stream, 'trace.gap', gap);
 		}
 		if (Number.isInteger(body.live)) {

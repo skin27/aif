@@ -61,7 +61,7 @@ export function replayRefusal(problem: Problem): string {
 		case 'instance-gone':
 			return 'The instance that held this execution is gone: it cannot be replayed.';
 		case 'instance-unavailable':
-			return 'The instance that holds this execution could not be asked now. Try again in a moment.';
+			return `The instance that holds this execution could not be asked now.${problem.detail ? ` ${problem.detail}` : ' Try again in a moment.'}`;
 		case 'trace-timeout':
 			return 'The instance did not answer in time. Try again.';
 		default:

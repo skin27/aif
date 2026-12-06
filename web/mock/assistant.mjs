@@ -43,6 +43,8 @@
 //                                  that many events; the turn goes on and is stored whole,
 //                                  `linger` milliseconds after the drop (it runs meanwhile)
 //   POST /__mock/changes/stale-next  the next approval finds its change request stale
+//   POST /__mock/changes/replan-next the next approval of a replay plans it again and finds the
+//                                  plan differs from the reviewed dry run: stale, nothing replayed
 //
 // Slice 6: a conversation belongs to the user who made it (`owner`); only
 // they write to it; an admin reads anyone's; another user's is 404 to anyone
@@ -62,7 +64,10 @@
 // trace into a conversation of their own (POST .../shares): a message of role
 // `share`, not while a turn runs (409). An approved change request of kind
 // `replay` replays what its dry run planned (see trace.mjs), and is `failed`
-// when the state can no longer be read.
+// when the state can no longer be read. At approval the replay is planned
+// again: a plan that differs from the reviewed dry run makes it `stale`.
+// Approving one that sets or removes headers needs access to payloads; the
+// scripted assistant proposes corrections only for an owner who has it.
 
 import { createHash } from 'node:crypto';
 
@@ -112,6 +117,7 @@ export function createAssistant(env) {
 	let dropAfter;
 	let dropLinger = 0;
 	let staleNext = false;
+	let replanNext = false;
 	let counter = 0;
 	const turns = new Set();
 
@@ -127,6 +133,7 @@ export function createAssistant(env) {
 		dropAfter = undefined;
 		dropLinger = 0;
 		staleNext = false;
+		replanNext = false;
 		clearTimeout(sentinelTimer);
 		clearTimeout(runTimer);
 		sentinel = freshSentinel();
@@ -391,8 +398,27 @@ export function createAssistant(env) {
 		}
 
 		if (typeof body.payloadHash !== 'string') return problem(response, 400, 'Invalid request', 'payloadHash is required.');
+		// The approver of a replay that sets or removes headers sees what is set.
+		const corrections = change.kind === 'replay' && (Object.keys(change.replay?.set ?? {}).length > 0 || (change.replay?.unset?.length ?? 0) > 0);
+		if (corrections && !identity?.payloads) {
+			return access.forbidden(response, 'needs access to payloads: approving a replay that sets or removes headers shows what is set');
+		}
 		const moved = staleNext ? 'it moved on since it was proposed' : movedOn(entry);
 		staleNext = false;
+		if (!moved && change.kind === 'replay') {
+			// Planned again at approval: a plan other than the reviewed dry run is not executed.
+			const item = fleet.get(change.integration);
+			const again = item ? env.traces.dryRunFor(item, change.replay) : undefined;
+			const reviewed = change.review.dryRun ?? {};
+			const same = (a, b) => JSON.stringify([a?.flow, a?.step, a?.state, a?.after ?? false, a?.warnings ?? [], a?.skipped ?? null, a?.error ?? null]) === JSON.stringify([b?.flow, b?.step, b?.state, b?.after ?? false, b?.warnings ?? [], b?.skipped ?? null, b?.error ?? null]);
+			const differs = replanNext ? 'the instance now plans another step' : !again ? 'the state can no longer be read' : !same(again, reviewed) ? 'its plan differs from the reviewed dry run' : undefined;
+			replanNext = false;
+			if (differs) {
+				const outcome = `Not replayed: planned again at approval, ${differs}. Nothing was replayed.`;
+				decide(entry, 'stale', outcome, `Not executed, stale: ${change.title}. ${outcome}`, by);
+				return problem(response, 409, 'The change request is stale', outcome);
+			}
+		}
 		if (moved) {
 			const item = fleet.get(change.integration);
 			const outcome = `Not executed: ${item?.name ?? change.integration} changed since it was proposed (${moved}).`;
@@ -500,7 +526,7 @@ export function createAssistant(env) {
 
 		try {
 			await emit('turn.start', { at: iso(), messageId: message.id });
-			await script(text.toLowerCase().trim(), session, { say, tool, finish, emit });
+			await script(text.toLowerCase().trim(), session, { say, tool, finish, emit, payloads: request.identity?.payloads === true });
 		} catch (error) {
 			if (session.running) await finish('error', `The mock failed: ${error?.message ?? error}`);
 		} finally {
@@ -511,7 +537,7 @@ export function createAssistant(env) {
 		}
 	}
 
-	async function script(text, session, { say, tool, finish, emit }) {
+	async function script(text, session, { say, tool, finish, emit, payloads }) {
 		const directive = (value) => emit('ui.directive', { at: iso(), directive: value });
 		// "... slowly": a turn that takes a moment before it says anything
 		// ("open orders intake slowly" waits before its directive instead).
@@ -615,9 +641,11 @@ export function createAssistant(env) {
 				summary: `Read ${execution.messageId}: failed at ${execution.failedAt}`
 			});
 			// The failed step again, on its input: its parent state, and the step as `from`.
+			// Corrections only for an owner with access to payloads: they are made by someone who read the message.
+			const set = payloads ? { set: { amount: '70' } } : {};
 			const replay = transition.parent
-				? { traceId: execution.id, state: transition.parent, from: transition.step, set: { amount: '70' } }
-				: { traceId: execution.id, state: transition.state, set: { amount: '70' } };
+				? { traceId: execution.id, state: transition.parent, from: transition.step, ...set }
+				: { traceId: execution.id, state: transition.state, ...set };
 			const dryRun = env.traces.dryRunFor(orders, replay);
 			if (!dryRun) {
 				await say('The execution can no longer be read: its history dropped it, or its instance is gone.');
@@ -627,17 +655,22 @@ export function createAssistant(env) {
 				const proposed = propose(session, orders, 'replay', {
 					replay,
 					title: `Replay ${execution.messageId} of orders from ${execution.failedAt}`,
-					rationale:
-						`It failed at ${execution.failedAt} because its header amount is not a number. ` +
-						'I propose replaying it from that step with amount set to 70. I changed no body and replayed nothing myself.',
+					rationale: payloads
+						? `It failed at ${execution.failedAt} because its header amount is not a number. ` +
+							'I propose replaying it from that step with amount set to 70. I changed no body and replayed nothing myself.'
+						: `It failed at ${execution.failedAt}. You have no access to payloads, so I may not correct it: ` +
+							'I propose replaying it as it was, which may fail the same way.',
 					review: { state: orders.state, capabilities: [], capabilitiesAdded: [], dryRun }
 				});
 				await emit('change.created', { at: iso(), change: proposed });
 				return { changeId: proposed.id };
 			});
 			await say(
-				`**${execution.messageId}** failed at \`${execution.failedAt}\`: its header \`amount\` is not a number. ` +
-					'I proposed replaying it from that step with `amount` set to 70. The dry run is in the card; nothing is replayed until you approve.'
+				payloads
+					? `**${execution.messageId}** failed at \`${execution.failedAt}\`: its header \`amount\` is not a number. ` +
+							'I proposed replaying it from that step with `amount` set to 70. The dry run is in the card; nothing is replayed until you approve.'
+					: `**${execution.messageId}** failed at \`${execution.failedAt}\`. You have no access to payloads, so I set no header: ` +
+							'I proposed replaying it as it was. The dry run is in the card; nothing is replayed until you approve.'
 			);
 			return finish();
 		}
@@ -1209,6 +1242,10 @@ export function createAssistant(env) {
 				dropAfter = Number.isInteger(body.after) && body.after > 0 ? body.after : 4;
 				dropLinger = Number.isInteger(body.linger) && body.linger > 0 ? Math.min(body.linger, 10_000) : 0;
 				return json(response, 200, { after: dropAfter, linger: dropLinger });
+			}
+			if (parts[0] === 'changes' && parts[1] === 'replan-next' && method === 'POST') {
+				replanNext = true;
+				return json(response, 200, { replanNext });
 			}
 			if (parts[0] === 'changes' && parts[1] === 'stale-next' && method === 'POST') {
 				staleNext = true;

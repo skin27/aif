@@ -88,9 +88,22 @@ export interface Decisions {
 	approveWhy?: string;
 }
 
-export function decisionsOf(session: SessionInfo | undefined, change: Pick<ChangeRequest, 'requestedBy'>): Decisions {
+/** Whether a change request is a replay that sets or removes headers: its approver must see what is set. */
+export function correctsPayload(change: Pick<ChangeRequest, 'kind' | 'replay'>): boolean {
+	return change.kind === 'replay' && (Object.keys(change.replay?.set ?? {}).length > 0 || (change.replay?.unset?.length ?? 0) > 0);
+}
+
+export function decisionsOf(
+	session: SessionInfo | undefined,
+	change: Pick<ChangeRequest, 'requestedBy'> & Partial<Pick<ChangeRequest, 'kind' | 'replay'>>
+): Decisions {
 	const roles = session?.roles;
-	if (hasRole(roles, 'approver')) return { approve: true, reject: true, withdraw: false };
+	if (hasRole(roles, 'approver')) {
+		// A replay with corrections: approving it needs access to payloads too. Rejecting does not.
+		const corrections = change.kind !== undefined && correctsPayload({ kind: change.kind, replay: change.replay });
+		const why = corrections ? payloadRefusal(session?.payloads, 'Approving a replay that sets or removes headers') : undefined;
+		return why ? { approve: false, reject: true, withdraw: false, approveWhy: why } : { approve: true, reject: true, withdraw: false };
+	}
 	const why = refusal(roles, 'approver', 'Approving a change request');
 	const own =
 		hasRole(roles, 'operator') && change.requestedBy?.kind === 'assistant' && sameUser(change.requestedBy.user, session?.user);

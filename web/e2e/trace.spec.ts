@@ -275,6 +275,59 @@ test.describe('replay', () => {
 	});
 });
 
+test.describe('approving replays', () => {
+	test('an approver without access to payloads may not approve a replay that sets headers, and is told why; reject stays', async ({ page, request }) => {
+		await page.goto('/');
+		await openDock(page);
+		await ask(page, 'replay the failed order');
+		await expect(card(dock(page))).toHaveAttribute('data-status', 'pending');
+
+		await hook(request, 'auth', { mode: 'oidc', signInAs: { id: 'abe', name: 'Abe', roles: ['approver'] } });
+		await page.context().clearCookies();
+		await page.goto('/');
+		await page.getByTestId('sign-in').click();
+		await expect(page.getByTestId('user-name').first()).toHaveText('Abe');
+		await page.getByTestId('approvals').click();
+		const proposal = card(page.getByTestId('approvals-panel'));
+		await expect(proposal).toHaveAttribute('data-status', 'pending');
+		// The values it sets come from a payload: hidden from Abe, the names shown.
+		await expect(proposal.getByTestId('card-replay-set')).toContainText('amount');
+		await expect(proposal.getByTestId('card-replay-hidden')).toBeVisible();
+		await expect(proposal.getByTestId('approve')).toHaveCount(0);
+		await expect(proposal.getByTestId('approve-why')).toContainText('Approving a replay that sets or removes headers needs access to payloads');
+		await expect(proposal.getByTestId('reject')).toBeVisible();
+	});
+
+	test('a replay planned again at approval that differs from its dry run ends stale, and the card says so', async ({ page, request }) => {
+		await page.goto('/');
+		await openDock(page);
+		await ask(page, 'replay the failed order');
+		const proposal = card(dock(page));
+		await hook(request, 'changes/replan-next');
+		await proposal.getByTestId('approve').click();
+		await expect(proposal).toHaveAttribute('data-status', 'stale');
+		await expect(proposal.getByTestId('card-outcome')).toContainText('planned again at approval');
+	});
+
+	test('a live list that fell behind shows a gap in words', async ({ page, request }) => {
+		await openTrace(page, '/i/orders?mode=trace');
+		await hook(request, 'integrations/orders/traces', { gap: { reason: 'behind' } });
+		await expect(panel(page).locator('[data-testid="trace-gap"][data-reason="behind"]')).toContainText(
+			'it records faster than the live list can follow, so the list skipped ahead'
+		);
+	});
+
+	test('an instance the Factory cannot ask shows why, in its words', async ({ page, request }) => {
+		const id = await failedId(request);
+		await openTrace(page, `/i/orders/f/fulfil?mode=trace&trace=${encodeURIComponent(id)}`);
+		await hook(request, 'integrations/orders/traces', { unavailable: 1 });
+		await stepNode(page, 'ask-price').click();
+		const note = page.getByTestId('inspector-state-note');
+		await expect(note).toHaveAttribute('data-kind', 'instance-unavailable');
+		await expect(note).toContainText('It did not accept the connection.');
+	});
+});
+
 test.describe('states, not errors', () => {
 	test('an expired execution and a gone instance are states; a search that times out can be tried again', async ({ page, request }) => {
 		const all = await executions(request);

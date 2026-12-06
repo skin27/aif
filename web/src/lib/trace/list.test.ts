@@ -48,6 +48,9 @@ describe('the list', () => {
 		expect(ids(rows)).toEqual(['b', 'gap:orders-v1-a', 'a']);
 		const read = mergeList(rows, [summary('a', { endedAt: '2026-12-06T10:00:01Z' }), summary('b', { endedAt: '2026-12-06T10:00:03Z' })]);
 		expect(ids(read)).toEqual(['b', 'gap:orders-v1-a', 'a']);
+		expect(gapSentence({ instance: 'orders-v1-a', reason: 'behind' })).toBe(
+			'Some executions of instance orders-v1-a may be missing here: it records faster than the live list can follow, so the list skipped ahead.'
+		);
 		expect(gapSentence({ instance: 'orders-v1-a', reason: 'replaced' })).toBe(
 			'Some executions of instance orders-v1-a may be missing here: the instance is gone or new.'
 		);
@@ -97,6 +100,10 @@ describe('what cannot be had', () => {
 		expect(traceProblemOf({ title: 'Gone', status: 410, code: 'instance-gone' })).toMatchObject({ kind: 'instance-gone', retry: false });
 		expect(traceProblemOf({ title: 'Slow', status: 503, code: 'trace-timeout' })).toMatchObject({ kind: 'searching', title: 'Still searching', retry: true });
 		expect(traceProblemOf({ title: 'Down', status: 503, code: 'instance-unavailable' })).toMatchObject({ kind: 'instance-unavailable', retry: true });
+		// The Factory's detail is shown: why the instance could not be asked.
+		expect(
+			traceProblemOf({ title: 'Down', status: 503, code: 'instance-unavailable', detail: 'The Factory reaches its runtimes through the API server proxy.' }).detail
+		).toBe('The instance that holds it could not be asked now. The Factory reaches its runtimes through the API server proxy.');
 		expect(traceProblemOf({ title: 'Forbidden', status: 403, code: 'forbidden', detail: 'needs access to payloads' }, 'message')).toMatchObject({ kind: 'no-access' });
 		expect(traceProblemOf({ title: 'Forbidden', status: 403, code: 'forbidden', detail: 'needs the role viewer' })).toMatchObject({ kind: 'forbidden' });
 		expect(traceProblemOf({ title: 'Oops', status: 500 })).toMatchObject({ kind: 'other', retry: true });

@@ -2035,10 +2035,10 @@ export interface components {
         TraceGap: {
             instance: string;
             /**
-             * @description `expired`: its history dropped executions before they were read. `replaced`: the instance is gone or new.
+             * @description `expired`: its history dropped executions before they were read. `replaced`: the instance is gone, or a new one whose history starts afresh. `behind`: the instance records faster than the stream can follow, and the stream skipped ahead.
              * @enum {string}
              */
-            reason: "expired" | "replaced";
+            reason: "expired" | "replaced" | "behind";
         };
         SandboxRunRequest: {
             /** @description The version to run; absent, the draft (404 `no-draft` when there is none). */
