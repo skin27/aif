@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { UiStore } from '../stores/ui.svelte.ts';
-import { applyDirective } from './directive.ts';
+import { applyDirective, directiveLabel } from './directive.ts';
 
 function target(path: string) {
 	const ui = new UiStore();
@@ -44,5 +44,25 @@ describe('a UI directive', () => {
 			'/i/orders/f/intake?step=tick',
 			'/i/orders'
 		]);
+	});
+
+	it('filterTiles writes no filter when the way to the main view was refused', async () => {
+		const ui = new UiStore();
+		const navigate = vi.fn(async () => {}); // the user chose to stay
+		await applyDirective({ action: 'filterTiles', filter: { states: ['failed'] } }, { ui, where: () => '/i/orders', navigate });
+
+		expect(navigate).toHaveBeenCalledWith('/');
+		expect(ui.active).toBe(false);
+	});
+
+	it('says what it does, for the button that offers it', () => {
+		expect(directiveLabel({ action: 'filterTiles', filter: { states: ['failed'] } })).toBe('Show failed integrations');
+		expect(directiveLabel({ action: 'filterTiles', filter: { states: ['failed', 'degraded'] } })).toBe('Show failed or degraded integrations');
+		expect(directiveLabel({ action: 'filterTiles', filter: { query: 'edi' } })).toBe('Show integrations matching “edi”');
+		expect(directiveLabel({ action: 'filterTiles', filter: {} })).toBe('Show every integration');
+		const name = (id: string) => (id === 'orders' ? 'Orders intake' : undefined);
+		expect(directiveLabel({ action: 'open', integration: 'orders' }, name)).toBe('Open Orders intake');
+		expect(directiveLabel({ action: 'open', integration: 'orders', flow: 'intake' }, name)).toBe('Open the flow intake of Orders intake');
+		expect(directiveLabel({ action: 'open', integration: 'x', flow: 'f', step: 's' })).toBe('Open the step s of f in x');
 	});
 });

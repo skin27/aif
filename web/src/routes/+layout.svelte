@@ -4,7 +4,7 @@
 	import { afterNavigate, goto } from '$app/navigation';
 	import { createApi } from '#lib/api/client.ts';
 	import { chatContext } from '#lib/assistant/context.ts';
-	import { applyDirective } from '#lib/assistant/directive.ts';
+	import { applyDirective, navigates } from '#lib/assistant/directive.ts';
 	import { LayoutCache, workerEngine } from '#lib/design/layout.ts';
 	import { addressBar } from '#lib/stores/address-bar.ts';
 	import { AssistantStore } from '#lib/stores/assistant.svelte.ts';
@@ -41,6 +41,12 @@
 			// The dock starts open where there is room for it beside the tiles.
 			open: window.matchMedia('(min-width: 75rem)').matches,
 			context: () => chatContext(window.location, ui),
+			where: () => window.location.pathname,
+			// A modal dialog is open, or leaving would ask about unsaved work: the
+			// directive is offered as a button instead.
+			held: (directive) =>
+				document.querySelector('dialog[open]') !== null ||
+				(ui.unsavedWork && navigates(directive, window.location.pathname)),
 			directive: (directive) =>
 				applyDirective(directive, {
 					ui,
@@ -51,12 +57,16 @@
 	);
 
 	onMount(() => {
-		// Before the stream opens: its first snapshot reads the pending change requests.
+		// Before the stream opens, so that no event is missed; every snapshot
+		// (a reconnect) reads again what may have been missed.
 		const stopChanges = changes.connect(fleet);
+		const stopChats = assistant.connect(fleet);
 		fleet.connect();
+		void changes.load();
 		void assistant.load();
 		return () => {
 			stopChanges();
+			stopChats();
 			fleet.disconnect();
 		};
 	});

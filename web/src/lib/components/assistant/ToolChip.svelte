@@ -17,12 +17,15 @@
 	// did in one line, and whether it runs, is done or failed.
 	interface Props {
 		call: ToolCall;
+		/** The turn of the message has ended: a call without `ok` will not finish. */
+		ended?: boolean;
 	}
 
-	let { call }: Props = $props();
+	let { call, ended = false }: Props = $props();
 
-	// `tool.start` carries no `ok`: the call runs until `tool.end` says how it went.
-	const status = $derived(call.ok === undefined ? 'running' : call.ok ? 'done' : 'failed');
+	// `tool.start` carries no `ok`: the call runs until `tool.end` says how it
+	// went, or did not finish when its turn ended without saying.
+	const status = $derived(call.ok === undefined ? (ended ? 'not finished' : 'running') : call.ok ? 'done' : 'failed');
 	const title = $derived(
 		`${call.name}${call.durationMs !== undefined ? `, ${Math.round(call.durationMs)} ms` : ''}`
 	);
@@ -48,6 +51,8 @@
 		<svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
 			{#if status === 'running'}
 				<g class="turn"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="2" opacity="0.3" /><path d="M8 2.5a5.5 5.5 0 0 1 5.5 5.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" /></g>
+			{:else if status === 'not finished'}
+				<circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="2.5 2" />
 			{:else if status === 'done'}
 				<path d="m3 8.5 3.2 3L13 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
 			{:else}

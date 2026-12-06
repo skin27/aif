@@ -2,17 +2,27 @@
 // answer, the conversations, the one that is open with its messages, and the
 // turn that is running. It is made once for the whole app, so a conversation
 // and a running turn go on while the user moves between the tiles and the
-// canvases (a directive `open` moves them in the middle of a turn).
+// canvases.
 //
 // One turn at a time. A turn is the stream of the POST of a message; its
-// events are applied in the order they arrive. A UI directive is handed to
-// the page (which applies it through UiStore or by navigation), one after
-// the other. A change request it proposes goes to ChangesStore.
+// events are applied in the order they arrive. A change request it proposes
+// goes to ChangesStore.
 //
-// A stream that drops before `turn.end` lost nothing on the Factory: the
-// turn runs there and keeps what it says. The store reads the conversation
-// again, shows what was stored, says the stream was interrupted, and reads
-// it again while the Factory says the turn still runs.
+// A UI directive is applied at once only while the page is still where the
+// message was sent from (or where the turn's own directives took it) and
+// nothing holds the user there: no modal dialog is open, and no navigation
+// would ask about unsaved work. Otherwise it is kept with the message, and the
+// page offers it as a button: the assistant never moves a user who went
+// elsewhere, closes their dialog, or asks a question on their behalf.
+//
+// The fleet stream says when a conversation changed (`chat.updated`): a turn
+// started or ended, a message was added, it was made or deleted. The store
+// keeps its list current from it, and reads the open conversation again when
+// it changed and no turn of this page is streaming it. That is how a turn is
+// followed when it runs without a stream here: from another tab, or after its
+// stream dropped (the turn runs on in the Factory and keeps what it says).
+// While the Factory says a turn of the open conversation runs, no message can
+// be sent to it.
 
 import { ApiError, type Api } from '../api/client.ts';
 import type {
@@ -61,20 +71,25 @@ export interface ChangeSink {
 	onDecided(listener: (change: ChangeRequest) => void): () => void;
 }
 
+/** The part of FleetStore the assistant listens to. */
+export interface ChatStream {
+	subscribe(type: string, handler: (data: object) => void): () => void;
+}
+
 export interface AssistantOptions {
 	api: AssistantApi;
 	changes?: ChangeSink;
 	/** Applies a UI directive as the user would. */
 	directive?: (directive: UiDirective) => void | Promise<void>;
+	/** The path of the page now. */
+	where?: () => string;
+	/** Whether something holds the user where they are for this directive (a modal dialog, unsaved work). */
+	held?: (directive: UiDirective) => boolean;
 	/** What the user looks at, sent with each message. */
 	context?: () => ChatContext;
 	/** Whether the dock starts open. */
 	open?: boolean;
 	now?: () => Date;
-	/** The wait between reads of a conversation whose turn runs on without a stream, in milliseconds. */
-	pollMs?: number;
-	/** How many such reads at most. */
-	polls?: number;
 }
 
 /** What a stop reason other than `end` means, in words. */
@@ -107,10 +122,17 @@ function refusalOf(problem: Problem): SendProblem {
 	}
 }
 
-const sessionOf = (detail: ChatSessionDetail): ChatSession => {
-	const { messages: _messages, ...session } = detail;
+function sessionOf(detail: ChatSession): ChatSession {
+	const { messages: _messages, deleted: _deleted, ...session } = detail as ChatSessionDetail;
 	return session;
-};
+}
+
+function isSession(value: object): value is ChatSession {
+	const session = value as Partial<ChatSession>;
+	return typeof session.id === 'string' && typeof session.updatedAt === 'string';
+}
+
+const newestFirst = (a: ChatSession, b: ChatSession) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0);
 
 export class AssistantStore {
 	/** Whether the assistant can answer; undefined until the Factory said so. */
@@ -123,7 +145,7 @@ export class AssistantStore {
 	session = $state.raw<ChatSession>();
 	/** The messages shown: the open conversation's, and the running turn's. */
 	messages = $state.raw<ChatMessage[]>([]);
-	/** The turn that is running; undefined when none is. */
+	/** The turn this page streams; undefined when none is. */
 	turn = $state.raw<RunningTurn>();
 	/** Why the last message was not taken, or what else went wrong. */
 	problem = $state.raw<SendProblem>();
@@ -141,28 +163,36 @@ export class AssistantStore {
 	revision = $state(0);
 
 	#created = $state.raw<ReadonlyMap<string, readonly string[]>>(new Map());
-	#errors = $state.raw<ReadonlyMap<string, string>>(new Map());
+	#deferred = $state.raw<ReadonlyMap<string, readonly UiDirective[]>>(new Map());
 
 	readonly #api: AssistantApi;
 	readonly #changes?: ChangeSink;
 	readonly #directive?: (directive: UiDirective) => void | Promise<void>;
+	readonly #where: () => string;
+	readonly #held: (directive: UiDirective) => boolean;
 	readonly #context?: () => ChatContext;
 	readonly #now: () => Date;
-	readonly #pollMs: number;
-	readonly #polls: number;
 	#directives: Promise<void> = Promise.resolve();
+	/**
+	 * Where the running turn means the page to be: where its message was sent,
+	 * then where its own directives took it; empty once one was kept.
+	 */
+	#route = '';
 	#local = 0;
 	/** Raised whenever another conversation is opened or a message sent: a late answer for the old one is dropped. */
 	#generation = 0;
+	/** A read of the open conversation runs, and whether another was asked for meanwhile. */
+	#reading = false;
+	#readAgain = false;
 
 	constructor(options: AssistantOptions) {
 		this.#api = options.api;
 		this.#changes = options.changes;
 		this.#directive = options.directive;
+		this.#where = options.where ?? (() => '/');
+		this.#held = options.held ?? (() => false);
 		this.#context = options.context;
 		this.#now = options.now ?? (() => new Date());
-		this.#pollMs = options.pollMs ?? 1500;
-		this.#polls = options.polls ?? 120;
 		this.open = options.open ?? true;
 		this.#changes?.onDecided((change) => this.#decided(change));
 	}
@@ -172,8 +202,14 @@ export class AssistantStore {
 		return this.status?.available;
 	}
 
+	/** Whether this page streams a turn. */
 	get running(): boolean {
 		return this.turn !== undefined;
+	}
+
+	/** Whether a turn of the open conversation runs, here or (as the Factory says) anywhere: nothing can be sent then. */
+	get busy(): boolean {
+		return this.turn !== undefined || this.session?.running === true;
 	}
 
 	/** The change requests a message proposed: from its tool calls, and as its turn created them. */
@@ -184,9 +220,28 @@ export class AssistantStore {
 		return [...ids];
 	}
 
-	/** What went wrong in a turn, as `turn.end` said it; unknown for a turn read back from the Factory. */
-	errorOf(message: ChatMessage): string | undefined {
-		return this.#errors.get(message.id);
+	/** The directives of a message that were not applied when they came: the page offers them. */
+	deferredOf(message: ChatMessage): readonly UiDirective[] {
+		return this.#deferred.get(message.id) ?? [];
+	}
+
+	/** Applies a directive that was kept, as the user asked by clicking it. */
+	async applyDeferred(message: ChatMessage, directive: UiDirective): Promise<void> {
+		await this.#directive?.(directive);
+	}
+
+	/** Listens to the fleet stream; answers a function that stops it. */
+	connect(stream: ChatStream): () => void {
+		const stops = [
+			stream.subscribe('chat.updated', (data) => {
+				if (isSession(data)) this.#updated(data);
+			}),
+			// A (re)connection: what changed meanwhile was not told.
+			stream.subscribe('fleet.snapshot', () => {
+				if (this.status?.available) void this.#resync();
+			})
+		];
+		return () => stops.forEach((stop) => stop());
 	}
 
 	/** Reads the status and, when the assistant can answer, the conversations; opens the newest. */
@@ -215,7 +270,7 @@ export class AssistantStore {
 		}
 	}
 
-	/** Opens a conversation. Not while a turn runs. */
+	/** Opens a conversation. Not while a turn streams here. */
 	async pick(id: string): Promise<void> {
 		if (this.turn) return;
 		const generation = ++this.#generation;
@@ -226,7 +281,6 @@ export class AssistantStore {
 			const detail = await this.#api.getChatSession(id);
 			if (generation !== this.#generation) return;
 			this.#show(detail);
-			if (detail.running) void this.#follow(id, generation);
 		} catch (error) {
 			if (generation !== this.#generation) return;
 			this.problem = { kind: 'other', ...problemOf(error, 'The conversation cannot be read') };
@@ -247,7 +301,7 @@ export class AssistantStore {
 		this.revision++;
 	}
 
-	/** Deletes a conversation. Not while a turn runs. */
+	/** Deletes a conversation. Not while a turn streams here. */
 	async remove(id: string): Promise<void> {
 		if (this.turn) return;
 		try {
@@ -266,11 +320,12 @@ export class AssistantStore {
 	/** Sends a message and follows the turn to its end. */
 	async send(raw: string): Promise<void> {
 		const text = raw.trim();
-		if (this.turn || !text || this.available === false) return;
+		if (this.busy || !text || this.available === false) return;
 		const generation = ++this.#generation;
 		this.problem = undefined;
 		this.interrupted = false;
 		const context = this.#context?.();
+		const route = context?.route ?? this.#where();
 
 		const local: ChatMessage = {
 			id: `local-${++this.#local}`,
@@ -285,12 +340,13 @@ export class AssistantStore {
 
 		let sessionId = this.session?.id ?? '';
 		this.turn = { sessionId };
+		this.#route = route;
 		let stream: ReadableStream<Uint8Array>;
 		try {
 			if (!this.session) {
 				const created = await this.#api.createChatSession();
 				this.session = created;
-				this.sessions = [created, ...this.sessions.filter((session) => session.id !== created.id)];
+				this.#list(created);
 				sessionId = created.id;
 				this.turn = { sessionId };
 			}
@@ -304,11 +360,12 @@ export class AssistantStore {
 			this.problem = refusalOf(problem);
 			this.revision++;
 			if (problem.status === 503) void this.loadStatus();
-			if (problem.status === 409 && sessionId) void this.#reload(sessionId, generation);
+			// A turn runs elsewhere: show it, and follow it until it ends.
+			if (problem.status === 409 && sessionId) void this.#read(sessionId, generation);
 			return;
 		}
 
-		const ended = await this.#read(stream, sessionId);
+		const ended = await this.#stream(stream, sessionId);
 		this.turn = undefined;
 		this.revision++;
 		if (generation !== this.#generation) return;
@@ -316,12 +373,12 @@ export class AssistantStore {
 			await this.#refresh(sessionId, generation);
 		} else {
 			this.interrupted = true;
-			await this.#reload(sessionId, generation);
+			await this.#read(sessionId, generation);
 		}
 	}
 
 	/** Reads the stream to `turn.end`; answers whether it got there. */
-	async #read(stream: ReadableStream<Uint8Array>, sessionId: string): Promise<boolean> {
+	async #stream(stream: ReadableStream<Uint8Array>, sessionId: string): Promise<boolean> {
 		const decoder = new SseDecoder();
 		const reader = stream.getReader();
 		try {
@@ -354,7 +411,7 @@ export class AssistantStore {
 		}
 		switch (event.event) {
 			case 'turn.start':
-				this.turn = { sessionId, messageId: data.messageId };
+				if (this.turn) this.turn = { ...this.turn, sessionId, messageId: data.messageId };
 				this.#assistantMessage(data);
 				break;
 			case 'text.delta':
@@ -372,14 +429,9 @@ export class AssistantStore {
 				});
 				break;
 			}
-			case 'ui.directive': {
-				const directive = data.directive;
-				const apply = this.#directive;
-				if (directive && apply) {
-					this.#directives = this.#directives.then(() => apply(directive)).catch(() => {});
-				}
+			case 'ui.directive':
+				if (data.directive) this.#direct(this.#assistantMessage(data).id, data.directive);
 				break;
-			}
 			case 'change.created': {
 				const change = data.change;
 				if (!change) break;
@@ -391,8 +443,11 @@ export class AssistantStore {
 			}
 			case 'turn.end': {
 				const stopReason = data.stopReason ?? 'end';
-				const message = this.#update(data, (current) => ({ ...current, stopReason }));
-				if (data.error) this.#errors = new Map(this.#errors).set(message.id, data.error);
+				const message = this.#update(data, (current) => {
+					const next: ChatMessage = { ...current, stopReason };
+					if (data.error) next.error = data.error;
+					return next;
+				});
 				this.#announce(message);
 				return true;
 			}
@@ -402,6 +457,30 @@ export class AssistantStore {
 		}
 		this.revision++;
 		return false;
+	}
+
+	/**
+	 * A directive of the running turn: applied at once while the page is where
+	 * the turn means it to be and nothing holds the user there; else kept with
+	 * its message, to be offered. One after the other, in their order.
+	 */
+	#direct(messageId: string, directive: UiDirective): void {
+		const apply = this.#directive;
+		this.#directives = this.#directives
+			.then(async () => {
+				if (apply && this.#route && this.#where() === this.#route && !this.#held(directive)) {
+					await apply(directive);
+					// Where it took the page is where the turn's next directive may act.
+					this.#route = this.#where();
+				} else {
+					// Kept, and so is every later one of the turn: their order stays.
+					this.#route = '';
+					const kept = this.#deferred.get(messageId) ?? [];
+					this.#deferred = new Map(this.#deferred).set(messageId, [...kept, directive]);
+					this.revision++;
+				}
+			})
+			.catch(() => {});
 	}
 
 	/** The assistant's message of the running turn, made when it is not there yet. */
@@ -423,19 +502,23 @@ export class AssistantStore {
 	}
 
 	#announce(message: ChatMessage): void {
-		const words = plainText(message.text);
+		const words = plainText(message.text.length > 4000 ? message.text.slice(0, 4000) : message.text);
 		const short = words.length > 300 ? `${words.slice(0, 300)}…` : words;
 		const parts = [short ? `The assistant answered: ${short}` : 'The assistant answered.'];
 		if (message.stopReason && message.stopReason !== 'end') parts.push(STOP_REASON[message.stopReason]);
 		this.announcement = parts.join(' ');
 	}
 
+	/** Puts a conversation in the list, or replaces it there; newest first. */
+	#list(session: ChatSession): void {
+		const clean = sessionOf(session);
+		this.sessions = [clean, ...this.sessions.filter((other) => other.id !== clean.id)].sort(newestFirst);
+	}
+
 	#show(detail: ChatSessionDetail): void {
 		this.session = sessionOf(detail);
 		this.messages = detail.messages;
-		this.sessions = this.sessions.some((session) => session.id === detail.id)
-			? this.sessions.map((session) => (session.id === detail.id ? sessionOf(detail) : session))
-			: [sessionOf(detail), ...this.sessions];
+		this.#list(detail);
 		this.revision++;
 	}
 
@@ -457,58 +540,69 @@ export class AssistantStore {
 		if (streamed) this.#show(detail);
 		else {
 			this.session = sessionOf(detail);
-			this.sessions = this.sessions.map((session) => (session.id === sessionId ? sessionOf(detail) : session));
+			this.#list(detail);
 		}
 	}
 
-	/** Reads the conversation as the Factory stored it, and follows it while its turn runs. */
-	async #reload(sessionId: string, generation: number): Promise<void> {
+	/** Reads the open conversation as the Factory stored it; `chat.updated` tells when to read it again. */
+	async #read(sessionId: string, generation: number): Promise<void> {
+		if (this.#reading) {
+			this.#readAgain = true;
+			return;
+		}
+		this.#reading = true;
 		try {
-			const detail = await this.#api.getChatSession(sessionId);
-			if (generation !== this.#generation || this.turn) return;
-			this.#show(detail);
-			if (detail.running) await this.#follow(sessionId, generation);
-		} catch (error) {
-			if (generation !== this.#generation) return;
-			const problem = problemOf(error, 'The conversation cannot be read');
-			this.problem = {
-				kind: 'other',
-				title: 'The conversation cannot be read again',
-				detail: problem.detail ?? problem.title
-			};
+			do {
+				this.#readAgain = false;
+				try {
+					const detail = await this.#api.getChatSession(sessionId);
+					if (generation !== this.#generation || this.turn || this.session?.id !== sessionId) return;
+					this.#show(detail);
+				} catch (error) {
+					if (generation !== this.#generation) return;
+					const problem = problemOf(error, 'The conversation cannot be read');
+					if (problem.status === 404) {
+						this.#gone(sessionId);
+						return;
+					}
+					this.problem = { kind: 'other', title: 'The conversation cannot be read again', detail: problem.detail ?? problem.title };
+				}
+			} while (this.#readAgain);
+		} finally {
+			this.#reading = false;
 		}
 	}
 
-	/** Reads a conversation whose turn runs without a stream here, until it ends. */
-	async #follow(sessionId: string, generation: number): Promise<void> {
-		for (let poll = 0; poll < this.#polls; poll++) {
-			await new Promise((resolve) => setTimeout(resolve, this.#pollMs));
-			if (generation !== this.#generation || this.turn) return;
-			try {
-				const detail = await this.#api.getChatSession(sessionId);
-				if (generation !== this.#generation || this.turn) return;
-				this.#show(detail);
-				if (!detail.running) return;
-			} catch {
-				// Tried again at the next poll.
-			}
+	/** The Factory says a conversation changed. */
+	#updated(session: ChatSession): void {
+		if (session.deleted) {
+			this.sessions = this.sessions.filter((other) => other.id !== session.id);
+			if (this.session?.id === session.id && !this.turn) this.#gone(session.id);
+			return;
 		}
+		this.#list(session);
+		if (this.session?.id !== session.id || this.turn) return;
+		this.session = sessionOf(session);
+		void this.#read(session.id, this.#generation);
 	}
 
-	/** A change request of the open conversation was decided: the Factory told the conversation. */
+	/** After a reconnect: the list, and the open conversation, as they are now. */
+	async #resync(): Promise<void> {
+		await this.loadSessions();
+		const open = this.session;
+		if (open && !this.turn) await this.#read(open.id, this.#generation);
+	}
+
+	#gone(sessionId: string): void {
+		if (this.session?.id !== sessionId) return;
+		this.startNew();
+		this.problem = { kind: 'other', title: 'The conversation was deleted', detail: 'It was deleted elsewhere. This is a new one.' };
+	}
+
+	/** A change request of the open conversation was decided: its outcome note is stored, read it. */
 	#decided(change: ChangeRequest): void {
 		const open = this.session?.id;
 		if (!open || change.sessionId !== open || this.turn) return;
-		void this.#reloadQuietly(open, this.#generation);
-	}
-
-	async #reloadQuietly(sessionId: string, generation: number): Promise<void> {
-		try {
-			const detail = await this.#api.getChatSession(sessionId);
-			if (generation !== this.#generation || this.turn || this.session?.id !== sessionId) return;
-			this.#show(detail);
-		} catch {
-			// The next read shows it.
-		}
+		void this.#read(open, this.#generation);
 	}
 }

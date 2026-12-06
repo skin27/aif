@@ -54,6 +54,11 @@ export interface FocusRequest {
 export class UiStore {
 	/** A focus that is asked for and not taken yet. */
 	focus = $state.raw<FocusRequest>();
+	/**
+	 * The page holds work that leaving it would ask about (text in the source
+	 * editor that is not applied). The assistant moves no one then.
+	 */
+	unsavedWork = $state(false);
 	#query = $state('');
 	#states = $state.raw<readonly IntegrationState[]>([]);
 	readonly #mirror?: UrlMirror;

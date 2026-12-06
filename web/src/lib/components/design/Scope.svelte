@@ -3,7 +3,7 @@
 	import { beforeNavigate, goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { viewOf } from '#lib/design/view.ts';
-	import { getApi, getFleet, setDesign } from '#lib/stores/context.ts';
+	import { getApi, getFleet, getUi, setDesign } from '#lib/stores/context.ts';
 	import { DesignState } from '#lib/stores/design.svelte.ts';
 	import { DraftStore } from '#lib/stores/draft.svelte.ts';
 	import { IntegrationStore } from '#lib/stores/integration.svelte.ts';
@@ -23,6 +23,7 @@
 
 	const api = getApi();
 	const fleet = getFleet();
+	const ui = getUi();
 
 	// The id never changes for this component: another id is another Scope.
 	const integration = untrack(() => new IntegrationStore(id, api));
@@ -50,6 +51,14 @@
 			design.close();
 			integration.close();
 			draft.close();
+		};
+	});
+
+	// The assistant's directives do not move a user away from unapplied text.
+	$effect(() => {
+		ui.unsavedWork = design.sourceDirty;
+		return () => {
+			ui.unsavedWork = false;
 		};
 	});
 

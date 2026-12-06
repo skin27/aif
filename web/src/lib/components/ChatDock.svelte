@@ -13,6 +13,8 @@
 
 	const status = $derived(assistant.status);
 	const running = $derived(assistant.running);
+	/** A turn of the open conversation runs, here or elsewhere: nothing is sent meanwhile. */
+	const busy = $derived(assistant.busy);
 	const session = $derived(assistant.session);
 
 	let log: HTMLElement | undefined = $state();
@@ -39,15 +41,20 @@
 		});
 	});
 
+	// The box had the focus and lost it by being disabled: it gets it back,
+	// unless the user went on to something else meanwhile.
 	$effect(() => {
-		if (!running && refocus) {
+		if (!busy && refocus) {
 			refocus = false;
-			void tick().then(() => box?.focus());
+			void tick().then(() => {
+				const active = document.activeElement;
+				if (!active || active === document.body) box?.focus();
+			});
 		}
 	});
 
 	function send() {
-		if (running || !assistant.input.trim()) return;
+		if (busy || !assistant.input.trim()) return;
 		refocus = document.activeElement === box;
 		follow = true;
 		void assistant.send(assistant.input);
@@ -185,7 +192,7 @@
 					</div>
 				{/if}
 				{#each assistant.messages as message (message.id)}
-					<MessageView {message} streaming={running && assistant.turn?.messageId === message.id} />
+					<MessageView {message} streaming={(running && assistant.turn?.messageId === message.id) || (busy && !running && message === assistant.messages.at(-1) && message.role === 'assistant' && !message.stopReason)} />
 				{/each}
 				{#if assistant.interrupted}
 					<p class="interrupted" data-testid="interrupted">
@@ -194,7 +201,6 @@
 				{/if}
 			</section>
 
-			<p class="sr-only" aria-live="polite" data-testid="announcement">{assistant.announcement}</p>
 
 			{#if assistant.problem}
 				<div class="problem" role="alert" data-testid="send-problem" data-kind={assistant.problem.kind}>
@@ -218,22 +224,25 @@
 					class="input"
 					rows="2"
 					maxlength="20000"
-					placeholder={running ? 'The assistant is answering…' : 'Ask the assistant'}
+					placeholder={busy ? 'The assistant is answering…' : 'Ask the assistant'}
 					bind:value={assistant.input}
 					bind:this={box}
 					onkeydown={keydown}
-					disabled={running}
+					disabled={busy}
 					aria-describedby="assistant-keys"
 				></textarea>
-				<button type="submit" class="btn" disabled={running || !assistant.input.trim()}>Send</button>
+				<button type="submit" class="btn" disabled={busy || !assistant.input.trim()}>Send</button>
 			</form>
 			<p id="assistant-keys" class="meta">
-				Enter sends, Shift+Enter is a new line.
+				{#if busy && !running}<span data-testid="turn-elsewhere">A turn of this conversation runs; wait for it to end.</span>{:else}Enter sends, Shift+Enter is a new line.{/if}
 				{#if session}<span class="tokens">{session.tokensUsed.toLocaleString('en-GB')} of {session.tokenBudget.toLocaleString('en-GB')} tokens</span>{/if}
 			</p>
 		{/if}
 	</div>
 </aside>
+
+<!-- Outside the panel, so that a finished answer is announced while the dock is closed too. -->
+<p class="sr-only" aria-live="polite" data-testid="announcement">{assistant.announcement}</p>
 
 <Confirm
 	bind:open={confirmDelete}

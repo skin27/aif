@@ -66,6 +66,20 @@ function api(overrides: Partial<AssistantApi> = {}): AssistantApi {
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+/** The fleet stream, as far as the assistant listens to it. */
+function fakeStream() {
+	const handlers = new Map<string, ((data: object) => void)[]>();
+	return {
+		subscribe(type: string, handler: (data: object) => void) {
+			handlers.set(type, [...(handlers.get(type) ?? []), handler]);
+			return () => handlers.set(type, (handlers.get(type) ?? []).filter((other) => other !== handler));
+		},
+		emit(type: string, data: object) {
+			for (const handler of handlers.get(type) ?? []) handler(data);
+		}
+	};
+}
+
 afterEach(() => {
 	vi.useRealTimers();
 });
@@ -189,7 +203,7 @@ describe('a turn', () => {
 
 		const message = store.messages.find((candidate) => candidate.id === 'a1')!;
 		expect(message.stopReason).toBe('error');
-		expect(store.errorOf(message)).toBe('The model API answered 500');
+		expect(message.error).toBe('The model API answered 500');
 		expect(store.announcement).toContain('The turn failed.');
 	});
 
@@ -269,15 +283,15 @@ describe('a stream that drops', () => {
 		expect(store.messages.map((message) => message.text)).toEqual(['hi', 'The whole answer.']);
 	});
 
-	it('follows the stored conversation while its turn still runs on the Factory', async () => {
+	it('while the stored turn still runs nothing is sent; chat.updated says when it ended, and it is read again', async () => {
 		const hand = handStream();
 		const running = detailOf('s1', [{ id: 'a1', role: 'assistant', createdAt: AT, text: 'Half' }], { running: true });
 		const done = detailOf('s1', [{ id: 'a1', role: 'assistant', createdAt: AT, text: 'Half and the rest.', stopReason: 'end' }]);
 		const getChatSession = vi.fn<AssistantApi['getChatSession']>().mockResolvedValueOnce(running).mockResolvedValue(done);
-		const store = new AssistantStore({
-			api: api({ sendChatMessage: vi.fn(async () => hand.stream), getChatSession }),
-			pollMs: 1
-		});
+		const sendChatMessage = vi.fn(async () => hand.stream);
+		const stream = fakeStream();
+		const store = new AssistantStore({ api: api({ sendChatMessage, getChatSession }) });
+		store.connect(stream);
 		await store.load();
 		const sending = store.send('hi');
 		await flush();
@@ -285,8 +299,158 @@ describe('a stream that drops', () => {
 		await sending;
 
 		expect(store.interrupted).toBe(true);
-		expect(store.messages.at(-1)?.text).toBe('Half and the rest.');
+		expect(store.running).toBe(false);
+		expect(store.busy).toBe(true);
+		await store.send('too soon');
+		expect(sendChatMessage).toHaveBeenCalledTimes(1);
+
+		stream.emit('chat.updated', sessionOf('s1', { running: false, updatedAt: '2026-12-06T10:00:09Z' }));
+		await vi.waitFor(() => expect(store.messages.at(-1)?.text).toBe('Half and the rest.'));
+		expect(store.busy).toBe(false);
 		expect(getChatSession).toHaveBeenCalledTimes(2);
+	});
+});
+
+describe('chat.updated', () => {
+	it('keeps the list current, newest first, and drops a deleted conversation', async () => {
+		const stream = fakeStream();
+		const store = new AssistantStore({
+			api: api({ listChatSessions: vi.fn(async () => ({ sessions: [sessionOf('a', { updatedAt: '2026-12-06T09:00:00Z' })] })) })
+		});
+		store.connect(stream);
+		await store.load();
+
+		stream.emit('chat.updated', sessionOf('b', { title: 'from another tab', updatedAt: '2026-12-06T11:00:00Z' }));
+		expect(store.sessions.map((session) => session.id)).toEqual(['b', 'a']);
+		stream.emit('chat.updated', { ...sessionOf('b'), deleted: true });
+		expect(store.sessions.map((session) => session.id)).toEqual(['a']);
+	});
+
+	it('the open conversation deleted elsewhere becomes a new one, and says so', async () => {
+		const stream = fakeStream();
+		const store = new AssistantStore({ api: api({ listChatSessions: vi.fn(async () => ({ sessions: [sessionOf('a')] })) }) });
+		store.connect(stream);
+		await store.load();
+		expect(store.session?.id).toBe('a');
+
+		stream.emit('chat.updated', { ...sessionOf('a'), deleted: true });
+		expect(store.session).toBeUndefined();
+		expect(store.problem?.title).toBe('The conversation was deleted');
+	});
+
+	it('does not read the conversation a turn of this page streams', async () => {
+		const hand = handStream();
+		const stream = fakeStream();
+		const getChatSession = vi.fn(async (id: string) => detailOf(id));
+		const store = new AssistantStore({
+			api: api({
+				listChatSessions: vi.fn(async () => ({ sessions: [sessionOf('s1')] })),
+				getChatSession,
+				sendChatMessage: vi.fn(async () => hand.stream)
+			})
+		});
+		store.connect(stream);
+		await store.load();
+		const sending = store.send('hi');
+		await flush();
+		stream.emit('chat.updated', sessionOf('s1', { running: true }));
+		await flush();
+		expect(getChatSession).toHaveBeenCalledTimes(1);
+
+		hand.write(sse('turn.start', { messageId: 'a1' }) + sse('turn.end', { messageId: 'a1', stopReason: 'end' }));
+		await sending;
+	});
+});
+
+describe('UI directives', () => {
+	function setup(options: { where: () => string; held?: () => boolean }) {
+		const hand = handStream();
+		const applied: UiDirective[] = [];
+		const store = new AssistantStore({
+			api: api({ sendChatMessage: vi.fn(async () => hand.stream) }),
+			context: () => ({ route: '/' }),
+			where: options.where,
+			held: options.held,
+			directive: (directive) => {
+				applied.push(directive);
+			}
+		});
+		return { hand, applied, store };
+	}
+
+	const failing: UiDirective = { action: 'filterTiles', filter: { states: ['failed'] } };
+	const open: UiDirective = { action: 'open', integration: 'orders', flow: 'intake' };
+	const end = sse('turn.end', { messageId: 'a1', stopReason: 'end' });
+
+	it('is applied at once while the page is where the message was sent from', async () => {
+		const { hand, applied, store } = setup({ where: () => '/' });
+		await store.load();
+		const sending = store.send('what is failing');
+		await flush();
+		hand.write(sse('turn.start', { messageId: 'a1' }) + sse('ui.directive', { directive: failing }) + end);
+		await sending;
+		await flush();
+
+		expect(applied).toEqual([failing]);
+		expect(store.deferredOf(store.messages.at(-1)!)).toEqual([]);
+	});
+
+	it('is kept, to be offered, when the user went elsewhere meanwhile; so is every later one; a click applies it', async () => {
+		let where = '/';
+		const { hand, applied, store } = setup({ where: () => where });
+		await store.load();
+		const sending = store.send('open orders intake');
+		await flush();
+		where = '/i/ledger-sync';
+		hand.write(sse('turn.start', { messageId: 'a1' }) + sse('ui.directive', { directive: open }));
+		await flush();
+		// Back where it was sent: the turn's later directives stay kept, in order.
+		where = '/';
+		hand.write(sse('ui.directive', { directive: failing }) + end);
+		await sending;
+		await flush();
+
+		const message = store.messages.at(-1)!;
+		expect(applied).toEqual([]);
+		expect(store.deferredOf(message)).toEqual([open, failing]);
+		await store.applyDeferred(message, open);
+		expect(applied).toEqual([open]);
+	});
+
+	it('is kept while something holds the user (a modal dialog, unsaved work)', async () => {
+		const { hand, applied, store } = setup({ where: () => '/', held: () => true });
+		await store.load();
+		const sending = store.send('what is failing');
+		await flush();
+		hand.write(sse('turn.start', { messageId: 'a1' }) + sse('ui.directive', { directive: failing }) + end);
+		await sending;
+		await flush();
+
+		expect(applied).toEqual([]);
+		expect(store.deferredOf(store.messages.at(-1)!)).toEqual([failing]);
+	});
+
+	it('an open that moves the page lets the next directive act where it went', async () => {
+		let where = '/';
+		const hand = handStream();
+		const applied: UiDirective[] = [];
+		const store = new AssistantStore({
+			api: api({ sendChatMessage: vi.fn(async () => hand.stream) }),
+			context: () => ({ route: '/' }),
+			where: () => where,
+			directive: (directive) => {
+				applied.push(directive);
+				if (directive.action === 'open') where = '/i/orders/f/intake';
+			}
+		});
+		await store.load();
+		const sending = store.send('open and filter');
+		await flush();
+		hand.write(sse('turn.start', { messageId: 'a1' }) + sse('ui.directive', { directive: open }) + sse('ui.directive', { directive: failing }) + end);
+		await sending;
+		await flush();
+
+		expect(applied).toEqual([open, failing]);
 	});
 });
 

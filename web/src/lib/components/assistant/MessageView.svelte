@@ -1,7 +1,8 @@
 <script lang="ts">
 	import type { ChatMessage } from '#lib/api/types.ts';
+	import { directiveLabel } from '#lib/assistant/directive.ts';
 	import { STOP_REASON } from '#lib/stores/assistant.svelte.ts';
-	import { getAssistant, getChanges } from '#lib/stores/context.ts';
+	import { getAssistant, getChanges, getFleet } from '#lib/stores/context.ts';
 	import ApprovalCard from './ApprovalCard.svelte';
 	import Markdown from './Markdown.svelte';
 	import ToolChip from './ToolChip.svelte';
@@ -19,9 +20,11 @@
 
 	const assistant = getAssistant();
 	const changes = getChanges();
+	const fleet = getFleet();
 
 	const changeIds = $derived(message.role === 'assistant' ? assistant.changeIds(message) : []);
-	const error = $derived(assistant.errorOf(message));
+	const deferred = $derived(message.role === 'assistant' ? assistant.deferredOf(message) : []);
+	const ended = $derived(message.stopReason !== undefined);
 
 	// A card of a conversation read back from the Factory is asked for by its id.
 	$effect(() => {
@@ -50,14 +53,24 @@
 		{#if message.toolCalls?.length}
 			<ul class="tools" aria-label="Tool calls">
 				{#each message.toolCalls as call (call.id)}
-					<ToolChip {call} />
+					<ToolChip {call} {ended} />
 				{/each}
 			</ul>
 		{/if}
 		{#if message.text}
-			<Markdown source={message.text} />
+			<Markdown source={message.text} live={streaming} />
 		{:else if streaming}
 			<p class="thinking">Thinking…</p>
+		{/if}
+		{#if deferred.length > 0}
+			<div class="offers" data-testid="directive-offers">
+				<p class="hint">The assistant asked to show this; you had moved on, so it waits for you:</p>
+				{#each deferred as directive, index (index)}
+					<button type="button" class="btn small" onclick={() => assistant.applyDeferred(message, directive)} data-testid="directive-offer">
+						{directiveLabel(directive, (id) => fleet.get(id)?.name)}
+					</button>
+				{/each}
+			</div>
 		{/if}
 		{#each changeIds as id (id)}
 			{@const change = changes.get(id)}
@@ -72,7 +85,7 @@
 				<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
 					<path d="M8 1.8 15 14H1z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" /><path d="M8 6.3v3.4M8 11.6v.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
 				</svg>
-				<span>{STOP_REASON[message.stopReason]}{#if error}{' '}{error}{/if}</span>
+				<span>{STOP_REASON[message.stopReason]}{#if message.error}{' '}{message.error}{/if}</span>
 			</p>
 		{/if}
 	</div>
@@ -123,6 +136,19 @@
 		display: flex;
 		flex-direction: column;
 		gap: 3px;
+	}
+
+	.offers {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px;
+	}
+
+	.hint {
+		flex-basis: 100%;
+		font-size: 0.8rem;
+		color: var(--ink-2);
 	}
 
 	.thinking {
