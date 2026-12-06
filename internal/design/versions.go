@@ -194,9 +194,13 @@ func (s *Service) Create(ctx context.Context, n NewIntegration) (fleet.Detail, e
 	if n.Running {
 		desired = store.DesiredRunning
 	}
+	author := n.Author
+	if author == "" {
+		author = AuthorHuman
+	}
 	return s.cfg.Fleet.Create(ctx, fleet.NewIntegration{
 		ID: n.ID, Name: n.Name, Desired: desired,
-		Version: store.NewVersion{Source: n.Source, Author: "human", Derived: &a.derived},
+		Version: store.NewVersion{Source: n.Source, Author: author, Derived: &a.derived},
 	})
 }
 

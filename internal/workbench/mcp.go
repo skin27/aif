@@ -138,6 +138,37 @@ func (w *MCP) CatalogGet(ctx context.Context, name string) (CatalogEntry, error)
 	return entry, nil
 }
 
+// Test implements Workbench.
+func (w *MCP) Test(ctx context.Context, source string) (TestReport, error) {
+	var r TestReport
+	if err := w.call(ctx, "dif_test", map[string]any{"source": source}, &r); err != nil {
+		return TestReport{}, err
+	}
+	if r.Results == nil {
+		r.Results = []TestResult{}
+	}
+	return r, nil
+}
+
+// Trace implements Workbench.
+func (w *MCP) Trace(ctx context.Context, t TraceRequest) (Trace, error) {
+	args := map[string]any{"source": t.Source}
+	if t.Flow != "" {
+		args["flow"] = t.Flow
+	}
+	if t.Body != nil {
+		args["body"] = *t.Body
+	}
+	if len(t.Headers) > 0 {
+		args["headers"] = t.Headers
+	}
+	var out Trace
+	if err := w.call(ctx, "dif_trace", args, &out); err != nil {
+		return Trace{}, err
+	}
+	return out, nil
+}
+
 // maxCachedEntries bounds the cache of catalog entries; the catalog has
 // fewer steps than this.
 const maxCachedEntries = 1024

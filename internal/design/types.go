@@ -79,7 +79,15 @@ type NewIntegration struct {
 	Name    string
 	Source  string
 	Running bool
+	// Author made version 1: AuthorHuman (the default) or AuthorAI.
+	Author string
 }
+
+// The authors of a version or a note.
+const (
+	AuthorHuman = "human"
+	AuthorAI    = "ai"
+)
 
 // The limits of what the service takes and gives.
 const (

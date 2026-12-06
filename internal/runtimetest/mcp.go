@@ -226,6 +226,8 @@ func (m *MCP) recorded(tool, source, to string) string {
 			return "validate-orders.json"
 		case "bad-options":
 			return "validate-orders-bad-options.json"
+		case "reach":
+			return "validate-capabilities.json"
 		}
 	case "dif_describe":
 		switch doc {
@@ -261,6 +263,7 @@ func (m *MCP) document(source string) string {
 		"orders":      filepath.Join("..", "..", "examples", "orders.dil"),
 		"bad-options": "orders-bad-options.dil",
 		"canonical":   "orders-canonical.dil",
+		"reach":       "reach.dil",
 	} {
 		if raw, err := os.ReadFile(filepath.Join(m.Fixtures, file)); err == nil && string(raw) == source {
 			return name
@@ -290,6 +293,24 @@ func CanonicalOrdersJSON(fixtures string) (string, error) {
 		return "", fmt.Errorf("convert-orders-to-json.json: %w", err)
 	}
 	return answer.Result.StructuredContent.Content, nil
+}
+
+// Structured returns the structured content of a recorded answer in
+// fixtures/dif-mcp, for a test to answer with it (see Answer).
+func Structured(fixtures, name string) (json.RawMessage, error) {
+	raw, err := os.ReadFile(filepath.Join(fixtures, "dif-mcp", name))
+	if err != nil {
+		return nil, err
+	}
+	var answer struct {
+		Result struct {
+			StructuredContent json.RawMessage `json:"structuredContent"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	return answer.Result.StructuredContent, nil
 }
 
 func (m *MCP) fixtureResult(name string) (json.RawMessage, error) {

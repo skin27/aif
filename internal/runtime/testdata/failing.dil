@@ -1,0 +1,7 @@
+﻿# A flow whose every message fails: the payments it makes miss a currency.
+flow charge(name: "Charge payments") {
+  timer:charges(period: 500) as tick
+    -> setbody(language: "constant", expression: `{"amount":42}`) as make
+    -> validate(schema: `{"type":"object","required":["amount","currency"]}`) as check
+    -> log(showBody: true) as done
+}

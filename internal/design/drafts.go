@@ -244,6 +244,11 @@ func (s *Service) DiscardDraft(ctx context.Context, id string) error {
 // the latest version or does not differ from it, and an *InvalidError when
 // it does not pass.
 func (s *Service) SaveDraft(ctx context.Context, id, message string) (Version, error) {
+	return s.SaveDraftBy(ctx, id, message, AuthorHuman)
+}
+
+// SaveDraftBy is SaveDraft by an author: AuthorHuman or AuthorAI.
+func (s *Service) SaveDraftBy(ctx context.Context, id, message, author string) (Version, error) {
 	unlock, err := s.lock(ctx, id)
 	if err != nil {
 		return Version{}, err
@@ -279,7 +284,7 @@ func (s *Service) SaveDraft(ctx context.Context, id, message string) (Version, e
 		return Version{}, &ConflictError{Title: TitleUnchanged, Code: CodeNoChange, Detail: fmt.Sprintf("the draft reads as version %d does", d.BaseVersion)}
 	}
 	number, err := s.cfg.Store.AddVersion(ctx, id, d.BaseVersion, store.NewVersion{
-		Source: d.Source, Author: "human", Message: message, CreatedAt: s.now(), Derived: &a.derived,
+		Source: d.Source, Author: author, Message: message, CreatedAt: s.now(), Derived: &a.derived,
 	})
 	if errors.Is(err, store.ErrStale) {
 		return Version{}, &ConflictError{Title: TitleStale, Code: CodeStale, Detail: "another version was saved since the draft was made"}

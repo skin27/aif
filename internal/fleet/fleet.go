@@ -284,6 +284,31 @@ func (f *Fleet) Get(id string) (Detail, error) {
 	return f.detail(e, now), nil
 }
 
+// Monitor is the monitor port of one runtime instance that runs now.
+type Monitor struct {
+	Instance string
+	Version  int    // the version it runs
+	URL      string // the base URL of its monitor port
+}
+
+// Monitors returns the monitor ports of the instances of an integration that
+// run now, sorted by instance id, or ErrNotFound.
+func (f *Fleet) Monitors(id string) ([]Monitor, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	e := f.entries[id]
+	if e == nil {
+		return nil, fmt.Errorf("integration %q: %w", id, ErrNotFound)
+	}
+	out := []Monitor{}
+	for _, in := range e.sortedInstances() {
+		if pollable(in.orch) {
+			out = append(out, Monitor{Instance: in.orch.ID, Version: in.orch.Version, URL: in.orch.MonitorURL})
+		}
+	}
+	return out, nil
+}
+
 // NewIntegration is what Create needs.
 type NewIntegration struct {
 	ID      string
