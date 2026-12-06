@@ -123,7 +123,7 @@ func TestSentinelRuns(t *testing.T) {
 	for i, at := range []time.Time{t0, t0.Add(24 * time.Hour)} {
 		id := []string{"sr-old", "sr-new"}[i]
 		sess := "cs-" + id
-		if err := s.CreateSession(ctx, Session{ID: sess, Title: "Sentinel", CreatedAt: at, UpdatedAt: at}); err != nil {
+		if err := s.CreateSession(ctx, Session{ID: sess, Kind: SessionSentinel, Title: "Sentinel", CreatedAt: at, UpdatedAt: at}); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.PutSentinelRun(ctx, SentinelRun{ID: id, StartedAt: at, SessionID: sess}); err != nil {
@@ -146,16 +146,8 @@ func TestSentinelRuns(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(last, done) {
 		t.Errorf("last run = %+v, %v", last, err)
 	}
-	users, _ := s.Sessions(ctx, 10)
-	if len(users) != 1 || users[0].ID != "cs-user" || users[0].Kind == SessionSentinel {
-		t.Errorf("conversations of people = %+v", users)
-	}
-	runs, _ := s.SentinelSessions(ctx, 10)
-	if len(runs) != 2 || runs[0].ID != "cs-sr-new" || runs[0].Kind != SessionSentinel {
-		t.Errorf("sentinel conversations = %+v", runs)
-	}
-	if one, _ := s.Session(ctx, "cs-sr-old"); one.Kind != SessionSentinel {
-		t.Error("a sentinel run does not read as one")
+	if id, err := s.LastSentinelSession(ctx); err != nil || id != "cs-sr-new" {
+		t.Errorf("last sentinel conversation = %q, %v", id, err)
 	}
 
 	// After 7 days the old run's conversation goes; the last run stays.
@@ -174,23 +166,5 @@ func TestSentinelRuns(t *testing.T) {
 	}
 	if _, err := s.Session(ctx, "cs-user"); err != nil {
 		t.Errorf("a person's conversation expired: %v", err)
-	}
-}
-
-func TestSentinelNotes(t *testing.T) {
-	ctx := context.Background()
-	s, _ := openTemp(t)
-	create(t, s, "orders", "Orders")
-	if ok, err := s.SentinelWrote(ctx, "orders", "", "", t0); err != nil || ok {
-		t.Errorf("wrote before = %v, %v", ok, err)
-	}
-	if err := s.MarkSentinelNote(ctx, "orders", "intake", "", t0); err != nil {
-		t.Fatal(err)
-	}
-	if ok, _ := s.SentinelWrote(ctx, "orders", "intake", "", t0); !ok {
-		t.Error("the sentinel's note does not read as its own")
-	}
-	if ok, _ := s.SentinelWrote(ctx, "orders", "intake", "", t0.Add(time.Second)); ok {
-		t.Error("a note written later reads as the sentinel's")
 	}
 }

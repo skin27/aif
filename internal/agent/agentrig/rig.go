@@ -152,7 +152,7 @@ func (r *Rig) open() {
 	a, err := agent.New(agent.Config{
 		Store: db, Model: model, Checker: r.Opts.Checker, ModelName: name,
 		Fleet: r.Monitors, Design: ds, Runtimes: r.Runtimes, Changes: chg, Sessions: r.Opts.Sessions,
-		Budget: r.Opts.Budget, MaxToolCalls: r.Opts.MaxToolCalls, Logger: discard, SentinelNotes: db,
+		Budget: r.Opts.Budget, MaxToolCalls: r.Opts.MaxToolCalls, Logger: discard,
 	})
 	if err != nil {
 		t.Fatal(err)

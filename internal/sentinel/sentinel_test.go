@@ -13,6 +13,7 @@ import (
 	"github.com/skin27/aif/internal/agent"
 	"github.com/skin27/aif/internal/agent/agentrig"
 	"github.com/skin27/aif/internal/agent/agenttest"
+	"github.com/skin27/aif/internal/auth"
 	"github.com/skin27/aif/internal/changes"
 	"github.com/skin27/aif/internal/design"
 	"github.com/skin27/aif/internal/fleet"
@@ -243,7 +244,7 @@ func TestTriageWritesANoteAndProposes(t *testing.T) {
 		t.Errorf("messages = %+v", d.Messages)
 	}
 	// A run of the sentinel is no person's conversation.
-	users, _ := e.r.Agent.Sessions(context.Background())
+	users, _ := e.r.Agent.SessionsOf(context.Background(), store.SessionUser, agent.EveryOwner)
 	for _, s := range users {
 		if s.ID == st.SessionID {
 			t.Error("the run is listed with the conversations of people")
@@ -252,17 +253,20 @@ func TestTriageWritesANoteAndProposes(t *testing.T) {
 	if _, err := e.r.Agent.Send(context.Background(), st.SessionID, "hello", nil); !errors.Is(err, agent.ErrSentinelRun) {
 		t.Errorf("a message to a run: %v", err)
 	}
-	runs, _ := e.r.Agent.SentinelSessions(context.Background())
-	if len(runs) != 1 || runs[0].ID != st.SessionID {
+	runs, _ := e.r.Agent.SessionsOf(context.Background(), store.SessionSentinel, "")
+	if len(runs) != 1 || runs[0].ID != st.SessionID || runs[0].Owner != (auth.User{}) {
 		t.Errorf("sentinel runs = %+v", runs)
 	}
 
+	// It acted as the sentinel: its note is by sentinel, its change request
+	// requested by the sentinel, for no user.
 	notes, _ := e.r.Design.Notes(context.Background(), "orders")
-	if len(notes) != 1 || notes[0].Author != design.AuthorAI || !strings.Contains(notes[0].Markdown, "Port 9002") {
+	if len(notes) != 1 || notes[0].Author != design.AuthorAI || notes[0].By != auth.Sentinel.Name || !strings.Contains(notes[0].Markdown, "Port 9002") {
 		t.Errorf("notes = %+v", notes)
 	}
 	ch, err := e.r.Changes.Get(context.Background(), o.Changes[0])
-	if err != nil || ch.Kind != changes.KindStop || ch.Status != changes.StatusPending || ch.SessionID != st.SessionID {
+	if err != nil || ch.Kind != changes.KindStop || ch.Status != changes.StatusPending || ch.SessionID != st.SessionID ||
+		ch.RequestedBy != (changes.Requester{Kind: changes.BySentinel}) {
 		t.Errorf("change = %+v, %v", ch, err)
 	}
 

@@ -2,9 +2,9 @@ package agent_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/skin27/aif/internal/agent"
 	"github.com/skin27/aif/internal/agent/agentrig"
@@ -28,10 +28,6 @@ func TestATurnOfTheSentinelActsAsTheSentinel(t *testing.T) {
 	if _, err := r.Design.PutNoteBy(alice, "orders", "fulfil", "", "alice's agent", design.AuthorAI); err != nil {
 		t.Fatal(err)
 	}
-	now := time.Now().UTC()
-	if err := r.DB.CreateSession(ctx, store.Session{ID: "cs-sentinel", Kind: store.SessionSentinel, CreatedAt: now, UpdatedAt: now}); err != nil {
-		t.Fatal(err)
-	}
 	r.Script.Add(
 		step{Tools: []use{
 			{Name: "set_note", Input: map[string]any{"integration": "orders", "markdown": "backed up"}},
@@ -42,15 +38,30 @@ func TestATurnOfTheSentinelActsAsTheSentinel(t *testing.T) {
 		step{Tools: []use{{Name: "set_note", Input: map[string]any{"integration": "orders", "markdown": "still backed up"}}}},
 		step{Text: "Triaged."},
 	)
-	_, events := r.Turn("cs-sentinel", "triage")
+	// A run of the sentinel is written to by no one: its turn is RunSentinel's.
+	out, err := r.Agent.RunSentinel(ctx, "Sentinel", []agent.Finding{{Integration: "orders", What: "backed up"}},
+		func(context.Context, string) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid := out.SessionID
+	if _, err := r.Agent.Send(ctx, sid, "hello", nil); !errors.Is(err, agent.ErrSentinelRun) {
+		t.Errorf("a message to a run of the sentinel: %v", err)
+	}
+	d, err := r.Agent.Session(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var errs []string
 	var changeID string
-	for _, e := range events {
-		if e.Kind == agent.EventToolEnd && !e.Tool.OK {
-			errs = append(errs, e.Tool.Error)
-		}
-		if e.Kind == agent.EventChangeCreated {
-			changeID = e.Change.ID
+	for _, m := range d.Messages {
+		for _, tc := range m.ToolCalls {
+			if !tc.OK {
+				errs = append(errs, tc.Error)
+			}
+			if tc.ChangeID != "" {
+				changeID = tc.ChangeID
+			}
 		}
 	}
 	if len(errs) != 2 || !strings.Contains(errs[0]+errs[1], "person") || !strings.Contains(errs[0]+errs[1], "own") {
@@ -80,7 +91,7 @@ func TestATurnOfTheSentinelActsAsTheSentinel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.RequestedBy.Kind != changes.BySentinel || c.RequestedBy.User != (auth.User{}) || c.SessionID != "cs-sentinel" {
+	if c.RequestedBy.Kind != changes.BySentinel || c.RequestedBy.User != (auth.User{}) || c.SessionID != sid {
 		t.Errorf("the sentinel's proposal = %+v", c.RequestedBy)
 	}
 	log, err := r.DB.AuditLog(ctx, 20)
@@ -93,7 +104,7 @@ func TestATurnOfTheSentinelActsAsTheSentinel(t *testing.T) {
 		}
 	}
 	// The run is no one's.
-	s, err := r.Agent.SessionInfo(ctx, "cs-sentinel")
+	s, err := r.Agent.SessionInfo(ctx, sid)
 	if err != nil || s.Kind != store.SessionSentinel || s.Owner != (auth.User{}) {
 		t.Errorf("the sentinel's run = %+v, %v", s, err)
 	}

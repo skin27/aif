@@ -161,6 +161,8 @@ func (s *server) sessionError(w http.ResponseWriter, r *http.Request, err error)
 	switch {
 	case errors.Is(err, agent.ErrNotFound):
 		s.problem(w, http.StatusNotFound, "there is no conversation "+strconv.Quote(r.PathValue("sessionId")))
+	case errors.Is(err, agent.ErrSentinelRun):
+		auth.Forbidden(w, "a run of the sentinel is read-only: nobody writes to it", "")
 	case errors.Is(err, agent.ErrBusy):
 		s.problem(w, http.StatusConflict, "a turn of this conversation is still running; wait for its end")
 	case errors.Is(err, agent.ErrBudget):

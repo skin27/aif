@@ -49,9 +49,6 @@ type Config struct {
 	Changes  Changes
 	// Sessions is told whenever a conversation changes; may be nil.
 	Sessions SessionPublisher
-	// SentinelNotes keeps which notes the sentinel wrote; without it the
-	// sentinel writes a note only where there is none.
-	SentinelNotes SentinelNotes
 
 	// Budget is the most tokens a conversation may use. Default 2,000,000.
 	Budget int64
@@ -131,7 +128,7 @@ func New(cfg Config) (*Service, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Service{
 		cfg: cfg, log: cfg.Logger.With("component", "assistant"), reg: reg,
-		deps:     &deps{fleet: cfg.Fleet, design: cfg.Design, runtimes: cfg.Runtimes, changes: cfg.Changes, sentinelNotes: cfg.SentinelNotes, proposals: &proposals{}},
+		deps:     &deps{fleet: cfg.Fleet, design: cfg.Design, runtimes: cfg.Runtimes, changes: cfg.Changes, proposals: &proposals{}},
 		prompt:   prompt,
 		user:     &profile{reg: reg, system: systemPrompt, prompt: prompt, budget: cfg.Budget},
 		sentinel: sentinel,

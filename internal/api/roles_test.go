@@ -65,14 +65,6 @@ func contractOperations(t *testing.T) []operation {
 	return out
 }
 
-// notServedHere are the operations of the contract that work package 6B of
-// slice 6 serves; it wraps them with auth.Require, and removes them here.
-var notServedHere = map[string]bool{
-	"GET /api/sentinel":      true,
-	"PUT /api/sentinel":      true,
-	"POST /api/sentinel/run": true,
-}
-
 // peek sends a request and reads the body of an answer that is not 2xx
 // only: a stream (/api/events) is left at its headers.
 func (e *accessEnv) peek(t *testing.T, c *http.Client, token, method, path, body string) answer {
@@ -132,9 +124,6 @@ func TestEveryRouteNeedsItsRole(t *testing.T) {
 	checked := 0
 	for _, op := range contractOperations(t) {
 		name := op.method + " " + op.path
-		if notServedHere[name] {
-			continue
-		}
 		path := params.Replace(op.path)
 		body := ""
 		if op.method == http.MethodPost || op.method == http.MethodPut {

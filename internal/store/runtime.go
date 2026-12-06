@@ -123,21 +123,12 @@ type Runtime interface {
 	PutSentinelRun(ctx context.Context, r SentinelRun) error
 	// LastSentinelRun returns the run that started last, or ErrNotFound.
 	LastSentinelRun(ctx context.Context) (SentinelRun, error)
-	// LastSentinelSession returns the conversation of the latest run that
-	// made one and still has it, or "".
+	// LastSentinelSession returns the newest conversation of kind
+	// SessionSentinel, or "".
 	LastSentinelSession(ctx context.Context) (string, error)
-	// ExpireSentinelRuns deletes the conversations of the runs that started
-	// before a time, with their messages, and those runs but the last. It
-	// returns the conversations it deleted.
+	// ExpireSentinelRuns deletes the conversations of kind SessionSentinel
+	// whose run started before a time (made before it, for one without a
+	// run), with their messages, and the runs that started before it but
+	// the last. It returns the conversations it deleted.
 	ExpireSentinelRuns(ctx context.Context, before time.Time) ([]string, error)
-	// SentinelSessions returns the conversations of the sentinel's runs,
-	// newest first, at most limit.
-	SentinelSessions(ctx context.Context, limit int) ([]Session, error)
-
-	// MarkSentinelNote records that the sentinel wrote the note of a target
-	// at a time.
-	MarkSentinelNote(ctx context.Context, id, flow, step string, at time.Time) error
-	// SentinelWrote reports whether the sentinel wrote the note of a target
-	// as it is now, updated at a time.
-	SentinelWrote(ctx context.Context, id, flow, step string, at time.Time) (bool, error)
 }

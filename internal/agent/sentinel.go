@@ -10,10 +10,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/skin27/aif/internal/changes"
-	"github.com/skin27/aif/internal/design"
 	"github.com/skin27/aif/internal/store"
 )
 
@@ -32,13 +30,6 @@ type profile struct {
 	prompt   string
 	budget   int64
 	sentinel bool
-}
-
-// SentinelNotes keeps which notes the sentinel wrote, as they were when it
-// wrote them; the SQLite store implements it.
-type SentinelNotes interface {
-	MarkSentinelNote(ctx context.Context, id, flow, step string, at time.Time) error
-	SentinelWrote(ctx context.Context, id, flow, step string, at time.Time) (bool, error)
 }
 
 // sentinelPrompt is the system prompt of a run of the sentinel.
@@ -85,6 +76,9 @@ var proposeKinds = map[string]string{
 
 // sentinelTools are the read tools, set_note and the mutate tools: no ui
 // tool, and no other draft tool, so that it never touches a person's draft.
+// set_note is the assistant's: in a run of the sentinel the context acts as
+// the sentinel, so that the design service writes the note by sentinel, and
+// only over a note by sentinel, atomically (PutAgentNote).
 func sentinelTools() []*tool {
 	out := readTools()
 	for _, t := range draftTools() {
@@ -92,7 +86,6 @@ func sentinelTools() []*tool {
 			c := *t
 			c.description = "Write the note of an integration, a flow or a step, as Markdown, marked as written by the sentinel. " +
 				"Only where there is no note, or the sentinel's own: a person's note or another agent's stays."
-			c.run = sentinelSetNote
 			out = append(out, &c)
 		}
 	}
@@ -102,70 +95,6 @@ func sentinelTools() []*tool {
 		out = append(out, &c)
 	}
 	return out
-}
-
-// sentinelSetNote is set_note by the sentinel's rule: it writes a note only
-// on a target that has none, or has one the sentinel wrote and nobody
-// changed since.
-func sentinelSetNote(ctx context.Context, c *call) (any, error) {
-	var in struct {
-		Integration string `json:"integration"`
-		Flow        string `json:"flow"`
-		Step        string `json:"step"`
-		Markdown    string `json:"markdown"`
-	}
-	if err := c.decode(&in); err != nil {
-		return nil, err
-	}
-	if in.Step != "" && in.Flow == "" {
-		return nil, &toolError{Message: "a step needs its flow"}
-	}
-	if len(in.Markdown) > maxNoteBytes {
-		return nil, &toolError{Message: "markdown is longer than 4096 bytes"}
-	}
-	notes, err := c.deps.design.Notes(ctx, in.Integration)
-	if err != nil {
-		return nil, err
-	}
-	target := targetName(in.Integration, in.Flow, in.Step)
-	for _, n := range notes {
-		if n.Flow != in.Flow || n.Step != in.Step {
-			continue
-		}
-		if n.Author == design.AuthorHuman {
-			return nil, &toolError{Message: "the note of " + target + " is a person's; the sentinel never replaces it. Leave your finding on another target, or in your summary"}
-		}
-		own := false
-		if c.deps.sentinelNotes != nil {
-			if own, err = c.deps.sentinelNotes.SentinelWrote(ctx, in.Integration, in.Flow, in.Step, n.UpdatedAt); err != nil {
-				return nil, err
-			}
-		}
-		if !own {
-			return nil, &toolError{Message: "the note of " + target + " is another agent's; the sentinel writes only where there is no note or its own"}
-		}
-	}
-	n, err := c.deps.design.PutNoteBy(ctx, in.Integration, in.Flow, in.Step, in.Markdown, design.AuthorAI)
-	if err != nil {
-		return nil, err
-	}
-	if c.deps.sentinelNotes != nil {
-		if err := c.deps.sentinelNotes.MarkSentinelNote(context.WithoutCancel(ctx), in.Integration, in.Flow, in.Step, n.UpdatedAt); err != nil {
-			return nil, err
-		}
-	}
-	c.summary = "Wrote the note of " + target
-	return map[string]any{"done": "the note of " + target + " is written, marked as the sentinel's"}, nil
-}
-
-func targetName(id, flow, step string) string {
-	target := id
-	for _, part := range []string{flow, step} {
-		if part != "" {
-			target += "/" + part
-		}
-	}
-	return target
 }
 
 // proposals serialises the sentinel's proposals per integration, so that
@@ -366,23 +295,4 @@ func findingsPrompt(findings []Finding) string {
 	}
 	return "<sentinel-findings>" + string(raw) + "</sentinel-findings>\n" +
 		"Triage these integrations: find out what is wrong, leave notes for people, and propose the changes that would help."
-}
-
-// SentinelSessions returns the sentinel's runs, newest first.
-func (s *Service) SentinelSessions(ctx context.Context) ([]Session, error) {
-	lister, ok := s.cfg.Store.(interface {
-		SentinelSessions(ctx context.Context, limit int) ([]store.Session, error)
-	})
-	if !ok {
-		return []Session{}, nil
-	}
-	list, err := lister.SentinelSessions(ctx, MaxSessions)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]Session, 0, len(list))
-	for _, sess := range list {
-		out = append(out, s.sessionOf(sess))
-	}
-	return out, nil
 }

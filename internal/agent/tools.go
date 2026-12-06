@@ -103,12 +103,11 @@ func (c *call) decode(v any) error {
 
 // deps is what the tools call.
 type deps struct {
-	fleet         Fleet
-	design        Design
-	runtimes      Runtimes
-	changes       Changes
-	sentinelNotes SentinelNotes // may be nil
-	proposals     *proposals    // the sentinel's, per integration
+	fleet     Fleet
+	design    Design
+	runtimes  Runtimes
+	changes   Changes
+	proposals *proposals // the sentinel's, per integration
 }
 
 // untrusted is text from outside the Factory: a runtime, a document, a note

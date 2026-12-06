@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/skin27/aif/internal/auth"
 	"github.com/skin27/aif/internal/fleet"
 )
 
@@ -31,7 +32,10 @@ func (s *server) scaleIntegration(w http.ResponseWriter, r *http.Request) {
 		s.problemAbout(w, http.StatusBadRequest, "", fmt.Sprintf("replicas must be a whole number from %d to %d", minReplicas, maxReplicas), "replicas", codeOutOfBounds)
 		return
 	}
-	summary, err := s.cfg.Fleet.Scale(r.Context(), r.PathValue("id"), *req.Replicas)
+	// A scale by a person turns autoscaling off; the fleet records who.
+	u := auth.Actor(r.Context())
+	ctx := fleet.WithActor(r.Context(), fleet.Actor{ID: u.ID, Name: u.Name})
+	summary, err := s.cfg.Fleet.Scale(ctx, r.PathValue("id"), *req.Replicas)
 	if err != nil {
 		s.scalingError(w, r, err, "replicas")
 		return

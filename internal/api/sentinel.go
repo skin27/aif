@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/skin27/aif/internal/auth"
 	"github.com/skin27/aif/internal/sentinel"
 )
 
@@ -25,24 +26,22 @@ func (h *Hub) PublishSentinel(st sentinel.Status) {
 }
 
 // sentinelRoutes adds the routes of the sentinel. Each handler is one
-// operation of the contract, so that a check of the caller's role wraps it
-// in one line: getSentinel (viewer), setSentinel (admin), runSentinel
-// (operator).
+// operation of the contract, behind the least role its x-aif-role names:
+// getSentinel viewer, setSentinel admin, runSentinel operator.
 func (s *server) sentinelRoutes(mux *http.ServeMux) {
 	if s.cfg.Sentinel == nil {
-		mux.HandleFunc("/api/sentinel", func(w http.ResponseWriter, _ *http.Request) {
+		unavailable := auth.RequireFunc(auth.Viewer, func(w http.ResponseWriter, _ *http.Request) {
 			s.problem(w, http.StatusServiceUnavailable, "the Factory runs without the sentinel")
 		})
-		mux.HandleFunc("/api/sentinel/", func(w http.ResponseWriter, _ *http.Request) {
-			s.problem(w, http.StatusServiceUnavailable, "the Factory runs without the sentinel")
-		})
+		mux.HandleFunc("/api/sentinel", unavailable)
+		mux.HandleFunc("/api/sentinel/", unavailable)
 		return
 	}
 	mux.Handle("/api/sentinel", s.methods(map[string]http.HandlerFunc{
-		http.MethodGet: s.getSentinel,
-		http.MethodPut: s.setSentinel,
+		http.MethodGet: auth.RequireFunc(auth.Viewer, s.getSentinel),
+		http.MethodPut: auth.RequireFunc(auth.Admin, s.setSentinel),
 	}))
-	mux.Handle("/api/sentinel/run", s.methods(map[string]http.HandlerFunc{http.MethodPost: s.runSentinel}))
+	mux.Handle("/api/sentinel/run", s.methods(map[string]http.HandlerFunc{http.MethodPost: auth.RequireFunc(auth.Operator, s.runSentinel)}))
 }
 
 type sentinelOutcome struct {

@@ -32,9 +32,11 @@ CREATE TABLE sentinel_settings (
     next_run_at      INTEGER NOT NULL DEFAULT 0
 );
 
--- The runs of the sentinel. session_id is the conversation a run made ('' for
--- none); it marks that conversation as the sentinel's. ended_at is 0 while it
--- runs. integrations and changes are JSON arrays of ids.
+-- What the runs of the sentinel did. session_id is the conversation a run
+-- made ('' for none), a chat_session of kind 'sentinel' (0005). ended_at is
+-- 0 while it runs. integrations and changes are JSON arrays of ids. The
+-- sentinel's notes are notes by_id 'sentinel', and its change requests have
+-- requested_by_kind 'sentinel' (0005).
 CREATE TABLE sentinel_run (
     id           TEXT PRIMARY KEY,
     started_at   INTEGER NOT NULL,
@@ -48,15 +50,3 @@ CREATE TABLE sentinel_run (
 );
 
 CREATE INDEX sentinel_run_started ON sentinel_run (started_at);
-CREATE INDEX sentinel_run_session ON sentinel_run (session_id);
-
--- The notes the sentinel wrote, as they were when it wrote them: a note is
--- still the sentinel's when its updated_at is the one here, as any later
--- write moves it.
-CREATE TABLE sentinel_note (
-    integration_id TEXT NOT NULL REFERENCES integration (id) ON DELETE CASCADE,
-    flow_id        TEXT NOT NULL,
-    step_id        TEXT NOT NULL,
-    updated_at     INTEGER NOT NULL,
-    PRIMARY KEY (integration_id, flow_id, step_id)
-);
