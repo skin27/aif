@@ -567,8 +567,8 @@ export interface components {
         /**
          * @description What is observed, against what is desired.
          *     `stopped`: desired stopped and no runtime runs.
-         *     `starting`: desired running; no instance of the deployed version is ready yet.
-         *     `running`: desired running, at least one instance is ready, and none of the instances that should run has failed or stopped answering. While it scales up or rolls out, `replicas.ready` can be below `replicas.desired` and the state is still `running`; instances being removed do not count.
+         *     `starting`: desired running; no instance is ready yet.
+         *     `running`: desired running, at least one instance is ready, and none of the instances that should run has failed or stopped answering. While it scales up or rolls out, `replicas.ready` can be below `replicas.desired` and the state is still `running`. During a rollout, the ready instances of the version being replaced count, so an integration that keeps serving reads `running`; instances being removed after they were replaced do not count.
          *     `degraded`: desired running and it ran, but now an instance that was ready does not answer, is not ready, or a flow's source failed. `reason` says which.
          *     `failed`: desired running and the runtime exited or could not be started. `reason` says why. The Factory starts it again with a backoff; the state stays `failed` until an instance is ready.
          *     `stopping`: desired stopped and the runtime still drains.
@@ -1215,7 +1215,7 @@ export interface components {
             /** @description Default 1 for a singleton, 5 for a scalable integration. */
             maxReplicas: number;
         };
-        /** @description A deploy as it reaches the instances. `progressing`: instances of the new version are starting or replacing those of the old one. `complete`: every instance runs the new version and is ready. `reverted`: the new version did not become ready within the rollout deadline (or its instances kept failing), and the Factory deployed `fromVersion` again; `reason` says why. `failed`: it did not complete and there was nothing to go back to (a first version). */
+        /** @description A deploy as it reaches the instances. `progressing`: instances of the new version are starting or replacing those of the old one. `complete`: every instance runs the new version and is ready. `reverted`: the new version did not become ready within the rollout deadline (or its instances kept failing), and the Factory deployed `fromVersion` again; `reason` says why. `failed`: it did not complete and there was nothing to go back to (a first version). While the integration is stopped, a `progressing` rollout waits, and its deadline starts again at Play. A version deployed while stopped gets its rollout at the next Play, from the version that ran last. `fromVersion` is always a version that was ready: a deploy made during a rollout keeps the `fromVersion` of the rollout it replaces. */
         Rollout: {
             fromVersion?: number;
             toVersion: number;
