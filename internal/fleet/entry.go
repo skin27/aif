@@ -19,17 +19,30 @@ type flowKey struct {
 // entry is everything the fleet holds of one integration. It is guarded by
 // the fleet's lock.
 type entry struct {
-	in         store.Integration
-	totals     map[flowKey]*store.FlowTotal // every flow ever reported, of every version
-	entries    map[int]counting             // how a version counts, once that is decided
-	scaling    map[int]class                // the scaling class of a version, once it is known
-	instances  map[string]*instance         // by instance id
-	rollout    Rollout                      // the last rollout; To is 0 when there is none
-	ran        bool                         // see observation.Ran
-	failure    string                       // see observation.Failure
-	unapplied  bool                         // the orchestrator did not take the desired state; tried again
-	applyError string                       // why the last apply failed, as logged; "" after a success
-	summary    Summary                      // as last published
+	in        store.Integration
+	totals    map[flowKey]*store.FlowTotal // every flow ever reported, of every version
+	entries   map[int]counting             // how a version counts, once that is decided
+	scaling   map[int]class                // the scaling class of a version, once it is known
+	instances map[string]*instance         // by instance id
+	rollout   Rollout                      // the last rollout; To is 0 when there is none
+	// restartBase holds, by restartKey, the restarts an instance of the
+	// version that rolls out had when the rollout started.
+	restartBase map[string]int
+	// replaceAll: the rollout replaces instances that run its version
+	// already (a new runtime image); those that ran when it started do not
+	// count as updated.
+	replaceAll bool
+	// resumed: the rollout progressed when the Factory started; its clock
+	// starts again when the instances were looked at once.
+	resumed bool
+	// readyVersion is the version that was last seen ready; 0 when none was
+	// since the Factory started.
+	readyVersion int
+	ran          bool    // see observation.Ran
+	failure      string  // see observation.Failure
+	unapplied    bool    // the orchestrator did not take the desired state; tried again
+	applyError   string  // why the last apply failed, as logged; "" after a success
+	summary      Summary // as last published
 }
 
 // instance is one run of a runtime instance: what the orchestrator says of
@@ -51,6 +64,9 @@ func newEntry(in store.Integration) *entry {
 		scaling:   make(map[int]class),
 		instances: make(map[string]*instance),
 		rollout:   rolloutOf(in.Rollout),
+		// A rollout that progressed when the Factory stopped is judged anew.
+		resumed:     in.Rollout != nil && in.Rollout.Phase == store.RolloutProgressing,
+		restartBase: make(map[string]int),
 	}
 }
 
@@ -158,7 +174,7 @@ func (f *Fleet) summarize(e *entry, now time.Time) Summary {
 	s.Rollout = e.rollout
 	if s.Rollout.Active() {
 		for _, v := range views {
-			if v.Version == s.Rollout.To && !v.removing {
+			if e.updated(v) && !v.removing {
 				s.Rollout.Updated++
 				if v.State == InstanceReady {
 					s.Rollout.Ready++
@@ -363,7 +379,8 @@ func (f *Fleet) applyEvent(ev orchestrator.Event) {
 		if oi.Phase != orchestrator.PhaseRunning && oi.Phase != orchestrator.PhaseStopping {
 			in.probe.ready, in.flows = false, nil
 		}
-		if oi.Phase == orchestrator.PhaseExited && e.in.Desired == store.DesiredRunning {
+		// Only an instance of the deployed version says why it fails.
+		if oi.Phase == orchestrator.PhaseExited && e.in.Desired == store.DesiredRunning && oi.Version == e.in.Version {
 			e.failure = oi.Reason
 			if e.failure == "" {
 				e.failure = "the runtime exited"

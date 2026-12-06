@@ -91,8 +91,9 @@ func TestRolloutCompletes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// No instance of version 2 is ready yet: it is starting.
-	if s.Rollout.From != 1 || s.Rollout.To != 2 || s.Rollout.Phase != RolloutProgressing || s.State != StateStarting || s.Rollout.Updated != 0 {
+	// No instance of version 2 is ready yet; those of version 1 serve: it
+	// runs.
+	if s.Rollout.From != 1 || s.Rollout.To != 2 || s.Rollout.Phase != RolloutProgressing || s.State != StateRunning || s.Rollout.Updated != 0 {
 		t.Errorf("after deploy: %+v", s)
 	}
 	r.clock.advance(10 * time.Second)
@@ -180,8 +181,16 @@ func TestRolloutRevertsOnTheDeadline(t *testing.T) {
 	if _, err := r.f.Deploy(ctx, "tick", 2); err != nil {
 		t.Fatal(err)
 	}
-	if s := r.summary("tick"); s.Rollout.Active() || s.Version != 2 {
+	// A deploy while stopped changes the deployed version only; the
+	// rollout of version 2 comes at Play, from version 1, which ran last.
+	if s := r.summary("tick"); s.Rollout.Phase != RolloutReverted || s.Version != 2 {
 		t.Errorf("a deploy while stopped: %+v", s)
+	}
+	if _, err := r.f.Play(ctx, "tick"); err != nil {
+		t.Fatal(err)
+	}
+	if ro := r.summary("tick").Rollout; ro.Phase != RolloutProgressing || ro.From != 1 || ro.To != 2 || !ro.StartedAt.Equal(r.clock.Now()) {
+		t.Errorf("the rollout at Play: %+v", ro)
 	}
 }
 

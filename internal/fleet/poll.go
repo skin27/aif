@@ -183,7 +183,15 @@ func (f *Fleet) count(e *entry, in *instance, status runtime.Status, now time.Ti
 	in.probe.ready, in.probe.stopping = status.Ready, status.Stopping
 	if status.Ready {
 		in.probe.wasReady = true
-		e.ran, e.failure = true, ""
+		// The deployed version runs, or the version a rollout replaces
+		// still serves; an old one that is about to stop says nothing of
+		// the deployed version.
+		if in.orch.Version == e.in.Version || e.replacing(in.orch.Version) {
+			e.ran, e.failure = true, ""
+		}
+		if in.orch.Version == e.in.Version {
+			e.readyVersion = in.orch.Version
+		}
 	}
 	in.flows = make(map[string]runtime.Flow, len(status.Flows))
 	for _, fl := range status.Flows {

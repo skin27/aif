@@ -184,7 +184,8 @@ func (f *Fleet) scale(ctx context.Context, id string, replicas int, expect *Expe
 
 // SetBounds sets the bounds within which an integration may be scaled, and
 // brings its replicas within them. Bounds that are not 1 <= min <= max wrap
-// ErrInvalidBounds; a maximum above 1 for a singleton is a *SingletonError.
+// ErrInvalidBounds. A singleton runs 1 to 1: other bounds are a
+// *SingletonError, and 1 to 1 changes nothing that is stored.
 func (f *Fleet) SetBounds(ctx context.Context, id string, minReplicas, maxReplicas int) (Summary, error) {
 	if minReplicas < 1 || maxReplicas < minReplicas {
 		return Summary{}, fmt.Errorf("%d to %d: %w", minReplicas, maxReplicas, ErrInvalidBounds)
@@ -198,9 +199,15 @@ func (f *Fleet) SetBounds(ctx context.Context, id string, minReplicas, maxReplic
 		f.mu.Unlock()
 		return Summary{}, fmt.Errorf("integration %q: %w", id, ErrNotFound)
 	}
-	if s := e.scalingOf(e.in.Version); s.Class == ClassSingleton && maxReplicas > 1 {
+	// A singleton's bounds are 1 to 1, whatever is stored: the bounds kept
+	// for a later version that scales are not touched.
+	if s := e.scalingOf(e.in.Version); s.Class == ClassSingleton {
+		summary := e.summary
 		f.mu.Unlock()
-		return Summary{}, &SingletonError{Integration: id, Reason: s.Reason}
+		if maxReplicas > 1 {
+			return Summary{}, &SingletonError{Integration: id, Reason: s.Reason}
+		}
+		return summary, nil
 	}
 	before := e.replicas()
 	replicas := min(max(e.in.Replicas, minReplicas), maxReplicas)

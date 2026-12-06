@@ -212,6 +212,45 @@ func (s *SQLite) Deploy(ctx context.Context, id string, number int, at time.Time
 	return nil
 }
 
+// DeployRollout implements Store.
+func (s *SQLite) DeployRollout(ctx context.Context, id string, number int, at time.Time, r *Rollout) (err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("deploy: begin: %w", err)
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback() // the first error is the one to report
+		}
+	}()
+	res, err := tx.ExecContext(ctx, `UPDATE integration SET version = ?, updated_at = ?
+		WHERE id = ? AND EXISTS (SELECT 1 FROM version WHERE integration_id = ? AND number = ?)`,
+		number, toMillis(at), id, id, number)
+	if err != nil {
+		return fmt.Errorf("deploy: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("deploy: %w", err)
+	}
+	if n == 0 {
+		return fmt.Errorf("version %d of integration %q: %w", number, id, ErrNotFound)
+	}
+	if r == nil {
+		r = &Rollout{}
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE integration
+		SET rollout_from = ?, rollout_to = ?, rollout_phase = ?, rollout_reason = ?, rollout_started_at = ?, rollout_ended_at = ?
+		WHERE id = ?`,
+		r.From, r.To, r.Phase, r.Reason, toMillis(r.StartedAt), toMillis(r.EndedAt), id); err != nil {
+		return fmt.Errorf("deploy: rollout: %w", err)
+	}
+	if err = tx.Commit(); err != nil {
+		return fmt.Errorf("deploy: commit: %w", err)
+	}
+	return nil
+}
+
 // VersionEntries implements Store.
 func (s *SQLite) VersionEntries(ctx context.Context) ([]VersionEntries, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT integration_id, number, entry_flows, counts_all, scaling, scaling_reason FROM version

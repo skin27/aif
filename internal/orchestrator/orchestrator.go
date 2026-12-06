@@ -38,6 +38,15 @@ type Spec struct {
 	Singleton bool
 }
 
+// Restarting is implemented by an orchestrator that replaces the running
+// instances of an integration when it applies a spec though the spec did
+// not change, such as when its runtime image changed.
+type Restarting interface {
+	// Restarts says why applying spec now would replace the instances that
+	// run, or "" when it would not.
+	Restarts(spec Spec) string
+}
+
 // Limited is implemented by an orchestrator that runs at most a number of
 // instances of an integration, whatever Spec.Replicas asks.
 type Limited interface {

@@ -176,6 +176,10 @@ type Store interface {
 	// SetRollout records the last rollout of an integration; nil forgets it.
 	// It returns ErrNotFound for an unknown id.
 	SetRollout(ctx context.Context, id string, r *Rollout) error
+	// DeployRollout makes a version the deployed one and records the
+	// rollout of the integration, in one transaction. It returns ErrNotFound
+	// for an unknown integration or version.
+	DeployRollout(ctx context.Context, id string, number int, at time.Time, r *Rollout) error
 	// Source returns the DIL document of a version, or ErrNotFound.
 	Source(ctx context.Context, id string, version int) (string, error)
 

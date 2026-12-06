@@ -78,11 +78,14 @@ type observation struct {
 // deriveState is the table of IntegrationState in api/openapi.yaml. The
 // reason is empty unless the state is degraded or failed.
 //
-// Instances being removed (of another version than the deployed one, or
-// stopping) do not count. Of the others, one that is starting is no fault:
-// while the integration scales up or rolls out it runs with fewer ready
-// instances than it should. A fault is an instance that exited, does not
-// answer, or was ready and is not.
+// An instance that stops is being removed and does not count. A ready
+// instance serves: of the deployed version, or of the version a rollout
+// replaces one at a time (an instance of another version that is about to
+// be replaced reads unready, not ready). Faults are looked for in the
+// instances of the deployed version only, and one that is starting is no
+// fault: while the integration scales up or rolls out it runs with fewer
+// ready instances than it should. A fault is an instance that exited, does
+// not answer, or was ready and is not.
 func deriveState(o observation) (State, string) {
 	if o.Desired != store.DesiredRunning {
 		if len(o.Instances) == 0 {
@@ -90,20 +93,21 @@ func deriveState(o observation) (State, string) {
 		}
 		return StateStopping, ""
 	}
-	ready, readyDeployed, counted := 0, 0, 0
+	ready, serving, counted := 0, 0, 0
 	var fault *Instance
 	for i, in := range o.Instances {
 		if in.State == InstanceReady {
 			ready++
+			if !in.removing {
+				serving++
+			}
 		}
 		if in.removing || in.Version != o.Deployed {
 			continue
 		}
 		counted++
 		switch in.State {
-		case InstanceReady:
-			readyDeployed++
-		case InstanceStarting:
+		case InstanceReady, InstanceStarting:
 		default:
 			if fault == nil {
 				fault = &o.Instances[i]
@@ -118,7 +122,7 @@ func deriveState(o observation) (State, string) {
 		return StateDegraded, faultReason(*fault, counted)
 	case o.FailedSource != "":
 		return StateDegraded, orchestrator.OneLine("the source of flow " + o.FailedSource + " failed")
-	case readyDeployed > 0:
+	case serving > 0:
 		return StateRunning, ""
 	case o.Ran && counted == 0 && ready == 0:
 		return StateDegraded, "no runtime instance runs"

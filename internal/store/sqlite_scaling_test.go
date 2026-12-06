@@ -33,6 +33,23 @@ func TestScalingAndRolloutsSurviveReopen(t *testing.T) {
 	if in.Replicas != 4 || in.MinReplicas != 2 || in.MaxReplicas != 8 || in.Rollout == nil || *in.Rollout != *r {
 		t.Errorf("integration = %+v, rollout %+v", in, in.Rollout)
 	}
+	// A deploy and its rollout go together.
+	if _, err := s.AddVersion(ctx, "orders", 1, NewVersion{Source: "v2"}); err != nil {
+		t.Fatal(err)
+	}
+	r2 := &Rollout{From: 1, To: 2, Phase: RolloutProgressing, StartedAt: t0}
+	if err := s.DeployRollout(ctx, "orders", 2, t0, r2); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ := s.Integrations(ctx); list[0].Version != 2 || list[0].Rollout == nil || *list[0].Rollout != *r2 {
+		t.Errorf("after DeployRollout: %+v, %+v", list[0], list[0].Rollout)
+	}
+	if err := s.DeployRollout(ctx, "orders", 9, t0, nil); !errors.Is(err, ErrNotFound) {
+		t.Errorf("DeployRollout of a version that does not exist: %v", err)
+	}
+	if list, _ := s.Integrations(ctx); list[0].Version != 2 || list[0].Rollout == nil {
+		t.Errorf("a failed DeployRollout changed something: %+v", list[0])
+	}
 	if err := s.SetRollout(ctx, "orders", nil); err != nil {
 		t.Fatal(err)
 	}

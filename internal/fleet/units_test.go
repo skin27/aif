@@ -95,8 +95,14 @@ func TestDeriveState(t *testing.T) {
 		{"scaling down: the one removed does not answer", observation{Desired: store.DesiredRunning, Ran: true, Instances: []Instance{
 			{ID: "a-0", State: InstanceReady}, {ID: "a-1", State: InstanceUnready, Reason: "the runtime is stopping", removing: true},
 		}}, StateRunning, ""},
-		{"rolling out: only the old version is ready", observation{Desired: store.DesiredRunning, Deployed: 2, Instances: []Instance{
+		{"rolling out: only the replaced version is ready, and serves", observation{Desired: store.DesiredRunning, Deployed: 2, Instances: []Instance{
 			{ID: "a-0", Version: 1, State: InstanceReady}, {ID: "a-1", Version: 2, State: InstanceStarting},
+		}}, StateRunning, ""},
+		{"rolling out: the replaced one is removed", observation{Desired: store.DesiredRunning, Deployed: 2, Instances: []Instance{
+			{ID: "a-0", Version: 1, State: InstanceReady, removing: true}, {ID: "a-1", Version: 2, State: InstanceStarting},
+		}}, StateStarting, ""},
+		{"a singleton rolling out: the old one is about to stop", observation{Desired: store.DesiredRunning, Deployed: 2, Instances: []Instance{
+			{ID: "a-0", Version: 1, State: InstanceUnready, Reason: "the runtime runs version 1, not the deployed version"},
 		}}, StateStarting, ""},
 		{"rolling out: one of the new version ready", observation{Desired: store.DesiredRunning, Deployed: 2, Ran: true, Instances: []Instance{
 			{ID: "a-0", Version: 1, State: InstanceReady}, {ID: "a-1", Version: 2, State: InstanceReady}, {ID: "a-2", Version: 2, State: InstanceStarting},

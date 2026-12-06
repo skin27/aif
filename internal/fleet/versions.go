@@ -92,12 +92,13 @@ func (f *Fleet) DeployIf(ctx context.Context, id string, version int, expect *Ex
 		f.mu.Unlock()
 		return summary, nil
 	}
-	// While it runs, the deploy is a rollout that the fleet follows; while
-	// it is stopped, only the deployed version changes, and the last
-	// rollout is forgotten.
-	var rollout Rollout
+	// While it runs, the deploy is a rollout that the fleet follows, from
+	// the version that was ready last (a deploy during a rollout keeps the
+	// version that rollout would go back to). While it is stopped, only the
+	// deployed version changes; its rollout comes at the next Play.
+	rollout := e.rollout
 	if e.in.Desired == store.DesiredRunning {
-		rollout = Rollout{From: e.in.Version, To: version, Phase: RolloutProgressing, StartedAt: f.now()}
+		rollout = Rollout{From: e.fromVersion(), To: version, Phase: RolloutProgressing, StartedAt: f.now()}
 	}
 	f.mu.Unlock()
 
