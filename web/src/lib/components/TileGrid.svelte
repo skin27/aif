@@ -68,9 +68,14 @@
 				series={stats.get(summary.id)}
 				pending={fleet.pending(summary.id)}
 				problem={fleet.problem(summary.id)}
+				wanted={fleet.wanted(summary.id)}
+				scaleTarget={fleet.scaleTarget(summary.id)}
+				scaleProblem={fleet.scaleProblem(summary.id)}
 				onplay={() => fleet.play(summary.id)}
 				onstop={() => fleet.stop(summary.id)}
 				ondismiss={() => fleet.dismissProblem(summary.id)}
+				onscale={(replicas) => fleet.scale(summary.id, replicas)}
+				ondismissscale={() => fleet.dismissScaleProblem(summary.id)}
 			/>
 		</li>
 	{/each}

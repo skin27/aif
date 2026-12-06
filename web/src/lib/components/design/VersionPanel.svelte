@@ -1,9 +1,17 @@
 <script lang="ts">
 	import type { Problem, Revision } from '#lib/api/types.ts';
-	import { formatClock } from '#lib/format.ts';
+	import { formatClock, formatWhen } from '#lib/format.ts';
 	import { getDesign, getFleet } from '#lib/stores/context.ts';
 	import { tick } from 'svelte';
 	import { describeProblem } from '#lib/problem.ts';
+	import {
+		ROLLOUT_PHASE_LABEL,
+		newest,
+		progressSentence,
+		rolloutOf,
+		rolloutProgress,
+		scalingOf
+	} from '#lib/scaling.ts';
 	import Confirm from './Confirm.svelte';
 	import DiagnosticList from './DiagnosticList.svelte';
 	import DiffView from './DiffView.svelte';
@@ -16,7 +24,13 @@
 	const integration = $derived(design.integration);
 	const versions = $derived(integration.versions);
 	const draft = $derived(design.draft.draft);
-	const running = $derived((fleet.get(integration.id)?.desiredState ?? integration.detail?.desiredState) === 'running');
+	const summary = $derived(newest(fleet.get(integration.id), integration.detail));
+	const running = $derived(summary?.desiredState === 'running');
+	const scaling = $derived(scalingOf(summary));
+
+	// The rollout under way, or the last one, whatever its phase, until the next deploy.
+	const rollout = $derived(rolloutOf(summary));
+	const progress = $derived(rolloutProgress(rollout, summary?.replicas));
 
 	const revisions = $derived<Revision[]>([...(draft ? ['draft'] : []), ...versions.map((v) => String(v.number))]);
 
@@ -54,6 +68,48 @@
 		return `${date.toISOString().slice(0, 10)} ${formatClock(date)}`;
 	}
 </script>
+
+{#if rollout}
+	<section class="rollout" aria-labelledby="rollout-title" data-testid="rollout" data-phase={rollout.phase}>
+		<h3 id="rollout-title">{rollout.phase === 'progressing' ? 'Rollout under way' : 'Last rollout'}</h3>
+		<dl class="rollout-facts">
+			<div>
+				<dt>Phase</dt>
+				<dd data-testid="rollout-phase">{ROLLOUT_PHASE_LABEL[rollout.phase]}</dd>
+			</div>
+			<div>
+				<dt>Versions</dt>
+				<dd data-testid="rollout-versions">
+					{rollout.fromVersion !== undefined ? `v${rollout.fromVersion}` : 'nothing'}
+					<span aria-hidden="true">→</span><span class="sr-only">to</span>
+					v{rollout.toVersion}
+				</dd>
+			</div>
+			<div>
+				<dt>Started</dt>
+				<dd><time datetime={rollout.startedAt}>{formatWhen(new Date(rollout.startedAt))}</time></dd>
+			</div>
+			{#if rollout.endedAt}
+				<div>
+					<dt>Ended</dt>
+					<dd data-testid="rollout-ended"><time datetime={rollout.endedAt}>{formatWhen(new Date(rollout.endedAt))}</time></dd>
+				</div>
+			{/if}
+		</dl>
+		{#if progress}
+			<p class="rolling" data-testid="rollout-progress-text">{progressSentence(progress)}</p>
+		{/if}
+		{#if rollout.reason}
+			<!-- It may quote a runtime's error: text, never markup. -->
+			<p class="error" data-testid="rollout-why">{rollout.reason}</p>
+		{/if}
+		{#if rollout.phase === 'reverted'}
+			<p class="note">The Factory deployed v{rollout.fromVersion ?? '?'} again. This stays here until the next deploy.</p>
+		{:else if rollout.phase === 'failed'}
+			<p class="note">There was no version to go back to. This stays here until the next deploy.</p>
+		{/if}
+	</section>
+{/if}
 
 <section aria-labelledby="versions-title">
 	<h3 id="versions-title">Versions</h3>
@@ -137,8 +193,17 @@
 	onconfirm={deploy}
 	testid="confirm-deploy-version"
 >
-	{#if running}
-		<p>The running runtime is replaced: the old one drains and stops, and the new one starts with version {asked}. Counts are kept.</p>
+	{#if running && scaling?.class === 'scalable'}
+		<p>
+			The instances are replaced one at a time with version {asked}: a new one starts, and once it is ready an old one
+			drains and stops. If version {asked} is not ready in time, the Factory deploys the version before it again. Counts are
+			kept.
+		</p>
+	{:else if running}
+		<p>
+			The running instance is replaced: the old one drains and stops, and the new one starts with version {asked}. If it is
+			not ready in time, the Factory deploys the version before it again. Counts are kept.
+		</p>
 	{:else}
 		<p>The integration is stopped: only the deployed version changes.</p>
 	{/if}
@@ -225,6 +290,48 @@
 
 	.diff {
 		margin-top: 18px;
+	}
+
+	.rollout {
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+		margin-bottom: 16px;
+		padding-bottom: 12px;
+		border-bottom: 1px solid var(--line);
+	}
+
+	.rollout h3 {
+		margin: 0;
+	}
+
+	.rollout-facts {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(6.5rem, 1fr));
+		gap: 4px 12px;
+	}
+
+	.rollout-facts dt {
+		font-size: 0.68rem;
+		letter-spacing: 0.04em;
+		text-transform: uppercase;
+		color: var(--ink-2);
+	}
+
+	.rollout-facts dd {
+		margin: 0;
+		font-size: 0.84rem;
+		font-variant-numeric: tabular-nums;
+	}
+
+	.rolling {
+		padding: 3px 8px;
+		font-size: 0.84rem;
+		border-left: 2px dashed var(--series);
+	}
+
+	.error {
+		overflow-wrap: anywhere;
 	}
 
 	.pick {

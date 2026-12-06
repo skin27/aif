@@ -29,6 +29,7 @@
 	import DiffLines from '#lib/components/design/DiffLines.svelte';
 	import StateBadge from '#lib/components/StateBadge.svelte';
 	import { describeProblem } from '#lib/problem.ts';
+	import { scaleFacts } from '#lib/scaling.ts';
 	import { STATE_LABEL } from '#lib/states.ts';
 	import { getChanges, getFleet } from '#lib/stores/context.ts';
 
@@ -58,6 +59,8 @@
 	const capabilities = $derived(markCapabilities(review.capabilities, review.capabilitiesAdded));
 	const failures = $derived((review.tests?.results ?? []).filter((result) => !result.passed));
 	const target = $derived(change.kind === 'play' ? 'running' : change.kind === 'stop' ? 'stopped' : undefined);
+	// For a scale: the replicas from and to, and the class and bounds, as the Factory reviewed them.
+	const scale = $derived(change.kind === 'scale' ? scaleFacts(change) : undefined);
 
 	let rejecting = $state(false);
 	let reason = $state('');
@@ -159,7 +162,10 @@
 			<dd data-testid="card-state">
 				{#if summary}
 					<StateBadge state={summary.state} still />
-					<span class="muted">{name}, v{summary.version} deployed</span>
+					<span class="muted">
+						{name}, v{summary.version} deployed{#if scale}{#if summary.desiredState === 'running'}, {summary.replicas.ready} of {summary.replicas.desired}
+								ready{/if}{#if scale.from !== undefined}, {scale.from} {scale.from === 1 ? 'instance' : 'instances'} wanted{/if}{/if}
+					</span>
 				{:else}
 					<StateBadge state={review.state} still />
 					<span class="muted">{name}, when it was proposed</span>
@@ -188,7 +194,38 @@
 				</dd>
 			</div>
 		{/if}
+		{#if scale}
+			<div>
+				<dt>Instances</dt>
+				<dd data-testid="card-replicas">
+					{scale.from ?? '?'}
+					<span aria-hidden="true">→</span><span class="sr-only">to</span>
+					{scale.to ?? '?'}
+				</dd>
+			</div>
+			<div>
+				<dt>Scaling</dt>
+				<dd data-testid="card-scaling">
+					{#if scale.scaling}
+						{scale.scaling.class === 'singleton' ? 'Singleton' : 'Scalable'},
+						{scale.scaling.minReplicas} to {scale.scaling.maxReplicas}
+					{:else}
+						<span class="absent">Not in the review</span>
+					{/if}
+				</dd>
+			</div>
+		{/if}
 	</dl>
+
+	{#if scale?.singleton}
+		<!-- Said plainly: the reason names a flow and a step of the document, as text. -->
+		<p class="plain" data-testid="card-singleton">{scale.singleton}</p>
+	{/if}
+	{#if scale?.outside}
+		<p class="plain" data-testid="card-outside">
+			{scale.to} is outside the bounds shown ({scale.scaling?.minReplicas} to {scale.scaling?.maxReplicas}): the Factory would refuse it.
+		</p>
+	{/if}
 
 	{#if change.rationale}
 		<figure class="rationale">
@@ -584,6 +621,14 @@
 
 	.absent {
 		font-weight: 600;
+	}
+
+	.plain {
+		padding: 4px 8px;
+		font-weight: 600;
+		overflow-wrap: anywhere;
+		background: var(--warn-wash);
+		border-left: 2px solid var(--warn);
 	}
 
 	.changed {

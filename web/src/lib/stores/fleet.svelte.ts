@@ -10,7 +10,10 @@
 // when it drops.
 //
 // It also owns what hangs on a tile between a click and the stream's answer:
-// the pending Play or Stop, and the problem of a call that failed.
+// the pending Play or Stop, and the problem of a call that failed; since
+// slice 4 also the number of instances asked for that the stream has not
+// confirmed yet (`replicas.wanted`, running or stopped), and why the last
+// scale did not work.
 //
 // The stream carries more than the fleet (`change.updated` since slice 3).
 // The store owns the stream, not those events: another store subscribes to
@@ -24,6 +27,7 @@ import type {
 	IntegrationSummary,
 	Problem
 } from '../api/types.ts';
+import { wantedOf } from '../scaling.ts';
 
 /**
  * `connecting`: the first connection is being made.
@@ -56,8 +60,8 @@ export interface FleetStoreOptions {
 	url?: string;
 	/** Makes the stream. The default is the browser's `EventSource`. */
 	eventSource?: (url: string) => FleetEventSource;
-	/** Play and Stop. Without it the store only listens. */
-	api?: Pick<Api, 'play' | 'stop'>;
+	/** Play and Stop, and scale. Without it the store only listens. */
+	api?: Pick<Api, 'play' | 'stop'> & Partial<Pick<Api, 'scale'>>;
 	/** The clock, for tests. */
 	now?: () => Date;
 	/** The first and the longest wait before the store opens a stream again, in milliseconds. */
@@ -105,13 +109,19 @@ export class FleetStore {
 	#byId = $state.raw<ReadonlyMap<string, IntegrationSummary>>(new Map());
 	#pending = $state.raw<ReadonlyMap<string, FleetCommand>>(new Map());
 	#problems = $state.raw<ReadonlyMap<string, CommandProblem>>(new Map());
+	/** The number of instances asked for, until the stream shows it. */
+	#scaleTargets = $state.raw<ReadonlyMap<string, number>>(new Map());
+	#scaleProblems = $state.raw<ReadonlyMap<string, Problem>>(new Map());
+	/** Integrations whose scale call is on its way: the stream may still show the number before it. */
+	readonly #scaleSending = new Set<string>();
+	#scaleTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 	/** Every integration, sorted by name. */
 	readonly integrations: IntegrationSummary[] = $derived([...this.#byId.values()].sort(compare));
 
 	readonly #url: string;
 	readonly #open: (url: string) => FleetEventSource;
-	readonly #api?: Pick<Api, 'play' | 'stop'>;
+	readonly #api?: Pick<Api, 'play' | 'stop'> & Partial<Pick<Api, 'scale'>>;
 	readonly #now: () => Date;
 	readonly #retry: { first: number; longest: number };
 	readonly #confirmWithin: number;
@@ -154,6 +164,21 @@ export class FleetStore {
 		return this.#problems.get(id);
 	}
 
+	/** The number of instances asked for that the stream has not shown yet. */
+	scaleTarget(id: string): number | undefined {
+		return this.#scaleTargets.get(id);
+	}
+
+	/** Why the last scale of this integration did not work: the Factory's problem, detail and code included. */
+	scaleProblem(id: string): Problem | undefined {
+		return this.#scaleProblems.get(id);
+	}
+
+	/** How many instances the integration runs when it runs, as the Factory says (`replicas.wanted`). */
+	wanted(id: string): number | undefined {
+		return wantedOf(this.#byId.get(id));
+	}
+
 	/** Opens the stream. Calling it again while it is open does nothing. */
 	connect(): void {
 		if (this.#started) return;
@@ -170,6 +195,8 @@ export class FleetStore {
 		this.#watchdog = undefined;
 		for (const timer of this.#confirmTimers.values()) clearTimeout(timer);
 		this.#confirmTimers.clear();
+		for (const timer of this.#scaleTimers.values()) clearTimeout(timer);
+		this.#scaleTimers.clear();
 		this.#source?.close();
 		this.#source = undefined;
 		this.#synced = false;
@@ -181,6 +208,51 @@ export class FleetStore {
 
 	stop(id: string): Promise<void> {
 		return this.#command(id, 'stop');
+	}
+
+	/**
+	 * Asks for `replicas` instances. The number shows at once as the target;
+	 * asked again before the answer, only the last number is sent next, so
+	 * that a few quick presses make two calls, not one each. The target stays
+	 * until the stream shows it as `replicas.wanted`, running or stopped. A
+	 * refusal is kept with its code, field and detail.
+	 */
+	async scale(id: string, replicas: number): Promise<void> {
+		const api = this.#api;
+		if (!api?.scale) return;
+		this.dismissScaleProblem(id);
+		this.#setScaleTarget(id, replicas);
+		if (this.#scaleSending.has(id)) return;
+		this.#scaleSending.add(id);
+		clearTimeout(this.#scaleTimers.get(id));
+		this.#scaleTimers.delete(id);
+		try {
+			for (;;) {
+				const sent = this.#scaleTargets.get(id);
+				if (sent === undefined) return;
+				try {
+					await api.scale(id, { replicas: sent });
+				} catch (error) {
+					const problem: Problem =
+						error instanceof ApiError ? error.problem : { title: 'The request failed', status: 0, detail: String(error) };
+					this.#setScaleTarget(id, undefined);
+					this.#scaleProblems = new Map(this.#scaleProblems).set(id, problem);
+					return;
+				}
+				if (this.#scaleTargets.get(id) === sent) break;
+			}
+		} finally {
+			this.#scaleSending.delete(id);
+		}
+		this.#settle();
+		this.#awaitScale(id);
+	}
+
+	dismissScaleProblem(id: string): void {
+		if (!this.#scaleProblems.has(id)) return;
+		const next = new Map(this.#scaleProblems);
+		next.delete(id);
+		this.#scaleProblems = next;
 	}
 
 	/**
@@ -341,6 +413,7 @@ export class FleetStore {
 
 	/** Ends every pending command that the tiles now confirm, or whose integration is gone. */
 	#settle(): void {
+		this.#settleScale();
 		if (this.#pending.size === 0) return;
 		let next: Map<string, FleetCommand> | undefined;
 		for (const [id, command] of this.#pending) {
@@ -375,6 +448,47 @@ export class FleetStore {
 				});
 			}, this.#confirmWithin)
 		);
+	}
+
+	/** Ends every scale target the stream now shows as `replicas.wanted`, or whose integration is gone. */
+	#settleScale(): void {
+		if (this.#scaleTargets.size === 0) return;
+		let next: Map<string, number> | undefined;
+		for (const [id, target] of this.#scaleTargets) {
+			if (this.#scaleSending.has(id)) continue;
+			const summary = this.#byId.get(id);
+			if (summary && wantedOf(summary) !== target) continue;
+			next ??= new Map(this.#scaleTargets);
+			next.delete(id);
+			clearTimeout(this.#scaleTimers.get(id));
+			this.#scaleTimers.delete(id);
+		}
+		if (next) this.#scaleTargets = next;
+	}
+
+	/** A target the stream never shows does not stay for ever: the summary is the truth then. */
+	#awaitScale(id: string): void {
+		if (!this.#scaleTargets.has(id)) return;
+		clearTimeout(this.#scaleTimers.get(id));
+		this.#scaleTimers.set(
+			id,
+			setTimeout(() => {
+				this.#scaleTimers.delete(id);
+				if (this.#scaleSending.has(id) || !this.#scaleTargets.has(id)) return;
+				if (this.connection !== 'live') {
+					this.#awaitScale(id);
+					return;
+				}
+				this.#setScaleTarget(id, undefined);
+			}, this.#confirmWithin)
+		);
+	}
+
+	#setScaleTarget(id: string, replicas: number | undefined): void {
+		const next = new Map(this.#scaleTargets);
+		if (replicas === undefined) next.delete(id);
+		else next.set(id, replicas);
+		this.#scaleTargets = next;
 	}
 
 	#setPending(id: string, command: FleetCommand | undefined): void {

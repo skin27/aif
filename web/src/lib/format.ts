@@ -58,6 +58,13 @@ export function formatMinute(date: Date): string {
 	return minuteClock.format(date);
 }
 
+/** `2026-12-06 14:32:07`, in the time zone of the viewer; the clock alone on the day it is now. */
+export function formatWhen(date: Date, now: Date = new Date()): string {
+	const day = (value: Date) =>
+		`${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`;
+	return day(date) === day(now) ? formatClock(date) : `${day(date)} ${formatClock(date)}`;
+}
+
 /** How long ago, in words short enough for a banner: `moments ago`, `40 s ago`, `3 min ago`, `2 h ago`. */
 export function formatAge(milliseconds: number): string {
 	const seconds = Math.max(0, Math.floor(milliseconds / 1000));

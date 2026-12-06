@@ -96,6 +96,44 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/integrations/{id}/scale": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IntegrationId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Sets how many instances of the integration should run. While it runs, instances are added or removed now; while it is stopped, the number is used at the next Play. The number must be within the integration's `scaling` bounds (400 with `code: out-of-bounds` otherwise); a `singleton` integration cannot run more than one (409 with `code: singleton`, whose `detail` names the source that makes it one). Scaling to the number it already has changes nothing. */
+        post: operations["scaleIntegration"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integrations/{id}/scaling": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IntegrationId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /** Sets the bounds within which the integration may be scaled. For a `singleton`, `maxReplicas` above 1 is refused (409, `code: singleton`). When the replicas it should run fall outside the new bounds, they are brought within them. */
+        put: operations["setScaling"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/integrations/{id}/stats": {
         parameters: {
             query?: {
@@ -229,7 +267,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Makes a version the deployed one. It is validated again first. When the integration runs, its runtime is replaced: the old one drains and stops, the new one starts, and the state reads `starting` until it is ready (`failed` with the reason when it does not start; deploy another version to go back). When it is stopped, only the deployed version changes. Deploying the version that is deployed changes nothing. Counts are kept across versions. */
+        /** Makes a version the deployed one. It is validated again first. When the integration runs, its instances are replaced as its `scaling` class says (a singleton: the old one drains and stops, then the new one starts; a scalable one: one instance at a time), and the summary carries a `rollout`. When the new version does not become ready within the rollout deadline, the Factory deploys the version before it again (`rollout.phase: reverted`, with the reason). When it is stopped, only the deployed version changes. Deploying the version that is deployed changes nothing. Counts are kept across versions. */
         post: operations["deployVersion"];
         delete?: never;
         options?: never;
@@ -514,11 +552,13 @@ export interface components {
             title: string;
             status: number;
             detail?: string;
+            /** @description The name of the request's field the problem is about, when one is (such as `maxReplicas`). */
+            field?: string;
             /**
-             * @description A stable word for the cases a client tells apart, where one status has several meanings; absent elsewhere. `no-draft`: the 404 of a draft operation on an integration that exists but has no draft. `stale-base`: the 409 of a save whose draft is not based on the latest version. `no-change`: the 409 of a save whose draft does not differ from its base. `invalid-document`: every 422 that refuses a document (with `diagnostics`). `workbench-unavailable`: a 503 because the workbench cannot be reached. `workbench-timeout`: a 503 because the workbench did not answer in time (a large document; trying again later may work).
+             * @description A stable word for the cases a client tells apart, where one status has several meanings; absent elsewhere. `no-draft`: the 404 of a draft operation on an integration that exists but has no draft. `stale-base`: the 409 of a save whose draft is not based on the latest version. `no-change`: the 409 of a save whose draft does not differ from its base. `invalid-document`: every 422 that refuses a document (with `diagnostics`). `workbench-unavailable`: a 503 because the workbench cannot be reached. `workbench-timeout`: a 503 because the workbench did not answer in time (a large document; trying again later may work). `singleton`: a 409 because the integration may run only one instance. `out-of-bounds`: a 400 because a number of replicas is outside the scaling bounds.
              * @enum {string}
              */
-            code?: "no-draft" | "stale-base" | "no-change" | "invalid-document" | "workbench-unavailable" | "workbench-timeout";
+            code?: "no-draft" | "stale-base" | "no-change" | "invalid-document" | "workbench-unavailable" | "workbench-timeout" | "singleton" | "out-of-bounds";
             /** @description Only on a 422 that refuses a document; at most 200. */
             diagnostics?: components["schemas"]["Diagnostic"][];
         };
@@ -527,9 +567,9 @@ export interface components {
         /**
          * @description What is observed, against what is desired.
          *     `stopped`: desired stopped and no runtime runs.
-         *     `starting`: desired running; a runtime was started and is not ready yet.
-         *     `running`: desired running and every runtime instance is ready.
-         *     `degraded`: desired running and it ran, but now an instance does not answer, is not ready, or a flow's source failed. `reason` says which.
+         *     `starting`: desired running; no instance of the deployed version is ready yet.
+         *     `running`: desired running, at least one instance is ready, and none of the instances that should run has failed or stopped answering. While it scales up or rolls out, `replicas.ready` can be below `replicas.desired` and the state is still `running`; instances being removed do not count.
+         *     `degraded`: desired running and it ran, but now an instance that was ready does not answer, is not ready, or a flow's source failed. `reason` says which.
          *     `failed`: desired running and the runtime exited or could not be started. `reason` says why. The Factory starts it again with a backoff; the state stays `failed` until an instance is ready.
          *     `stopping`: desired stopped and the runtime still drains.
          * @enum {string}
@@ -553,9 +593,11 @@ export interface components {
             inFlight: number;
         };
         Replicas: {
-            /** @description 0 when the desired state is stopped. */
+            /** @description How many instances should run now; 0 when the desired state is stopped. */
             desired: number;
             ready: number;
+            /** @description How many instances run when it runs, kept across Stop and Play; what `scale` sets. */
+            wanted: number;
         };
         /** @description What a tile shows. */
         IntegrationSummary: {
@@ -572,6 +614,9 @@ export interface components {
             /** @description Whether the integration has a draft. */
             hasDraft: boolean;
             replicas: components["schemas"]["Replicas"];
+            scaling: components["schemas"]["Scaling"];
+            /** @description The current rollout or, once it ended, the last one, whatever its phase, until the next deploy replaces it. Absent only when no version was ever deployed while the integration ran. */
+            rollout?: components["schemas"]["Rollout"];
             counters: components["schemas"]["Counters"];
             /**
              * Format: date-time
@@ -613,9 +658,14 @@ export interface components {
         };
         /** @enum {string} */
         InstanceState: "starting" | "ready" | "unready" | "unreachable" | "exited";
-        /** @description One runtime process (later: one pod) of the integration. */
+        /** @description One runtime instance of the integration: a process with the process orchestrator, a pod in Kubernetes. */
         Instance: {
+            /** @description Stable for the life of the instance; a pod's name in Kubernetes. */
             id: string;
+            /** @description The version this instance runs; during a rollout, instances of two versions can be listed. */
+            version?: number;
+            /** @description Where it runs, when the orchestrator knows (a Kubernetes node). */
+            node?: string;
             state: components["schemas"]["InstanceState"];
             /** Format: date-time */
             startedAt?: string;
@@ -1078,7 +1128,7 @@ export interface components {
             outputTokens: number;
         };
         /** @enum {string} */
-        ChangeKind: "deploy" | "play" | "stop";
+        ChangeKind: "deploy" | "play" | "stop" | "scale";
         /**
          * @description `pending` waits for a human. `executed` was approved and done. `failed` was approved and could not be done (`outcome` says why). `rejected` was rejected. `stale` was not done because the integration moved on before a human decided (its deployed version or desired state is no longer what the change assumed).
          * @enum {string}
@@ -1106,7 +1156,7 @@ export interface components {
             failed: number;
             results: components["schemas"]["TestResult"][];
         };
-        /** @description What a human needs to decide, made by the Factory when the change is proposed, not by the assistant. For a deploy: the version it would replace and the one it would deploy, the diff between them (absent when nothing is deployed yet or both are equal), the validation and tests of the new version, its capabilities, and those it has that the deployed version does not. For play: the state now, the deployed version (`toVersion`), its validation, its capabilities, and those it has that the version which ran last does not (all of them when no version of the integration has run yet). For stop: the state now. `validation` and `tests` are absent when they could not be made (the workbench refused or did not answer); a client says so rather than showing nothing. In the list of change requests and in `change.updated`, `diff` is left out to keep them small: read the change request itself for it. */
+        /** @description What a human needs to decide, made by the Factory when the change is proposed, not by the assistant. For a deploy: the version it would replace and the one it would deploy, the diff between them (absent when nothing is deployed yet or both are equal), the validation and tests of the new version, its capabilities, and those it has that the deployed version does not. For play: the state now, the deployed version (`toVersion`), its validation, its capabilities, and those it has that the version which ran last does not (all of them when no version of the integration has run yet). For stop: the state now. For scale: the state now, the replicas from and to, and the integration's `scaling` (its class and bounds). `validation` and `tests` are absent when they could not be made (the workbench refused or did not answer); a client says so rather than showing nothing. In the list of change requests and in `change.updated`, `diff` is left out to keep them small: read the change request itself for it. */
         ChangeReview: {
             state: components["schemas"]["IntegrationState"];
             fromVersion?: number;
@@ -1116,6 +1166,9 @@ export interface components {
             tests?: components["schemas"]["TestReport"];
             capabilities: components["schemas"]["Capability"][];
             capabilitiesAdded: components["schemas"]["Capability"][];
+            fromReplicas?: number;
+            toReplicas?: number;
+            scaling?: components["schemas"]["Scaling"];
         };
         ChangeRequest: {
             id: string;
@@ -1123,6 +1176,8 @@ export interface components {
             kind: components["schemas"]["ChangeKind"];
             /** @description For `deploy`, the version to deploy. */
             version?: number;
+            /** @description For `scale`, the number of instances to run. */
+            replicas?: number;
             status: components["schemas"]["ChangeStatus"];
             /** @description One line, made by the Factory, such as "Deploy orders v3 (replaces v2)". */
             title: string;
@@ -1148,6 +1203,44 @@ export interface components {
         };
         RejectChange: {
             reason?: string;
+        };
+        /** @description How the integration may be scaled. Its class follows from the deployed version: `singleton` when a flow's source fires or polls by itself (`timer`, `quartz`, `repeater`, `counter`, `file`, `ftp`, `ftps`, `sftp`, `smb`, `imaps`, `googledrive`), since two instances would each fire or poll; `scalable` otherwise. A singleton is replaced on a deploy by stopping the old instance before the new one starts; a scalable integration is rolled one instance at a time. */
+        Scaling: {
+            /** @enum {string} */
+            class: "singleton" | "scalable";
+            /** @description For a singleton, which flow and step make it one, such as "flow intake, source tick (timer)". */
+            reason?: string;
+            /** @description Default 1. */
+            minReplicas: number;
+            /** @description Default 1 for a singleton, 5 for a scalable integration. */
+            maxReplicas: number;
+        };
+        /** @description A deploy as it reaches the instances. `progressing`: instances of the new version are starting or replacing those of the old one. `complete`: every instance runs the new version and is ready. `reverted`: the new version did not become ready within the rollout deadline (or its instances kept failing), and the Factory deployed `fromVersion` again; `reason` says why. `failed`: it did not complete and there was nothing to go back to (a first version). */
+        Rollout: {
+            fromVersion?: number;
+            toVersion: number;
+            /** @enum {string} */
+            phase: "progressing" | "complete" | "reverted" | "failed";
+            /** @description One line, for `reverted` and `failed`. Plain text; it may quote a runtime's error. */
+            reason?: string;
+            /** @description Instances that run `toVersion` now. */
+            updated?: number;
+            /** @description Of those, the ones that are ready. */
+            ready?: number;
+            /** Format: date-time */
+            startedAt: string;
+            /**
+             * Format: date-time
+             * @description When it completed, was reverted or failed; absent while progressing.
+             */
+            endedAt?: string;
+        };
+        ScaleRequest: {
+            replicas: number;
+        };
+        ScalingRequest: {
+            minReplicas: number;
+            maxReplicas: number;
         };
     };
     responses: {
@@ -1326,6 +1419,80 @@ export interface operations {
                 };
             };
             404: components["responses"]["Problem"];
+        };
+    };
+    scaleIntegration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IntegrationId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScaleRequest"];
+            };
+        };
+        responses: {
+            /** @description Accepted. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntegrationSummary"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            /** @description The integration is a singleton. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    setScaling: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["IntegrationId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScalingRequest"];
+            };
+        };
+        responses: {
+            /** @description The integration as it is now. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntegrationSummary"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            /** @description The integration is a singleton. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
         };
     };
     getIntegrationStats: {

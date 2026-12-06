@@ -12,7 +12,8 @@ import { ApiError, type Api } from '../api/client.ts';
 import type { IntegrationDetail, Problem, VersionDetail, VersionSummary } from '../api/types.ts';
 import { backoff } from '../problem.ts';
 
-type IntegrationApi = Pick<Api, 'getIntegration' | 'listVersions' | 'getVersion' | 'deploy'>;
+type IntegrationApi = Pick<Api, 'getIntegration' | 'listVersions' | 'getVersion' | 'deploy'> &
+	Partial<Pick<Api, 'setScaling'>>;
 
 export interface IntegrationStoreOptions {
 	/** The shortest time between two fetches of the detail, in milliseconds. */
@@ -45,6 +46,8 @@ export class IntegrationStore {
 	versionsProblem = $state.raw<Problem>();
 	/** The version a deploy is running for. */
 	deploying = $state<number>();
+	/** Whether new bounds of scaling are on their way. */
+	settingScaling = $state(false);
 
 	readonly #versions = new SvelteMap<number, VersionDetail>();
 	readonly #versionProblems = new SvelteMap<number, Problem>();
@@ -232,6 +235,29 @@ export class IntegrationStore {
 			return problemOf(error, 'The deploy failed');
 		} finally {
 			this.deploying = undefined;
+		}
+	}
+
+	/**
+	 * Sets the bounds of scaling. Answers the problem when it did not work,
+	 * with its code (`singleton`, `out-of-bounds`) and detail, so that the form
+	 * can say it at the field that caused it.
+	 */
+	async setScaling(minReplicas: number, maxReplicas: number): Promise<Problem | undefined> {
+		if (!this.#api.setScaling) return { title: 'Scaling cannot be set here', status: 0 };
+		if (this.settingScaling) return { title: 'New bounds are being set', status: 0 };
+		this.settingScaling = true;
+		try {
+			const answer = await this.#api.setScaling(this.id, { minReplicas, maxReplicas });
+			// The answer is the integration as it is now: taken at once, so that
+			// nothing shows the old bounds while the detail is read again.
+			if (this.detail && answer && typeof answer === 'object') this.detail = { ...this.detail, ...answer };
+			await this.#fetchDetail();
+			return undefined;
+		} catch (error) {
+			return problemOf(error, 'The bounds were not set');
+		} finally {
+			this.settingScaling = false;
 		}
 	}
 

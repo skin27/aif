@@ -584,11 +584,11 @@ test.describe('the keyboard', () => {
 		});
 	}
 
-	test('reaches the filter, the dock, then every tile\'s name and its Play or Stop, in that order', async ({ page }) => {
+	test('reaches the filter, the dock, then every tile\'s name, its Play or Stop and its instances, in that order', async ({ page }) => {
 		await openFleet(page);
 
 		const order: string[] = [];
-		for (let presses = 0; presses < 30; presses++) {
+		for (let presses = 0; presses < 40; presses++) {
 			const focused = await tab(page);
 			if (focused === 'body' || order.includes(focused)) break;
 			order.push(focused);
@@ -609,19 +609,25 @@ test.describe('the keyboard', () => {
 			'Conversations',
 			'Conversation',
 			'Message the assistant',
-			// The name opens the integration.
+			// The name opens the integration; the number of instances is one stop.
 			'EDI inbound',
 			'Stop EDI inbound',
+			'Instances of EDI inbound',
 			'Invoice export',
 			'Play Invoice export',
+			'Instances of Invoice export',
 			'Ledger sync',
 			'Stop Ledger sync',
+			'Instances of Ledger sync',
 			'Orders intake',
 			'Stop Orders intake',
+			'Instances of Orders intake',
 			'Pricing feed',
 			'Stop Pricing feed',
+			'Instances of Pricing feed',
 			'Ticker',
-			'Stop Ticker'
+			'Stop Ticker',
+			'Instances of Ticker'
 		]);
 	});
 

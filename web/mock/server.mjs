@@ -27,7 +27,8 @@
 //   POST   /__mock/stream                      {"up":false} drops the stream and refuses
 //                                              new ones; {"up":true} accepts them again
 //   POST   /__mock/fail-next                   {"status":503,"title":"...","detail":"...",
-//                                               "code":"...","diagnostics":[...],"route":"..."}
+//                                               "code":"...","field":"...","diagnostics":[...],
+//                                               "route":"..."}
 //                                              the next call of that route answers this
 //                                              Problem: `command` (Play or Stop, the
 //                                              default), `draft` (GET), `versions`,
@@ -38,6 +39,27 @@
 //
 // Slice 3: the assistant, conversations and change requests, with a scripted
 // assistant and its own hooks: see assistant.mjs.
+//
+// Slice 4: instances (as pods: an id, a version, a node, restarts), scaling
+// and rollouts. Each integration has a scaling class and bounds, and a number
+// of instances it runs when it runs (`replicas.wanted`), kept across Stop and
+// Play. The class follows the contract's rule from the deployed graph: a
+// source that fires or polls by itself makes a singleton, so every timer
+// integration is one, `orders` included. `pricing` receives over AS2 (an
+// `as2` source, as the cluster's acceptance test does): it scales. Every
+// tick moves the instances one step towards what is wanted: new ones start
+// and are ready after a moment, a few at a time; extra ones go one by one; a
+// deploy of a running integration rolls one instance at a time (a singleton:
+// the old one first), counting `updated` and `ready`. The summary keeps the
+// rollout, whatever its phase, until the next deploy. Hooks:
+//
+//   POST   /__mock/integrations/{id}/revert-next  {"reason":"...","afterMs":3000}
+//                                              the next deploy of it never becomes
+//                                              ready; after afterMs the mock deploys
+//                                              the version before it again and records
+//                                              the rollout `reverted` with the reason
+//
+// `fail-next` also takes the routes `scale` and `scaling`.
 
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -82,8 +104,12 @@ const REVISION = /^([1-9][0-9]*|draft)$/;
 const ID_PATTERN = /^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$/;
 const STATES = ['stopped', 'starting', 'running', 'degraded', 'failed', 'stopping'];
 const MAX_SOURCE_BYTES = 512 * 1024;
-const ROUTES = ['command', 'draft', 'versions', 'version', 'catalog', 'diff', 'deploy', 'save'];
+const ROUTES = ['command', 'draft', 'versions', 'version', 'catalog', 'diff', 'deploy', 'save', 'scale', 'scaling'];
 const MINUTE = 60_000;
+/** Sources that fire or poll by themselves: two instances would each do it. */
+const SELF_STARTING = new Set(['timer', 'quartz', 'repeater', 'counter', 'file', 'ftp', 'ftps', 'sftp', 'smb', 'imaps', 'googledrive']);
+const NODES = ['node-a', 'node-b', 'node-c'];
+const MOST_REPLICAS = 100;
 
 const CONTENT_TYPES = {
 	'.html': 'text/html; charset=utf-8',
@@ -124,7 +150,7 @@ function hash(text) {
 const SEED = [
 	{ id: 'ticker', name: 'Ticker', state: 'running', version: 1, rate: 1, steady: true, failShare: 0, busy: 0, processed: 1_284, failed: 0 },
 	{ id: 'orders', name: 'Orders intake', program: 'orders', state: 'running', version: 1, rate: 38, failShare: 0.004, busy: 12, processed: 1_284_530, failed: 4_912 },
-	{ id: 'pricing', name: 'Pricing feed', structured: true, state: 'running', version: 2, rate: 0.4, failShare: 0, busy: 1, processed: 8_412, failed: 3 },
+	{ id: 'pricing', name: 'Pricing feed', structured: true, listener: 'as2', replicas: 2, state: 'running', version: 2, rate: 0.4, failShare: 0, busy: 1, processed: 8_412, failed: 3 },
 	{ id: 'invoices', name: 'Invoice export', state: 'stopped', version: 3, rate: 6, failShare: 0.01, busy: 4, processed: 48_210, failed: 127 },
 	{
 		id: 'ledger-sync',
@@ -152,11 +178,24 @@ const SEED = [
 	}
 ];
 
+/** How a graph scales, by the contract's rule. */
+function scalingFor(graph) {
+	for (const flow of graph.flows) {
+		const source = flow.steps.find((step) => step.id === flow.source) ?? flow.steps.find((step) => step.kind === 'source');
+		const kind = source?.function ?? source?.uri?.split(':')[0];
+		if (source && SELF_STARTING.has(kind)) {
+			return { class: 'singleton', reason: `flow ${flow.id}, source ${source.id} (${kind})`, minReplicas: 1, maxReplicas: 1 };
+		}
+	}
+	return { class: 'scalable', minReplicas: 1, maxReplicas: 5 };
+}
+
 /**
- * @param {{ tickMs?: number, deltaMs?: number, pingMs?: number, transitionMs?: number, turnDelayMs?: number, staticDir?: string }} [options]
+ * @param {{ tickMs?: number, deltaMs?: number, pingMs?: number, transitionMs?: number, rolloutStepMs?: number, turnDelayMs?: number, staticDir?: string }} [options]
  *   How often the fleet moves, how often a delta goes out, after how much
- *   silence a ping goes out, how long Play and Stop take, the pause between
- *   the events of an assistant's turn, and where the built app is.
+ *   silence a ping goes out, how long Play and Stop take (and an instance to
+ *   start), how long a new instance of a rollout takes to be ready, the pause
+ *   between the events of an assistant's turn, and where the built app is.
  */
 export function createMock(options = {}) {
 	const tickMs = options.tickMs ?? 250;
@@ -165,6 +204,8 @@ export function createMock(options = {}) {
 	// Longer than a delta period, so that a state in between (starting,
 	// stopping) always goes out in a delta before the state it ends in.
 	const transitionMs = options.transitionMs ?? Math.round(deltaMs * 1.3);
+	// Slow enough that each step of a rollout can be seen on the page.
+	const rolloutStepMs = options.rolloutStepMs ?? 3000;
 	const staticDir = options.staticDir ? path.resolve(options.staticDir) : undefined;
 
 	/** @type {Map<string, any>} */
@@ -190,6 +231,9 @@ export function createMock(options = {}) {
 	function add(spec) {
 		const now = Date.now();
 		const running = spec.state === 'running' || spec.state === 'degraded' || spec.state === 'starting';
+		const versions = versionsFor(spec, now);
+		const deployed = versions.find((version) => version.number === (spec.version ?? 1)) ?? versions[versions.length - 1];
+		const scaling = scalingFor(deployed.graph);
 		const item = {
 			id: spec.id,
 			name: spec.name,
@@ -198,6 +242,8 @@ export function createMock(options = {}) {
 			reason: spec.reason,
 			version: spec.version ?? 1,
 			replicas: { desired: 0, ready: 0 },
+			scaling,
+			rollout: undefined,
 			counters: { processed: spec.processed ?? 0, failed: spec.failed ?? 0, inFlight: 0 },
 			lastProcessedAt: (spec.processed ?? 0) > 0 ? iso(now - (running ? 1000 : 3_600_000)) : undefined,
 			lastFailedAt: (spec.failed ?? 0) > 0 ? iso(now - 5 * MINUTE) : undefined,
@@ -210,18 +256,82 @@ export function createMock(options = {}) {
 			busy: spec.busy ?? 0,
 			carry: 0,
 			failCarry: 0,
-			restarts: spec.state === 'failed' ? 3 : 0,
-			startedAt: running ? iso(now - 2 * 3_600_000) : undefined,
+			/** How many instances it runs while running; kept across Stop and Play. */
+			want: Math.min(Math.max(Number.isInteger(spec.replicas) ? spec.replicas : 1, scaling.minReplicas), scaling.maxReplicas),
+			instances: [],
+			/** A state a test forced (or the seed): the instances stand still until Play, Stop, a deploy or another hook. */
+			forced: false,
+			/** Until when the instances of a stop drain. */
+			drainUntil: 0,
+			/** When the next extra instance may go. */
+			nextRemoveAt: 0,
+			/** The next deploy never becomes ready, and is reverted: { reason, afterMs }. */
+			revertNext: undefined,
+			/** The deploy under way that will be reverted. */
+			reverting: undefined,
+			seq: 0,
 			history: new Map(),
 			timer: undefined,
-			versions: versionsFor(spec, now),
+			versions,
 			draft: undefined,
 			notes: new Map()
 		};
-		settleReplicas(item);
+		force(item, spec.state, spec.reason, now - 2 * 3_600_000, spec.state === 'failed' ? 3 : 0);
 		seedHistory(item, now, spec.state);
 		fleet.set(item.id, item);
 		return item;
+	}
+
+	// --- instances ---------------------------------------------------------------
+
+	/** A new instance of `version`, ready at `readyAt` (as a pod: a name, a node). */
+	function spawn(item, version, state, readyAt, startedAt = Date.now()) {
+		item.seq += 1;
+		const suffix = (hash(`${item.id}:${item.seq}`) % 36 ** 5).toString(36).padStart(5, '0');
+		const instance = {
+			id: `${item.id}-v${version}-${suffix}`,
+			version,
+			node: NODES[(hash(item.id) + item.seq) % NODES.length],
+			state,
+			startedAt: iso(startedAt),
+			restarts: 0,
+			reason: undefined,
+			readyAt
+		};
+		item.instances.push(instance);
+		return instance;
+	}
+
+	function readyCount(item) {
+		return item.instances.filter((instance) => instance.state === 'ready').length;
+	}
+
+	/**
+	 * Puts an integration in a state as a test (or the seed) says, its
+	 * instances with it: that many of the deployed version, each in the
+	 * state that goes with it. Such a state stands still until Play, Stop, a
+	 * deploy or another hook; `running` and `stopped` move on as usual.
+	 */
+	function force(item, state, reason, startedAt = Date.now(), restarts = 0) {
+		item.state = state;
+		item.desiredState = state === 'stopped' || state === 'stopping' ? 'stopped' : 'running';
+		item.reason = typeof reason === 'string' ? reason.slice(0, 300) : undefined;
+		item.forced = state !== 'running' && state !== 'stopped';
+		if (state === 'stopped') {
+			item.instances = [];
+		} else {
+			item.instances = item.instances.filter((instance) => instance.version === item.version).slice(0, item.want);
+			while (item.instances.length < item.want) spawn(item, item.version, 'ready', 0, startedAt);
+			const instanceState = { running: 'ready', starting: 'starting', failed: 'exited', degraded: 'unready', stopping: 'unready' }[state];
+			for (const instance of item.instances) {
+				instance.state = instanceState;
+				instance.reason = state === 'stopping' ? 'Stopping: it drains its messages.' : state === 'running' || state === 'starting' ? undefined : item.reason;
+				if (state === 'failed') instance.restarts += restarts > 0 ? restarts : 1;
+				if (state === 'starting') instance.readyAt = Infinity;
+			}
+		}
+		if (state === 'stopping') item.drainUntil = Date.now() + transitionMs;
+		settleReplicas(item);
 	}
 
 	/**
@@ -237,7 +347,7 @@ export function createMock(options = {}) {
 			if (spec.program === 'orders') {
 				versions.push({ number, createdAt, author: 'human', source: ORDERS.source, canonical: ORDERS.canonical, graph: structuredClone(ORDERS.graph) });
 			} else {
-				const program = simpleProgram(spec.id, spec.name ?? spec.id, 1000 * number, spec.structured === true);
+				const program = simpleProgram(spec.id, spec.name ?? spec.id, 1000 * number, spec.structured === true, spec.listener);
 				versions.push({
 					number,
 					createdAt,
@@ -265,8 +375,9 @@ export function createMock(options = {}) {
 	}
 
 	function settleReplicas(item) {
-		item.replicas.desired = item.desiredState === 'running' ? 1 : 0;
-		item.replicas.ready = item.state === 'running' ? 1 : 0;
+		item.replicas.wanted = item.want;
+		item.replicas.desired = item.desiredState === 'running' ? item.want : 0;
+		item.replicas.ready = readyCount(item);
 		if (item.state !== 'degraded' && item.state !== 'failed') item.reason = undefined;
 		if (item.state === 'stopped' || item.state === 'failed') item.counters.inFlight = 0;
 	}
@@ -334,9 +445,11 @@ export function createMock(options = {}) {
 			latestVersion: latestOf(item).number,
 			hasDraft: item.draft !== undefined,
 			replicas: { ...item.replicas },
+			scaling: { ...item.scaling },
 			counters: { ...item.counters },
 			updatedAt: item.updatedAt
 		};
+		if (item.rollout !== undefined) out.rollout = { ...item.rollout };
 		if (item.reason !== undefined) out.reason = item.reason;
 		if (item.lastProcessedAt !== undefined) out.lastProcessedAt = item.lastProcessedAt;
 		if (item.lastFailedAt !== undefined) out.lastFailedAt = item.lastFailedAt;
@@ -378,22 +491,12 @@ export function createMock(options = {}) {
 				return flow;
 			})
 			.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-		const instances = [];
-		if (item.desiredState === 'running' || item.state === 'stopping') {
-			const instance = {
-				id: `${item.id}-0`,
-				state:
-					item.state === 'running' ? 'ready'
-					: item.state === 'starting' ? 'starting'
-					: item.state === 'failed' ? 'exited'
-					: item.state === 'degraded' ? 'unready'
-					: 'ready',
-				restarts: item.restarts
-			};
-			if (item.startedAt !== undefined) instance.startedAt = item.startedAt;
-			if (item.reason !== undefined) instance.reason = item.reason;
-			instances.push(instance);
-		}
+		const instances = item.instances.map((instance) => {
+			const out = { id: instance.id, version: instance.version, node: instance.node, state: instance.state, restarts: instance.restarts };
+			if (instance.startedAt !== undefined) out.startedAt = instance.startedAt;
+			if (instance.reason !== undefined) out.reason = instance.reason;
+			return out;
+		});
 		return { ...summary(item), flows, instances, createdAt: item.createdAt };
 	}
 
@@ -405,9 +508,12 @@ export function createMock(options = {}) {
 
 	function tick() {
 		const seconds = tickMs / 1000;
+		const now = Date.now();
+		for (const item of fleet.values()) reconcile(item, now);
 		for (const item of fleet.values()) {
 			if (item.state !== 'running' && item.state !== 'degraded') continue;
-			const rate = item.state === 'degraded' ? item.rate * 0.3 : item.rate;
+			// Every ready instance takes its share of the work.
+			const rate = item.state === 'degraded' ? item.rate * 0.3 : item.rate * Math.max(1, readyCount(item));
 			const breath = item.steady ? 1 : 0.6 + random() * 0.8;
 			item.carry += rate * seconds * breath;
 			const processed = Math.floor(item.carry);
@@ -427,35 +533,216 @@ export function createMock(options = {}) {
 		}
 	}
 
-	function transition(item, state, after = transitionMs) {
-		clearTimeout(item.timer);
-		item.timer = setTimeout(() => {
-			if (!fleet.has(item.id)) return;
-			item.state = state;
-			if (state === 'running') item.startedAt = iso();
-			settleReplicas(item);
-			touch(item);
-		}, after);
+	/**
+	 * Moves the instances of an integration one step towards what is wanted,
+	 * and the state with them. A forced state stands still.
+	 */
+	function reconcile(item, now) {
+		if (item.forced) return;
+		const before = JSON.stringify([item.state, item.reason, item.version, item.rollout, item.instances]);
+
+		if (item.desiredState === 'stopped') {
+			if (item.instances.length > 0 && now >= item.drainUntil) item.instances = [];
+			item.state = item.instances.length > 0 ? 'stopping' : 'stopped';
+			if (item.rollout?.phase === 'progressing') countRollout(item);
+		} else {
+			const roll = item.rollout?.phase === 'progressing' ? item.rollout : undefined;
+			if (roll && item.reverting && now >= Date.parse(roll.startedAt) + item.reverting.afterMs) revert(item, now);
+			const rolling = item.rollout?.phase === 'progressing' ? item.rollout : undefined;
+
+			// Instances that are done starting are ready; one that cannot start exits, and is started again.
+			for (const instance of item.instances) {
+				if (now < instance.readyAt) continue;
+				if (instance.state === 'starting' && instance.doomed) {
+					instance.state = 'exited';
+					instance.restarts += 1;
+					instance.reason = item.reverting?.reason ?? 'runtime exited with status 1';
+					instance.readyAt = now + Math.max(tickMs, (item.reverting?.afterMs ?? transitionMs) / 4);
+				} else if (instance.state === 'exited' && instance.doomed) {
+					instance.state = 'starting';
+					instance.readyAt = now + Math.max(tickMs, (item.reverting?.afterMs ?? transitionMs) / 4);
+				} else if (instance.state === 'starting') {
+					instance.state = 'ready';
+					instance.reason = undefined;
+				}
+			}
+
+			if (rolling) {
+				const fresh = item.instances.filter((instance) => instance.version === rolling.toVersion);
+				const old = item.instances.filter((instance) => instance.version !== rolling.toVersion);
+				const freshReady = fresh.filter((instance) => instance.state === 'ready').length;
+				if (item.scaling.class === 'singleton') {
+					// The old one stops before the new one starts.
+					item.instances = fresh;
+					if (fresh.length === 0) spawn(item, rolling.toVersion, 'starting', now + rolloutStepMs).doomed = Boolean(item.reverting);
+				} else {
+					// One at a time, never fewer ready than wanted: an old one goes once a new one is ready.
+					const keepOld = Math.max(0, item.want - freshReady);
+					const going = new Set(old.slice(0, Math.max(0, old.length - keepOld)));
+					item.instances = item.instances.filter((instance) => !going.has(instance));
+					const startingFresh = fresh.filter((instance) => instance.state !== 'ready').length;
+					if (startingFresh === 0 && freshReady < item.want) {
+						spawn(item, rolling.toVersion, 'starting', now + rolloutStepMs).doomed = Boolean(item.reverting);
+					}
+				}
+				const left = item.instances.filter((instance) => instance.version !== rolling.toVersion).length;
+				if (freshReady >= item.want && left === 0) {
+					// Complete: it stays in the summary, ended, until the next deploy.
+					item.instances = item.instances.slice(0, item.want);
+					item.rollout = { ...rolling, phase: 'complete', endedAt: iso(now) };
+				}
+				countRollout(item);
+			} else if (item.instances.length < item.want) {
+				// A few at once, each ready a moment after the one before.
+				const missing = item.want - item.instances.length;
+				for (let index = 0; index < missing; index++) spawn(item, item.version, 'starting', now + transitionMs * (1 + index * 0.5));
+			} else if (item.instances.length > item.want && now >= item.nextRemoveAt) {
+				// Extra ones go one by one, the newest first.
+				const newest = [...item.instances].sort((a, b) => (a.startedAt < b.startedAt ? 1 : -1))[0];
+				item.instances = item.instances.filter((instance) => instance !== newest);
+				item.nextRemoveAt = now + transitionMs / 2;
+			}
+
+			// Running once one is ready and none has failed: while it scales up or
+			// rolls out, fewer than desired can be ready.
+			const ready = readyCount(item);
+			const exited = item.instances.find((instance) => instance.state === 'exited');
+			if (exited) {
+				item.state = 'failed';
+				item.reason = exited.reason;
+			} else item.state = ready > 0 ? 'running' : 'starting';
+		}
+
+		settleReplicas(item);
+		if (JSON.stringify([item.state, item.reason, item.version, item.rollout, item.instances]) !== before) touch(item);
+	}
+
+	/** How many instances run the rollout's version (`updated`), and how many of those are ready. */
+	function countRollout(item) {
+		if (!item.rollout) return;
+		const fresh = item.instances.filter((instance) => instance.version === item.rollout.toVersion);
+		item.rollout.updated = fresh.length;
+		item.rollout.ready = fresh.filter((instance) => instance.state === 'ready').length;
+	}
+
+	/** The deploy under way did not become ready in time: the version before it is deployed again. */
+	function revert(item, now) {
+		const roll = item.rollout;
+		item.instances = item.instances.filter((instance) => instance.version !== roll.toVersion);
+		item.version = roll.fromVersion ?? item.version;
+		item.rollout = {
+			...roll,
+			phase: roll.fromVersion === undefined ? 'failed' : 'reverted',
+			reason: item.reverting.reason,
+			updated: 0,
+			ready: 0,
+			endedAt: iso(now)
+		};
+		item.reverting = undefined;
 	}
 
 	function play(item) {
 		if (item.desiredState === 'running') return;
 		item.desiredState = 'running';
+		item.forced = false;
 		item.state = 'starting';
+		const now = Date.now();
+		item.instances = [];
+		for (let index = 0; index < item.want; index++) spawn(item, item.version, 'starting', now + transitionMs);
 		settleReplicas(item);
 		touch(item);
-		transition(item, 'running');
 	}
 
 	function stop(item) {
 		if (item.desiredState === 'stopped') return;
 		item.desiredState = 'stopped';
-		const drains = item.state === 'running' || item.state === 'degraded' || item.state === 'starting';
+		item.forced = false;
+		// The rollout stays until the next deploy; one under way goes on at the
+		// next Play, which starts the deployed version only. A revert armed is off.
+		item.reverting = undefined;
+		const drains = item.instances.length > 0 && item.state !== 'failed';
 		item.state = drains ? 'stopping' : 'stopped';
-		clearTimeout(item.timer);
+		if (drains) {
+			item.drainUntil = Date.now() + transitionMs;
+			for (const instance of item.instances) {
+				instance.state = 'unready';
+				instance.reason = 'Stopping: it drains its messages.';
+			}
+		} else {
+			item.instances = [];
+		}
 		settleReplicas(item);
 		touch(item);
-		if (drains) transition(item, 'stopped');
+	}
+
+	/**
+	 * Sets how many instances run. Answers a Problem's fields when it is
+	 * refused, as the contract says: 409 `singleton`, 400 `out-of-bounds`.
+	 */
+	function scale(item, replicas) {
+		if (!Number.isInteger(replicas) || replicas < 1 || replicas > MOST_REPLICAS) {
+			return { status: 400, title: 'Invalid replicas', detail: `replicas is a whole number from 1 to ${MOST_REPLICAS}.`, field: 'replicas' };
+		}
+		if (item.scaling.class === 'singleton' && replicas > 1) {
+			return {
+				status: 409,
+				title: 'The integration is a singleton',
+				detail: `${item.name} runs one instance only: ${item.scaling.reason}.`,
+				code: 'singleton',
+				field: 'replicas'
+			};
+		}
+		if (replicas < item.scaling.minReplicas || replicas > item.scaling.maxReplicas) {
+			return {
+				status: 400,
+				title: 'Out of bounds',
+				detail: `${replicas} is outside the bounds of ${item.name}: ${item.scaling.minReplicas} to ${item.scaling.maxReplicas}.`,
+				code: 'out-of-bounds',
+				field: 'replicas'
+			};
+		}
+		if (replicas === item.want) return undefined;
+		item.want = replicas;
+		item.nextRemoveAt = Date.now();
+		settleReplicas(item);
+		touch(item);
+		return undefined;
+	}
+
+	/** Sets the bounds; the instances wanted are brought within them. */
+	function setScaling(item, minReplicas, maxReplicas) {
+		const whole = (value) => Number.isInteger(value) && value >= 1 && value <= MOST_REPLICAS;
+		if (!whole(minReplicas) || !whole(maxReplicas)) {
+			return {
+				status: 400,
+				title: 'Invalid bounds',
+				detail: `minReplicas and maxReplicas are whole numbers from 1 to ${MOST_REPLICAS}.`,
+				field: whole(minReplicas) ? 'maxReplicas' : 'minReplicas'
+			};
+		}
+		if (minReplicas > maxReplicas) {
+			return {
+				status: 400,
+				title: 'Invalid bounds',
+				detail: `minReplicas ${minReplicas} is more than maxReplicas ${maxReplicas}.`,
+				field: 'maxReplicas'
+			};
+		}
+		if (item.scaling.class === 'singleton' && maxReplicas > 1) {
+			return {
+				status: 409,
+				title: 'The integration is a singleton',
+				detail: `${item.name} runs one instance only: ${item.scaling.reason}.`,
+				code: 'singleton',
+				field: 'maxReplicas'
+			};
+		}
+		item.scaling = { ...item.scaling, minReplicas, maxReplicas };
+		item.want = Math.min(Math.max(item.want, minReplicas), maxReplicas);
+		item.nextRemoveAt = Date.now();
+		settleReplicas(item);
+		touch(item);
+		return undefined;
 	}
 
 	// --- the event stream ----------------------------------------------------
@@ -541,6 +828,7 @@ export function createMock(options = {}) {
 		const [failure] = failNext.splice(index, 1);
 		const extra = {};
 		if (failure.code) extra.code = failure.code;
+		if (failure.field) extra.field = failure.field;
 		if (failure.diagnostics) extra.diagnostics = failure.diagnostics;
 		problem(response, failure.status, failure.title, failure.detail, extra);
 		return true;
@@ -634,6 +922,27 @@ export function createMock(options = {}) {
 			return json(response, 202, summary(item));
 		}
 
+		if (parts.length === 3 && (action === 'scale' || action === 'scaling')) {
+			const wanted = action === 'scale' ? 'POST' : 'PUT';
+			if (method !== wanted) return problem(response, 405, 'Method not allowed');
+			let body;
+			try {
+				body = await readJson(request);
+			} catch (error) {
+				return problem(response, 400, 'Invalid request', error.message);
+			}
+			if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+				return problem(response, 400, 'Invalid request', 'The body is not an object.');
+			}
+			if (forced(response, action)) return;
+			const refused = action === 'scale' ? scale(item, body.replicas) : setScaling(item, body.minReplicas, body.maxReplicas);
+			if (refused) {
+				const { status, title, detail, ...extra } = refused;
+				return problem(response, status, title, detail, extra);
+			}
+			return json(response, action === 'scale' ? 202 : 200, summary(item));
+		}
+
 		if (parts.length === 3 && action === 'stats' && method === 'GET') {
 			const raw = url.searchParams.get('minutes');
 			const minutes = raw === null ? 60 : Number(raw);
@@ -719,14 +1028,24 @@ export function createMock(options = {}) {
 
 	function deploy(item, number) {
 		if (item.version === number) return;
+		const from = item.version;
 		item.version = number;
+		item.reverting = undefined;
 		if (item.desiredState === 'running') {
-			// The old runtime drains, the new one starts.
-			item.state = 'starting';
-			item.startedAt = undefined;
-			settleReplicas(item);
-			transition(item, 'running');
+			// Rolled out by the reconciler: a singleton's old instance first goes,
+			// a scalable one's are replaced one at a time.
+			item.forced = false;
+			item.reason = undefined;
+			item.rollout = { fromVersion: from, toVersion: number, phase: 'progressing', updated: 0, ready: 0, startedAt: iso() };
+			if (item.revertNext) {
+				item.reverting = item.revertNext;
+				item.revertNext = undefined;
+			}
+			reconcile(item, Date.now());
 		}
+		// Stopped, only the deployed version changes: no rollout of its own, and
+		// the summary keeps the last one, as the contract says.
+		settleReplicas(item);
 		touch(item);
 	}
 
@@ -996,6 +1315,7 @@ export function createMock(options = {}) {
 				title: typeof body.title === 'string' ? body.title : 'The mock was told to fail',
 				detail: typeof body.detail === 'string' ? body.detail : undefined,
 				code: typeof body.code === 'string' ? body.code : undefined,
+				field: typeof body.field === 'string' ? body.field : undefined,
 				diagnostics: Array.isArray(body.diagnostics) ? body.diagnostics : undefined
 			});
 			return json(response, 200, { queued: failNext.length });
@@ -1017,7 +1337,9 @@ export function createMock(options = {}) {
 				const latest = latestOf(item);
 				const graph = structuredClone(latest.graph);
 				const step = graph.flows[0]?.steps[0];
-				if (step) step.options.period = (Number(step.options.period) || 1000) + 1;
+				// A timer's period, or a listener's timeout.
+				const key = step && ('period' in step.options || !('timeout' in step.options) ? 'period' : 'timeout');
+				if (step) step.options[key] = (Number(step.options[key]) || 1000) + 1;
 				const canonical = canonicalOf(graph, latest.canonical);
 				const version = { number: latest.number + 1, createdAt: iso(), author: 'human', source: canonical, canonical, graph };
 				if (typeof body.message === 'string') version.message = body.message;
@@ -1035,13 +1357,19 @@ export function createMock(options = {}) {
 			if (parts.length === 3 && parts[2] === 'state' && method === 'POST') {
 				if (!STATES.includes(body.state)) return problem(response, 400, 'Invalid state');
 				clearTimeout(item.timer);
-				item.state = body.state;
-				item.desiredState = body.state === 'stopped' || body.state === 'stopping' ? 'stopped' : 'running';
-				item.reason = typeof body.reason === 'string' ? body.reason.slice(0, 300) : undefined;
-				if (body.state === 'failed') item.restarts += 1;
-				settleReplicas(item);
+				force(item, body.state, body.reason);
 				touch(item);
 				return json(response, 200, summary(item));
+			}
+			if (parts.length === 3 && parts[2] === 'revert-next' && method === 'POST') {
+				item.revertNext = {
+					reason:
+						typeof body.reason === 'string'
+							? body.reason.slice(0, 500)
+							: 'the new version was not ready within the rollout deadline: its instance kept exiting (runtime exited with status 1)',
+					afterMs: Number.isInteger(body.afterMs) && body.afterMs > 0 ? Math.min(body.afterMs, 60_000) : 3000
+				};
+				return json(response, 200, { revertNext: item.revertNext });
 			}
 		}
 		return problem(response, 404, 'Not found', `No hook for ${method} ${url.pathname}.`);
@@ -1096,6 +1424,7 @@ export function createMock(options = {}) {
 		deploy,
 		play,
 		stop,
+		scale,
 		pingMs,
 		turnDelayMs: options.turnDelayMs
 	});

@@ -634,3 +634,143 @@ describe('Play and Stop', () => {
 		expect(store.pending('a')).toBeUndefined();
 	});
 });
+
+describe('scale', () => {
+	function withApi() {
+		const answers: ReturnType<typeof deferred<IntegrationSummary | undefined>>[] = [];
+		const api = {
+			play: vi.fn(async () => undefined),
+			stop: vi.fn(async () => undefined),
+			scale: vi.fn(() => {
+				const answer = deferred<IntegrationSummary | undefined>();
+				answers.push(answer);
+				return answer.promise;
+			})
+		};
+		const context = setup({ api, confirmWithin: 5000 });
+		context.store.connect();
+		return { ...context, api, answers };
+	}
+
+	const running = (wanted: number, ready = wanted) => summaryOf('a', { replicas: { desired: wanted, ready, wanted } });
+	const stopped = (wanted = 2) =>
+		summaryOf('a', { desiredState: 'stopped', state: 'stopped', replicas: { desired: 0, ready: 0, wanted } });
+
+	it('shows the number asked for at once, and lets it go when the stream shows it', async () => {
+		const { store, streams, api, answers } = withApi();
+		streams.latest.emit('fleet.snapshot', snapshot(running(1)));
+		expect(store.wanted('a')).toBe(1);
+
+		const done = store.scale('a', 3);
+		expect(store.scaleTarget('a')).toBe(3);
+		expect(api.scale).toHaveBeenCalledWith('a', { replicas: 3 });
+
+		answers[0]!.resolve(running(3, 1));
+		await done;
+		// The answer is not the confirmation; a delta that still shows 1 is not either.
+		streams.latest.emit('fleet.delta', delta([running(1)]));
+		expect(store.scaleTarget('a')).toBe(3);
+
+		streams.latest.emit('fleet.delta', delta([running(3, 1)]));
+		expect(store.scaleTarget('a')).toBeUndefined();
+		expect(store.wanted('a')).toBe(3);
+		expect(store.scaleProblem('a')).toBeUndefined();
+	});
+
+	it('sends only the last of quick presses once the first is answered', async () => {
+		const { store, streams, api, answers } = withApi();
+		streams.latest.emit('fleet.snapshot', snapshot(running(1)));
+
+		const first = store.scale('a', 2);
+		void store.scale('a', 3);
+		void store.scale('a', 4);
+		expect(store.scaleTarget('a')).toBe(4);
+		expect(api.scale).toHaveBeenCalledTimes(1);
+
+		answers[0]!.resolve(undefined);
+		await vi.waitFor(() => expect(api.scale).toHaveBeenCalledTimes(2));
+		expect(api.scale).toHaveBeenLastCalledWith('a', { replicas: 4 });
+		answers[1]!.resolve(undefined);
+		await first;
+
+		// The stream showed 2 meanwhile: not the number asked for last.
+		streams.latest.emit('fleet.delta', delta([running(2)]));
+		expect(store.scaleTarget('a')).toBe(4);
+		streams.latest.emit('fleet.delta', delta([running(4)]));
+		expect(store.scaleTarget('a')).toBeUndefined();
+	});
+
+	it('keeps a refusal with its code and detail, and puts the number back', async () => {
+		const { store, streams, answers } = withApi();
+		streams.latest.emit('fleet.snapshot', snapshot(running(1)));
+
+		const done = store.scale('a', 2);
+		answers[0]!.reject(
+			new ApiError({ title: 'Conflict', status: 409, code: 'singleton', detail: 'a runs one instance only: flow main, source tick (timer).' })
+		);
+		await done;
+
+		expect(store.scaleTarget('a')).toBeUndefined();
+		expect(store.wanted('a')).toBe(1);
+		expect(store.scaleProblem('a')).toMatchObject({ status: 409, code: 'singleton', detail: expect.stringContaining('tick (timer)') });
+
+		// A new try takes the problem away; it can also be dismissed.
+		void store.scale('a', 2);
+		expect(store.scaleProblem('a')).toBeUndefined();
+		answers[1]!.reject(new ApiError({ title: 'Bad Request', status: 400, code: 'out-of-bounds' }));
+		await vi.waitFor(() => expect(store.scaleProblem('a')?.code).toBe('out-of-bounds'));
+		store.dismissScaleProblem('a');
+		expect(store.scaleProblem('a')).toBeUndefined();
+	});
+
+	it('knows the number of a stopped integration from replicas.wanted, and settles on it, not on the answer', async () => {
+		const { store, streams, answers } = withApi();
+		// A fresh page that never saw it running.
+		streams.latest.emit('fleet.snapshot', snapshot(stopped(2)));
+		expect(store.get('a')?.replicas.desired).toBe(0);
+		expect(store.wanted('a')).toBe(2);
+
+		const done = store.scale('a', 4);
+		answers[0]!.resolve(stopped(4));
+		await done;
+		expect(store.scaleTarget('a')).toBe(4);
+
+		streams.latest.emit('fleet.delta', delta([stopped(4)]));
+		expect(store.scaleTarget('a')).toBeUndefined();
+		expect(store.wanted('a')).toBe(4);
+	});
+
+	it('does not know the number when a Factory of slice 3 says the integration is stopped', () => {
+		const { store, streams } = withApi();
+		const old = summaryOf('a', { desiredState: 'stopped', state: 'stopped' }) as unknown as Record<string, unknown>;
+		old.replicas = { desired: 0, ready: 0 };
+		streams.latest.emit('fleet.snapshot', snapshot(old as unknown as IntegrationSummary));
+		expect(store.wanted('a')).toBeUndefined();
+	});
+
+	it('gives up a target the stream never shows, once confirmWithin is over', async () => {
+		const { store, streams, answers } = withApi();
+		streams.latest.emit('fleet.snapshot', snapshot(running(1)));
+		const done = store.scale('a', 2);
+		answers[0]!.resolve(undefined);
+		await done;
+
+		vi.advanceTimersByTime(5000);
+		expect(store.scaleTarget('a')).toBeUndefined();
+		expect(store.wanted('a')).toBe(1);
+	});
+});
+
+describe('a Factory of slice 3', () => {
+	it('is asked nothing more: its summaries have no scaling, no rollout and no wanted', () => {
+		const { store, streams } = setup();
+		store.connect();
+		const old = summaryOf('a') as unknown as Record<string, unknown>;
+		delete old.scaling;
+		old.replicas = { desired: 1, ready: 1 };
+		streams.latest.emit('fleet.snapshot', snapshot(old as unknown as IntegrationSummary));
+		expect(store.get('a')?.rollout).toBeUndefined();
+		// While it runs, what runs is all there is to go by.
+		expect(store.wanted('a')).toBe(1);
+	});
+});

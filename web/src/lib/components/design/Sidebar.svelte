@@ -3,12 +3,13 @@
 	import { STEP_KIND_LABEL } from '#lib/design/graph.ts';
 	import { getDesign } from '#lib/stores/context.ts';
 	import ConfigPanel from './ConfigPanel.svelte';
+	import InstancesPanel from './InstancesPanel.svelte';
 	import NotesPanel from './NotesPanel.svelte';
 	import StatsPanel from './StatsPanel.svelte';
 	import VersionPanel from './VersionPanel.svelte';
 
 	// One sidebar for the integration, a flow or a step, keyed by what is
-	// selected, with four tabs. The tab is in the URL.
+	// selected, with five tabs. The tab is in the URL.
 	const design = getDesign();
 
 	const subject = $derived(design.subject);
@@ -90,6 +91,8 @@
 			<ConfigPanel />
 		{:else if tab === 'stats'}
 			<StatsPanel />
+		{:else if tab === 'instances'}
+			<InstancesPanel />
 		{:else if tab === 'version'}
 			<VersionPanel />
 		{:else}
@@ -140,13 +143,14 @@
 
 	.tabs {
 		display: flex;
-		gap: 2px;
+		flex-wrap: wrap;
+		gap: 0 2px;
 		padding: 0 10px;
 		border-bottom: 1px solid var(--line);
 	}
 
 	.tab {
-		padding: 7px 10px 6px;
+		padding: 7px 8px 6px;
 		font-size: 0.86rem;
 		font-weight: 600;
 		color: var(--ink-2);

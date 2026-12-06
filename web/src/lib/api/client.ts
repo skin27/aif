@@ -72,6 +72,17 @@ export interface Api {
 	 */
 	play(id: string): Promise<Answer<P<'/play'>, 'post', 202> | undefined>;
 	stop(id: string): Promise<Answer<P<'/stop'>, 'post', 202> | undefined>;
+	/**
+	 * Sets how many instances should run. Answers the summary as it is then,
+	 * or `undefined` when the answer cannot be read. A refusal (400
+	 * `out-of-bounds`, 409 `singleton`) is thrown as an ApiError.
+	 */
+	scale(
+		id: string,
+		body: BodyOf<P<'/scale'>, 'post'>
+	): Promise<Answer<P<'/scale'>, 'post', 202> | undefined>;
+	/** Sets the bounds of scaling; answers the integration as it is then. */
+	setScaling(id: string, body: BodyOf<P<'/scaling'>, 'put'>): Promise<Answer<P<'/scaling'>, 'put', 200>>;
 	stats(
 		id: string,
 		query?: QueryOf<P<'/stats'>>,
@@ -292,6 +303,26 @@ export function createApi(
 		getIntegration: (id) => get('/api/integrations/{id}', { id }),
 		play: (id) => post('/api/integrations/{id}/play', { id }),
 		stop: (id) => post('/api/integrations/{id}/stop', { id }),
+		async scale(id, body) {
+			const response = await call('POST', '/api/integrations/{id}/scale', { id }, {
+				body,
+				signal: AbortSignal.timeout(commandTimeout),
+				timeout: commandTimeout
+			});
+			try {
+				return JSON.parse(await response.text()) as Answer<P<'/scale'>, 'post', 202>;
+			} catch {
+				return undefined;
+			}
+		},
+		async setScaling(id, body) {
+			const response = await call('PUT', '/api/integrations/{id}/scaling', { id }, {
+				body,
+				signal: AbortSignal.timeout(commandTimeout),
+				timeout: commandTimeout
+			});
+			return (await response.json()) as Answer<P<'/scaling'>, 'put', 200>;
+		},
 		stats: (id, query, signal) => get('/api/integrations/{id}/stats', { id }, query, signal),
 
 		listVersions: (id) => get('/api/integrations/{id}/versions', { id }),

@@ -1,10 +1,12 @@
 <script lang="ts">
 	import { getDesign } from '#lib/stores/context.ts';
 	import FlowConfig from './FlowConfig.svelte';
+	import ScalingSection from './ScalingSection.svelte';
 	import SourceEditor from './SourceEditor.svelte';
 	import StepConfig from './StepConfig.svelte';
 
-	// Config: the form of a step, the facts of a flow, or the source of the integration.
+	// Config: the form of a step, the facts of a flow, or the scaling and the
+	// source of the integration.
 	const design = getDesign();
 
 	const subject = $derived(design.subject);
@@ -31,6 +33,7 @@
 		<p class="note">Loading…</p>
 	{/if}
 {:else}
+	<ScalingSection />
 	<SourceEditor />
 {/if}
 
