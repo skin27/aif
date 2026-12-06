@@ -5,34 +5,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
-	"unicode"
+
+	"github.com/skin27/aif/internal/orchestrator"
 )
 
-// Extension chooses the file extension of a DIL document from its content,
-// because a runtime picks the format of a file from its extension: JSON
-// starts with a brace and XML with an angle bracket; YAML starts, after any
-// comment lines, with a document marker, a %YAML directive or the dil key;
-// everything else is DIL text.
-func Extension(source string) string {
-	s := strings.TrimLeftFunc(strings.TrimPrefix(source, "\uFEFF"), unicode.IsSpace)
-	switch {
-	case strings.HasPrefix(s, "{"):
-		return ".json"
-	case strings.HasPrefix(s, "<"):
-		return ".xml"
-	}
-	for strings.HasPrefix(s, "#") {
-		_, rest, _ := strings.Cut(s, "\n")
-		s = strings.TrimLeftFunc(rest, unicode.IsSpace)
-	}
-	for _, prefix := range []string{"---", "%YAML", "dil:"} {
-		if strings.HasPrefix(s, prefix) {
-			return ".yaml"
-		}
-	}
-	return ".dil"
-}
+// Extension chooses the file extension of a DIL document from its content;
+// see orchestrator.Extension.
+func Extension(source string) string { return orchestrator.Extension(source) }
 
 // writeArtefact puts the document of a version at
 // <dir>/v<N>/integration.<ext> and returns the absolute path. A version is

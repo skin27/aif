@@ -24,6 +24,8 @@ type Fleet interface {
 	Create(ctx context.Context, n fleet.NewIntegration) (fleet.Detail, error)
 	DeployIf(ctx context.Context, id string, version int, expect *fleet.Expect) (fleet.Summary, error)
 	SetEntryFlows(id string, version int, flows []string) (countsAll bool)
+	// SetScaling records the scaling class of a version, once it is known.
+	SetScaling(id string, version int, scaling, reason string)
 	VersionAdded(id string, latest int, flows []string)
 	DraftChanged(id string, has bool)
 }

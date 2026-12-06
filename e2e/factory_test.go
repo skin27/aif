@@ -254,7 +254,24 @@ type summary struct {
 	Replicas      struct {
 		Desired int `json:"desired"`
 		Ready   int `json:"ready"`
+		Wanted  int `json:"wanted"`
 	} `json:"replicas"`
+	Scaling struct {
+		Class       string `json:"class"`
+		Reason      string `json:"reason"`
+		MinReplicas int    `json:"minReplicas"`
+		MaxReplicas int    `json:"maxReplicas"`
+	} `json:"scaling"`
+	Rollout *struct {
+		FromVersion int    `json:"fromVersion"`
+		ToVersion   int    `json:"toVersion"`
+		Phase       string `json:"phase"`
+		Reason      string `json:"reason"`
+		Updated     int    `json:"updated"`
+		Ready       int    `json:"ready"`
+		StartedAt   string `json:"startedAt"`
+		EndedAt     string `json:"endedAt"`
+	} `json:"rollout"`
 }
 
 // do sends a request and decodes the answer into out, checking the status.

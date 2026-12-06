@@ -19,6 +19,7 @@ import (
 	"github.com/skin27/aif/internal/changes"
 	"github.com/skin27/aif/internal/design"
 	"github.com/skin27/aif/internal/fleet"
+	"github.com/skin27/aif/internal/orchestrator"
 	"github.com/skin27/aif/internal/orchestrator/process"
 	"github.com/skin27/aif/internal/runtime"
 	"github.com/skin27/aif/internal/store"
@@ -65,11 +66,13 @@ func newModel(opts options) (agent.Model, agent.Checker, error) {
 func serve(ctx context.Context, opts options, stderr io.Writer) (err error) {
 	log := slog.New(slog.NewTextHandler(stderr, nil))
 
-	if opts.difBin == "" {
-		return errors.New("no dif binary: give --dif-bin or set AIF_DIF_BIN")
-	}
-	if err := process.CheckBinary(opts.difBin); err != nil {
-		return err
+	if opts.needsDif() {
+		if opts.difBin == "" {
+			return errors.New("no dif binary: give --dif-bin or set AIF_DIF_BIN")
+		}
+		if err := process.CheckBinary(opts.difBin); err != nil {
+			return err
+		}
 	}
 	ui, closeUI, err := webui.Handler(opts.webDir)
 	if err != nil {
@@ -84,20 +87,31 @@ func serve(ctx context.Context, opts options, stderr io.Writer) (err error) {
 	defer func() { err = errors.Join(err, db.Close()) }()
 
 	pollTimeout := opts.pollInterval * 3 / 4
-	client := runtime.NewClient(pollTimeout)
-	defer client.Close()
-
-	orch, err := process.New(process.Config{
-		DifBin: opts.difBin,
-		Dir:    filepath.Join(opts.dataDir, "runtimes"),
-		Ready:  client.Ready,
-		Logger: log,
-	})
-	if err != nil {
-		return err
+	var orch orchestrator.Orchestrator
+	var monitorTransport http.RoundTripper
+	if opts.orchestrator == orchestratorKubernetes {
+		k, err := startKube(ctx, opts, log)
+		if err != nil {
+			return err
+		}
+		orch, monitorTransport = k, k.MonitorTransport()
 	}
-	// Last of all that runs, whatever happens above it: no runtime outlives
-	// the Factory.
+	client := runtime.NewClientWith(pollTimeout, monitorTransport)
+	defer client.Close()
+	if orch == nil {
+		p, err := process.New(process.Config{
+			DifBin: opts.difBin,
+			Dir:    filepath.Join(opts.dataDir, "runtimes"),
+			Ready:  client.Ready,
+			Logger: log,
+		})
+		if err != nil {
+			return err
+		}
+		orch = p
+	}
+	// Last of all that runs, whatever happens above it: no local runtime
+	// outlives the Factory. Pods in Kubernetes keep running.
 	defer func() {
 		stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), runtimeShutdownTimeout)
 		defer cancel()
@@ -106,35 +120,22 @@ func serve(ctx context.Context, opts options, stderr io.Writer) (err error) {
 
 	// The workbench runs from here until the end, after HTTP has stopped:
 	// everything on DIL documents needs it.
-	wb, err := workbench.NewLocal(workbench.LocalConfig{DifBin: opts.difBin, Dir: filepath.Join(opts.dataDir, "workbench"), Logger: log})
+	wb, stopWorkbench, err := startWorkbench(ctx, opts, log)
 	if err != nil {
 		return err
 	}
-	wbCtx, stopWorkbench := context.WithCancel(context.WithoutCancel(ctx))
-	wbDone := make(chan error, 1)
-	go func() { wbDone <- wb.Run(wbCtx) }()
-	defer func() {
-		stopWorkbench()
-		if wbErr := <-wbDone; wbErr != nil {
-			err = errors.Join(err, fmt.Errorf("workbench: %w", wbErr))
-		}
-	}()
-	readyCtx, cancelReady := context.WithTimeout(ctx, workbenchStartTimeout)
-	err = wb.WaitReady(readyCtx)
-	cancelReady()
-	if err != nil {
-		return err
-	}
+	defer func() { err = errors.Join(err, stopWorkbench()) }()
 
 	hub := api.NewHub(api.HubConfig{Logger: log})
 	fl, err := fleet.New(fleet.Config{
-		Store:        db,
-		Orchestrator: orch,
-		Client:       client,
-		Sink:         hub,
-		Logger:       log,
-		PollInterval: opts.pollInterval,
-		PollTimeout:  pollTimeout,
+		Store:           db,
+		Orchestrator:    orch,
+		Client:          client,
+		Sink:            hub,
+		Logger:          log,
+		PollInterval:    opts.pollInterval,
+		PollTimeout:     pollTimeout,
+		RolloutDeadline: opts.rolloutDeadline,
 	})
 	if err != nil {
 		return err
@@ -254,13 +255,16 @@ func serve(ctx context.Context, opts options, stderr io.Writer) (err error) {
 	}
 	cancel()
 	serverDone.Wait()
-	// 3. Stop the runtimes while the fleet still watches them drain, so
-	// that what they complete until they exit is counted.
-	drainCtx, cancelDrain := context.WithTimeout(context.WithoutCancel(ctx), runtimeShutdownTimeout)
-	if drainErr := fl.Drain(drainCtx); drainErr != nil {
-		log.Warn("runtimes did not drain in time, they will be killed", "error", drainErr)
+	// 3. Stop the local runtimes while the fleet still watches them drain,
+	// so that what they complete until they exit is counted. Pods in
+	// Kubernetes do not depend on the Factory: they keep running.
+	if opts.orchestrator == orchestratorProcess {
+		drainCtx, cancelDrain := context.WithTimeout(context.WithoutCancel(ctx), runtimeShutdownTimeout)
+		if drainErr := fl.Drain(drainCtx); drainErr != nil {
+			log.Warn("runtimes did not drain in time, they will be killed", "error", drainErr)
+		}
+		cancelDrain()
 	}
-	cancelDrain()
 	// 4. Stop observing: one last look, one last write.
 	stopFleet()
 	fleetDone.Wait()
@@ -275,6 +279,43 @@ func serve(ctx context.Context, opts options, stderr io.Writer) (err error) {
 		log.Info("factory stopped")
 	}
 	return err
+}
+
+// startWorkbench starts the local workbench, or connects to the one at
+// --workbench-url, and waits until it serves. stop ends it.
+func startWorkbench(ctx context.Context, opts options, log *slog.Logger) (workbench.Workbench, func() error, error) {
+	readyCtx, cancelReady := context.WithTimeout(ctx, workbenchStartTimeout)
+	defer cancelReady()
+	if opts.workbenchURL != "" {
+		wb, err := workbench.NewRemote(opts.workbenchURL, opts.workbenchToken, 0)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := wb.WaitReady(readyCtx, 500*time.Millisecond); err != nil {
+			wb.Close()
+			return nil, nil, fmt.Errorf("the workbench at %s: %w", opts.workbenchURL, err)
+		}
+		log.Info("workbench reached", "url", opts.workbenchURL)
+		return wb, func() error { wb.Close(); return nil }, nil
+	}
+	wb, err := workbench.NewLocal(workbench.LocalConfig{DifBin: opts.difBin, Dir: filepath.Join(opts.dataDir, "workbench"), Logger: log})
+	if err != nil {
+		return nil, nil, err
+	}
+	wbCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	done := make(chan error, 1)
+	go func() { done <- wb.Run(wbCtx) }()
+	stop := func() error {
+		cancel()
+		if err := <-done; err != nil {
+			return fmt.Errorf("workbench: %w", err)
+		}
+		return nil
+	}
+	if err := wb.WaitReady(readyCtx); err != nil {
+		return nil, nil, errors.Join(err, stop())
+	}
+	return wb, stop, nil
 }
 
 // seedFleet creates the integrations of --seed that do not exist, running.

@@ -61,10 +61,12 @@ func (f *Fleet) DraftChanged(id string, has bool) {
 }
 
 // Deploy makes a version the deployed one and returns the summary as it is
-// then. When the integration should run, its runtime is replaced: the
-// orchestrator drains the old one and starts the new one, and the state
-// reads starting until that is ready. Deploying the deployed version changes
-// nothing. The caller has checked that the version exists and may run.
+// then. When the integration should run, its instances are replaced as its
+// scaling class says, and the summary carries a rollout that progresses:
+// when the new version is not ready within the rollout deadline, or keeps
+// failing, the fleet deploys the version before it again (see
+// checkRollouts). Deploying the deployed version changes nothing. The
+// caller has checked that the version exists and may run.
 func (f *Fleet) Deploy(ctx context.Context, id string, version int) (Summary, error) {
 	return f.DeployIf(ctx, id, version, nil)
 }
@@ -90,34 +92,19 @@ func (f *Fleet) DeployIf(ctx context.Context, id string, version int, expect *Ex
 		f.mu.Unlock()
 		return summary, nil
 	}
-	running := e.in.Desired == store.DesiredRunning
+	// While it runs, the deploy is a rollout that the fleet follows, from
+	// the version that was ready last (a deploy during a rollout keeps the
+	// version that rollout would go back to). While it is stopped, only the
+	// deployed version changes; its rollout comes at the next Play.
+	rollout := e.rollout
+	if e.in.Desired == store.DesiredRunning {
+		rollout = Rollout{From: e.fromVersion(), To: version, Phase: RolloutProgressing, StartedAt: f.now()}
+	}
 	f.mu.Unlock()
 
-	now := f.now()
-	if err := f.cfg.Store.Deploy(ctx, id, version, now); err != nil {
+	if err := f.deploy(ctx, e, id, version, rollout); err != nil {
 		return Summary{}, err
 	}
-	// Stored: the rest happens whether or not the caller still waits.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), commandTimeout)
-	defer cancel()
-	if running {
-		// One more look at the old runtime before it goes, so that what it
-		// completed since the last poll is counted for its version.
-		pollCtx, cancelPoll := context.WithTimeout(ctx, f.cfg.PollTimeout)
-		f.poll(pollCtx, f.targets(id), true)
-		cancelPoll()
-	}
-	f.mu.Lock()
-	e.in.Version = version
-	e.in.UpdatedAt = now
-	// The new version has not been ready yet.
-	e.ran, e.failure = false, ""
-	f.refresh(e, now)
-	f.mu.Unlock()
-	f.log.Info("version deployed", "integration", id, "version", version)
-
-	f.apply(ctx, id)
-
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return e.summary, nil

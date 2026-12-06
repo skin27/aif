@@ -23,7 +23,18 @@ type Derived struct {
 	// CountsAll: every flow of the version counts for the integration,
 	// because it was counted before its entry flows were known.
 	CountsAll bool
+	// Scaling is the scaling class of the version, ScalingSingleton or
+	// ScalingScalable; "" when it is not known (a version derived before the
+	// class was kept). ScalingReason says, for a singleton, why.
+	Scaling       string
+	ScalingReason string
 }
+
+// The scaling classes of a version.
+const (
+	ScalingSingleton = "singleton"
+	ScalingScalable  = "scalable"
+)
 
 // NewVersion is a version to store.
 type NewVersion struct {
@@ -63,6 +74,9 @@ type VersionEntries struct {
 	Version       int
 	Flows         []string
 	CountsAll     bool
+	// Scaling and ScalingReason as in Derived.
+	Scaling       string
+	ScalingReason string
 }
 
 // Draft is the draft of an integration.

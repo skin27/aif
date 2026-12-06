@@ -84,9 +84,16 @@ func (s *SQLite) CreateIntegration(ctx context.Context, in Integration, v NewVer
 	if exists > 0 {
 		return fmt.Errorf("integration %q: %w", in.ID, ErrExists)
 	}
+	r := in.Rollout
+	if r == nil {
+		r = &Rollout{}
+	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO integration
-		(id, name, desired_state, desired_replicas, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		in.ID, in.Name, string(in.Desired), in.Replicas, in.Version, toMillis(in.CreatedAt), toMillis(in.UpdatedAt)); err != nil {
+		(id, name, desired_state, desired_replicas, version, created_at, updated_at, min_replicas, max_replicas,
+			rollout_from, rollout_to, rollout_phase, rollout_reason, rollout_started_at, rollout_ended_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		in.ID, in.Name, string(in.Desired), in.Replicas, in.Version, toMillis(in.CreatedAt), toMillis(in.UpdatedAt),
+		in.MinReplicas, in.MaxReplicas, r.From, r.To, r.Phase, r.Reason, toMillis(r.StartedAt), toMillis(r.EndedAt)); err != nil {
 		return fmt.Errorf("create integration: %w", err)
 	}
 	if v.CreatedAt.IsZero() {
@@ -105,7 +112,8 @@ func (s *SQLite) CreateIntegration(ctx context.Context, in Integration, v NewVer
 func (s *SQLite) Integrations(ctx context.Context) ([]Integration, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, name, desired_state, desired_replicas, version, created_at, updated_at,
 			(SELECT COALESCE(MAX(number), 0) FROM version WHERE integration_id = integration.id),
-			EXISTS (SELECT 1 FROM draft WHERE integration_id = integration.id)
+			EXISTS (SELECT 1 FROM draft WHERE integration_id = integration.id),
+			min_replicas, max_replicas, rollout_from, rollout_to, rollout_phase, rollout_reason, rollout_started_at, rollout_ended_at
 		FROM integration ORDER BY id`)
 	if err != nil {
 		return nil, fmt.Errorf("list integrations: %w", err)
@@ -115,11 +123,17 @@ func (s *SQLite) Integrations(ctx context.Context) ([]Integration, error) {
 	for rows.Next() {
 		var in Integration
 		var desired string
-		var created, updated int64
-		if err := rows.Scan(&in.ID, &in.Name, &desired, &in.Replicas, &in.Version, &created, &updated, &in.Latest, &in.HasDraft); err != nil {
+		var created, updated, started, ended int64
+		var r Rollout
+		if err := rows.Scan(&in.ID, &in.Name, &desired, &in.Replicas, &in.Version, &created, &updated, &in.Latest, &in.HasDraft,
+			&in.MinReplicas, &in.MaxReplicas, &r.From, &r.To, &r.Phase, &r.Reason, &started, &ended); err != nil {
 			return nil, fmt.Errorf("list integrations: %w", err)
 		}
 		in.Desired, in.CreatedAt, in.UpdatedAt = DesiredState(desired), fromMillis(created), fromMillis(updated)
+		if r.To != 0 {
+			r.StartedAt, r.EndedAt = fromMillis(started), fromMillis(ended)
+			in.Rollout = &r
+		}
 		out = append(out, in)
 	}
 	if err := rows.Err(); err != nil {
@@ -138,6 +152,47 @@ func (s *SQLite) SetDesired(ctx context.Context, id string, desired DesiredState
 	n, err := res.RowsAffected()
 	if err != nil {
 		return fmt.Errorf("set desired state: %w", err)
+	}
+	if n == 0 {
+		return fmt.Errorf("integration %q: %w", id, ErrNotFound)
+	}
+	return nil
+}
+
+// SetReplicas implements Store.
+func (s *SQLite) SetReplicas(ctx context.Context, id string, replicas int, at time.Time) error {
+	return s.updateIntegration(ctx, "set replicas", id, `UPDATE integration SET desired_replicas = ?, updated_at = ? WHERE id = ?`,
+		replicas, toMillis(at), id)
+}
+
+// SetBounds implements Store.
+func (s *SQLite) SetBounds(ctx context.Context, id string, min, max, replicas int, at time.Time) error {
+	return s.updateIntegration(ctx, "set scaling bounds", id, `UPDATE integration
+		SET min_replicas = ?, max_replicas = ?, desired_replicas = ?, updated_at = ? WHERE id = ?`,
+		min, max, replicas, toMillis(at), id)
+}
+
+// SetRollout implements Store.
+func (s *SQLite) SetRollout(ctx context.Context, id string, r *Rollout) error {
+	if r == nil {
+		r = &Rollout{}
+	}
+	return s.updateIntegration(ctx, "set rollout", id, `UPDATE integration
+		SET rollout_from = ?, rollout_to = ?, rollout_phase = ?, rollout_reason = ?, rollout_started_at = ?, rollout_ended_at = ?
+		WHERE id = ?`,
+		r.From, r.To, r.Phase, r.Reason, toMillis(r.StartedAt), toMillis(r.EndedAt), id)
+}
+
+// updateIntegration runs an UPDATE of one integration; ErrNotFound when it
+// changed no row.
+func (s *SQLite) updateIntegration(ctx context.Context, what, id, query string, args ...any) error {
+	res, err := s.db.ExecContext(ctx, query, args...)
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
 	}
 	if n == 0 {
 		return fmt.Errorf("integration %q: %w", id, ErrNotFound)

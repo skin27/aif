@@ -107,6 +107,37 @@ func TestParseServe(t *testing.T) {
 		{name: "an unknown effort", args: []string{"--agent-effort", "extreme"}, wantErr: "--agent-effort"},
 		{name: "a tiny budget", args: []string{"--agent-session-budget", "10"}, wantErr: "--agent-session-budget"},
 		{name: "a budget that is not a number", env: map[string]string{"AIF_AGENT_SESSION_BUDGET": "lots"}, wantErr: "AIF_AGENT_SESSION_BUDGET"},
+		{name: "the orchestrator's defaults", check: func(t *testing.T, o options) {
+			if o.orchestrator != "process" || o.namespace != "aif" || o.kubeconfig != "" || o.runtimeImage != "dif:dev" ||
+				o.monitorAccess != "direct" || o.rolloutDeadline != 2*time.Minute || o.workbenchURL != "" || !o.needsDif() {
+				t.Errorf("options: %+v", o)
+			}
+		}},
+		{name: "kubernetes from the environment", env: map[string]string{
+			"AIF_ORCHESTRATOR": "kubernetes", "AIF_NAMESPACE": "factory", "KUBECONFIG": "/home/me/.kube/config",
+			"AIF_RUNTIME_IMAGE": "dif:1.2", "AIF_ROLLOUT_DEADLINE": "90s",
+			"AIF_WORKBENCH_URL": "http://127.0.0.1:8090/mcp", "AIF_WORKBENCH_TOKEN": "secret",
+		}, check: func(t *testing.T, o options) {
+			if o.orchestrator != "kubernetes" || o.namespace != "factory" || o.kubeconfig != "/home/me/.kube/config" || o.runtimeImage != "dif:1.2" ||
+				o.monitorAccess != "proxy" || o.rolloutDeadline != 90*time.Second || o.workbenchURL != "http://127.0.0.1:8090/mcp" ||
+				o.workbenchToken != "secret" || o.needsDif() {
+				t.Errorf("options: %+v", o)
+			}
+		}},
+		{name: "kubernetes flags", args: []string{"--orchestrator", "kubernetes", "--namespace", "n1", "--kubeconfig", "k", "--monitor-access", "direct",
+			"--runtime-image", "r", "--rollout-deadline", "30s"}, env: map[string]string{"AIF_NAMESPACE": "other"},
+			check: func(t *testing.T, o options) {
+				if o.namespace != "n1" || o.kubeconfig != "k" || o.monitorAccess != "direct" || o.runtimeImage != "r" || o.rolloutDeadline != 30*time.Second || !o.needsDif() {
+					t.Errorf("options: %+v", o)
+				}
+			}},
+		{name: "an unknown orchestrator", args: []string{"--orchestrator", "nomad"}, wantErr: "--orchestrator"},
+		{name: "a bad namespace", args: []string{"--namespace", "Not_A_Name"}, wantErr: "--namespace"},
+		{name: "an unknown monitor access", args: []string{"--monitor-access", "tunnel"}, wantErr: "--monitor-access"},
+		{name: "a rollout deadline too short", args: []string{"--rollout-deadline", "1s"}, wantErr: "--rollout-deadline"},
+		{name: "a rollout deadline that is not a duration", env: map[string]string{"AIF_ROLLOUT_DEADLINE": "soon"}, wantErr: "AIF_ROLLOUT_DEADLINE"},
+		{name: "a workbench URL without a token", args: []string{"--workbench-url", "http://127.0.0.1:8090/mcp"}, wantErr: "AIF_WORKBENCH_TOKEN"},
+		{name: "a workbench URL that is not one", args: []string{"--workbench-url", "127.0.0.1:8090"}, env: map[string]string{"AIF_WORKBENCH_TOKEN": "t"}, wantErr: "--workbench-url"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -127,6 +158,60 @@ func TestParseServe(t *testing.T) {
 	}
 	if _, err := parseServe([]string{"--help"}, env(nil), io.Discard); !errors.Is(err, flag.ErrHelp) {
 		t.Errorf("--help: %v", err)
+	}
+}
+
+// In a pod, the namespace is the pod's own; the workbench's token may come
+// from a file.
+func TestParseServeInAPod(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "namespace"), []byte("integrations\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	token := filepath.Join(dir, "token")
+	if err := os.WriteFile(token, []byte("from-a-file\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	saved := serviceAccountDir
+	serviceAccountDir = dir
+	t.Cleanup(func() { serviceAccountDir = saved })
+	o, err := parseServe([]string{"--orchestrator", "kubernetes"}, env(map[string]string{
+		"AIF_WORKBENCH_URL": "http://127.0.0.1:8090/mcp", "AIF_WORKBENCH_TOKEN_FILE": token,
+	}), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.namespace != "integrations" || o.monitorAccess != "direct" || o.workbenchToken != "from-a-file" || o.needsDif() {
+		t.Errorf("options in a pod: %+v", o)
+	}
+	if _, err := parseServe(nil, env(map[string]string{"AIF_WORKBENCH_URL": "http://x/mcp", "AIF_WORKBENCH_TOKEN_FILE": filepath.Join(dir, "nope")}), io.Discard); err == nil ||
+		!strings.Contains(err.Error(), "AIF_WORKBENCH_TOKEN_FILE") {
+		t.Errorf("a token file that is missing: %v", err)
+	}
+}
+
+// With Kubernetes, a cluster that cannot be reached stops the start, and
+// says so.
+func TestServeWithAnUnreachableCluster(t *testing.T) {
+	dir := t.TempDir()
+	kubeconfig := filepath.Join(dir, "kubeconfig")
+	config := "apiVersion: v1\nkind: Config\nclusters:\n- name: c\n  cluster:\n    server: https://127.0.0.1:1\n" +
+		"contexts:\n- name: c\n  context:\n    cluster: c\n    user: u\ncurrent-context: c\nusers:\n- name: u\n  user:\n    token: t\n"
+	if err := os.WriteFile(kubeconfig, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	code := run(context.Background(), []string{"serve", "--data", dir, "--orchestrator", "kubernetes", "--kubeconfig", kubeconfig,
+		"--workbench-url", "http://127.0.0.1:1/mcp"}, env(map[string]string{"AIF_WORKBENCH_TOKEN": "t"}), io.Discard, &stderr)
+	if code != exitFailure || !strings.Contains(stderr.String(), "kubernetes at https://127.0.0.1:1") || !strings.Contains(stderr.String(), "reachable") {
+		t.Errorf("exit code %d, stderr:\n%s", code, stderr.String())
+	}
+	// Without a kubeconfig, outside a pod.
+	stderr.Reset()
+	code = run(context.Background(), []string{"serve", "--data", dir, "--orchestrator", "kubernetes",
+		"--workbench-url", "http://127.0.0.1:1/mcp"}, env(map[string]string{"AIF_WORKBENCH_TOKEN": "t"}), io.Discard, &stderr)
+	if code != exitFailure || !strings.Contains(stderr.String(), "not in a pod") {
+		t.Errorf("exit code %d, stderr:\n%s", code, stderr.String())
 	}
 }
 

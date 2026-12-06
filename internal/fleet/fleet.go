@@ -52,7 +52,9 @@ type Config struct {
 	// PollTimeout bounds one status request. It must be below PollInterval;
 	// default three quarters of it.
 	PollTimeout time.Duration
-	// PollConcurrency is how many instances are polled at once. Default 8.
+	// PollConcurrency is how many instances are polled at once. Default 32,
+	// so that 300 instances that answer within 100ms are polled within one
+	// interval of 2s.
 	PollConcurrency int
 	// FlushInterval is how often what was counted is written to the store.
 	// Default 1s.
@@ -65,6 +67,13 @@ type Config struct {
 	StartupGrace time.Duration
 	// StatsRetention is how long per-minute rollups are kept. Default 48h.
 	StatsRetention time.Duration
+	// RolloutDeadline is how long a deployed version may take until as
+	// many of its instances are ready as should run, before the fleet
+	// deploys the version before it again. Default 2m.
+	RolloutDeadline time.Duration
+	// RolloutRestarts is how often an instance of a deployed version may
+	// restart before the rollout is given up. Default 3.
+	RolloutRestarts int
 }
 
 func (c Config) withDefaults() (Config, error) {
@@ -87,7 +96,13 @@ func (c Config) withDefaults() (Config, error) {
 		return c, fmt.Errorf("fleet: poll timeout %v must be below the poll interval %v", c.PollTimeout, c.PollInterval)
 	}
 	if c.PollConcurrency <= 0 {
-		c.PollConcurrency = 8
+		c.PollConcurrency = 32
+	}
+	if c.RolloutDeadline <= 0 {
+		c.RolloutDeadline = 2 * time.Minute
+	}
+	if c.RolloutRestarts <= 0 {
+		c.RolloutRestarts = 3
 	}
 	if c.FlushInterval <= 0 {
 		c.FlushInterval = time.Second
@@ -184,6 +199,7 @@ func (f *Fleet) Load(ctx context.Context) error {
 	for _, v := range entries {
 		if e := f.entries[v.IntegrationID]; e != nil {
 			e.entries[v.Version] = counting{entry: v.Flows, all: v.CountsAll}
+			e.setClass(v.Version, v.Scaling, v.ScalingReason)
 		}
 	}
 	// A version that counted and whose structure is not known counts all
@@ -309,6 +325,14 @@ func (f *Fleet) Monitors(id string) ([]Monitor, error) {
 	return out, nil
 }
 
+// rolledOut reports whether the deployed version reached the instances
+// since it was deployed: its rollout completed, or it is the version a
+// rollout went back to.
+func (e *entry) rolledOut() bool {
+	r := e.rollout
+	return (r.Phase == RolloutComplete && r.To == e.in.Version) || (r.Phase == RolloutReverted && r.From == e.in.Version)
+}
+
 // LastRan returns the version of an integration that ran last: of the
 // versions a runtime answered for, the one whose flows completed or failed
 // a message last (the highest number when none did). ok is false when no
@@ -320,13 +344,7 @@ func (f *Fleet) LastRan(id string) (version int, ok bool, err error) {
 	if e == nil {
 		return 0, false, fmt.Errorf("integration %q: %w", id, ErrNotFound)
 	}
-	var at time.Time
-	for k, t := range e.totals {
-		seen := later(t.LastProcessedAt, t.LastFailedAt)
-		if !ok || seen.After(at) || (seen.Equal(at) && k.version > version) {
-			version, at, ok = k.version, seen, true
-		}
-	}
+	version, ok = e.lastRan()
 	return version, ok, nil
 }
 
@@ -351,6 +369,10 @@ func (f *Fleet) Create(ctx context.Context, n NewIntegration) (Detail, error) {
 		ID: n.ID, Name: n.Name, Desired: n.Desired, Replicas: 1, Version: 1,
 		CreatedAt: now, UpdatedAt: now, Latest: 1,
 	}
+	if in.Desired == store.DesiredRunning {
+		// A first version that runs is a rollout with nothing to go back to.
+		in.Rollout = &store.Rollout{To: 1, Phase: store.RolloutProgressing, StartedAt: now}
+	}
 	version := n.Version
 	version.CreatedAt = now
 	if err := f.cfg.Store.CreateIntegration(ctx, in, version); err != nil {
@@ -361,8 +383,10 @@ func (f *Fleet) Create(ctx context.Context, n NewIntegration) (Detail, error) {
 	defer cancel()
 	f.mu.Lock()
 	e := newEntry(in)
+	e.resumed = false // its rollout starts now
 	if d := version.Derived; d != nil && d.Parsed {
 		e.entries[in.Version] = counting{entry: d.EntryFlows, all: d.CountsAll}
+		e.setClass(in.Version, d.Scaling, d.ScalingReason)
 	}
 	f.entries[in.ID] = e
 	e.summary = f.summarize(e, now)
@@ -383,12 +407,15 @@ func (f *Fleet) Play(ctx context.Context, id string) (Summary, error) {
 	return f.setDesired(ctx, id, store.DesiredRunning, nil)
 }
 
-// Expect is what a change assumes of an integration: its deployed version
-// and desired state. A change made with an Expect is made only when they
-// still hold, under the lock every change of the integration takes.
+// Expect is what a change assumes of an integration: its deployed version,
+// its desired state and the replicas it runs while it runs. A change made
+// with an Expect is made only when they still hold, under the lock every
+// change of the integration takes. A zero Version or Replicas is not
+// checked.
 type Expect struct {
-	Version int
-	Desired store.DesiredState
+	Version  int
+	Desired  store.DesiredState
+	Replicas int
 }
 
 // MovedError is a change refused because the integration is not what it
@@ -403,10 +430,12 @@ func (e *entry) check(expect *Expect) error {
 	switch {
 	case expect == nil:
 		return nil
-	case e.in.Version != expect.Version:
+	case expect.Version != 0 && e.in.Version != expect.Version:
 		return &MovedError{Reason: fmt.Sprintf("the deployed version of %s is v%d now, not v%d", e.in.ID, e.in.Version, expect.Version)}
 	case e.in.Desired != expect.Desired:
 		return &MovedError{Reason: fmt.Sprintf("%s is set to %s now, not %s", e.in.ID, e.in.Desired, expect.Desired)}
+	case expect.Replicas != 0 && e.replicas() != expect.Replicas:
+		return &MovedError{Reason: fmt.Sprintf("%s is set to %d replicas now, not %d", e.in.ID, e.replicas(), expect.Replicas)}
 	}
 	return nil
 }
@@ -459,9 +488,26 @@ func (f *Fleet) setDesired(ctx context.Context, id string, desired store.Desired
 	f.mu.Lock()
 	e.in.Desired = desired
 	e.ran, e.failure = false, ""
+	// A rollout that progresses waits while the integration is stopped,
+	// and its deadline starts again at Play. A version that did not roll out
+	// completely since it was deployed (deployed while stopped, never run,
+	// reverted or failed before) gets its rollout at Play, from the version
+	// that ran last.
+	var rollout Rollout
+	switch {
+	case desired != store.DesiredRunning:
+	case e.rollout.Phase == RolloutProgressing:
+		rollout = e.rollout
+		rollout.StartedAt = now
+	case !e.rolledOut():
+		rollout = Rollout{From: e.fromVersion(), To: e.in.Version, Phase: RolloutProgressing, StartedAt: now}
+	}
 	f.refresh(e, now)
 	summary := e.summary
 	f.mu.Unlock()
+	if rollout.Active() {
+		f.beginRollout(ctx, id, rollout)
+	}
 	f.log.Info("desired state changed", "integration", id, "desired", string(desired))
 
 	if desired == store.DesiredStopped {
@@ -509,10 +555,10 @@ func (f *Fleet) Stats(ctx context.Context, id, flow string, minutes int) ([]stor
 	return fillBuckets(rows, from, to), nil
 }
 
-// applyAll hands every integration's desired state to the orchestrator.
+// applyAll hands every integration's desired state to the orchestrator, one
+// integration at a time: the lock of commands is taken for each, so that
+// the fleet takes commands and shows what runs while it goes on.
 func (f *Fleet) applyAll(ctx context.Context) {
-	f.commands.Lock()
-	defer f.commands.Unlock()
 	f.mu.Lock()
 	ids := make([]string, 0, len(f.entries))
 	for id := range f.entries {
@@ -521,7 +567,12 @@ func (f *Fleet) applyAll(ctx context.Context) {
 	f.mu.Unlock()
 	sort.Strings(ids)
 	for _, id := range ids {
+		if ctx.Err() != nil {
+			return
+		}
+		f.commands.Lock()
 		f.apply(ctx, id)
+		f.commands.Unlock()
 	}
 }
 
@@ -535,14 +586,11 @@ func (f *Fleet) retryUnapplied(ctx context.Context) {
 		}
 	}
 	f.mu.Unlock()
-	if len(ids) == 0 {
-		return
-	}
-	f.commands.Lock()
-	defer f.commands.Unlock()
 	sort.Strings(ids)
 	for _, id := range ids {
+		f.commands.Lock()
 		f.apply(ctx, id)
+		f.commands.Unlock()
 	}
 }
 
@@ -558,13 +606,22 @@ func (f *Fleet) apply(ctx context.Context, id string) {
 	}
 	in := e.in
 	run := in.Desired == store.DesiredRunning && !f.draining
+	spec := orchestrator.Spec{IntegrationID: id, Version: in.Version, Singleton: e.scalingOf(in.Version).Class == ClassSingleton}
+	if run {
+		spec.Replicas = e.replicas()
+	}
 	f.mu.Unlock()
 
-	spec := orchestrator.Spec{IntegrationID: id, Version: in.Version}
-	var err error
-	if run {
-		spec.Replicas = in.Replicas
-		spec.Source, err = f.cfg.Store.Source(ctx, id, in.Version)
+	// Every apply has a deadline of its own, also on the poll loop's
+	// context, which has none.
+	ctx, cancel := context.WithTimeout(ctx, applyTimeout)
+	defer cancel()
+	// The source goes along also when nothing should run: an orchestrator
+	// that keeps what it ran (a Deployment at zero replicas) keeps it whole.
+	source, err := f.cfg.Store.Source(ctx, id, in.Version)
+	spec.Source = source
+	if err == nil && run {
+		f.rollAnew(ctx, id, spec)
 	}
 	if err == nil {
 		err = f.cfg.Orchestrator.Apply(ctx, spec)
@@ -591,6 +648,36 @@ func (f *Fleet) apply(ctx context.Context, id string) {
 		}
 	}
 	f.refresh(e, now)
+}
+
+// applyTimeout bounds one apply of a desired state.
+const applyTimeout = 20 * time.Second
+
+// rollAnew records a rollout of the deployed version onto itself when the
+// orchestrator will replace the instances of an integration that runs,
+// though its spec did not change (a new runtime image), so that it is
+// followed and judged as any other. The caller holds f.commands.
+func (f *Fleet) rollAnew(ctx context.Context, id string, spec orchestrator.Spec) {
+	r, ok := f.cfg.Orchestrator.(orchestrator.Restarting)
+	if !ok {
+		return
+	}
+	reason := r.Restarts(spec)
+	if reason == "" {
+		return
+	}
+	f.mu.Lock()
+	e := f.entries[id]
+	progressing := e == nil || e.rollout.Phase == RolloutProgressing
+	f.mu.Unlock()
+	if progressing {
+		return
+	}
+	f.log.Info("the orchestrator replaces the instances", "integration", id, "version", spec.Version, "reason", reason)
+	f.beginRollout(ctx, id, Rollout{From: spec.Version, To: spec.Version, Phase: RolloutProgressing, Reason: reason, StartedAt: f.now()})
+	f.mu.Lock()
+	e.replaceAll = true
+	f.mu.Unlock()
 }
 
 // Drain stops every runtime and waits, until ctx is done, for the

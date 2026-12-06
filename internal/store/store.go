@@ -41,6 +41,30 @@ type Integration struct {
 	// has a draft. Integrations reads them; CreateIntegration ignores them.
 	Latest   int
 	HasDraft bool
+	// MinReplicas and MaxReplicas are the scaling bounds a person set; 0
+	// when not set, which means the default of the integration's class.
+	MinReplicas int
+	MaxReplicas int
+	// Rollout is the last rollout; nil when there is none to show.
+	Rollout *Rollout
+}
+
+// The phases of a Rollout.
+const (
+	RolloutProgressing = "progressing"
+	RolloutComplete    = "complete"
+	RolloutReverted    = "reverted"
+	RolloutFailed      = "failed"
+)
+
+// Rollout is a deploy as it reaches the instances of an integration.
+type Rollout struct {
+	From      int // 0 for a first version
+	To        int
+	Phase     string
+	Reason    string
+	StartedAt time.Time
+	EndedAt   time.Time // zero while it progresses
 }
 
 // FlowTotal holds the cumulative counts of one flow of one version of an
@@ -143,6 +167,19 @@ type Store interface {
 	// SetDesired changes the desired state. It returns ErrNotFound for an
 	// unknown id.
 	SetDesired(ctx context.Context, id string, desired DesiredState, at time.Time) error
+	// SetReplicas changes the replicas wanted while the integration runs. It
+	// returns ErrNotFound for an unknown id.
+	SetReplicas(ctx context.Context, id string, replicas int, at time.Time) error
+	// SetBounds changes the scaling bounds and the replicas, in one
+	// transaction. It returns ErrNotFound for an unknown id.
+	SetBounds(ctx context.Context, id string, min, max, replicas int, at time.Time) error
+	// SetRollout records the last rollout of an integration; nil forgets it.
+	// It returns ErrNotFound for an unknown id.
+	SetRollout(ctx context.Context, id string, r *Rollout) error
+	// DeployRollout makes a version the deployed one and records the
+	// rollout of the integration, in one transaction. It returns ErrNotFound
+	// for an unknown integration or version.
+	DeployRollout(ctx context.Context, id string, number int, at time.Time, r *Rollout) error
 	// Source returns the DIL document of a version, or ErrNotFound.
 	Source(ctx context.Context, id string, version int) (string, error)
 
@@ -154,6 +191,9 @@ type Store interface {
 	// SetDerived records what the workbench made of a version. A version
 	// is immutable: it is filled in once and later calls change nothing.
 	SetDerived(ctx context.Context, id string, number int, d Derived) error
+	// SetScaling records the scaling class of a version that was derived
+	// before its class was kept. A class that is known is not changed.
+	SetScaling(ctx context.Context, id string, number int, scaling, reason string) error
 	// AddVersion stores v as the version after base and discards the draft,
 	// in one transaction, and returns its number. It returns ErrStale when
 	// base is not the latest version, ErrNotFound for an unknown id.

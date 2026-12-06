@@ -1,6 +1,7 @@
 // Command aif is the Factory: the control plane of AIF. `aif serve` stores
-// integrations, runs each as a local DIF runtime, and serves the API of
-// api/openapi.yaml and the web UI.
+// integrations, runs each as local DIF runtimes or as a Deployment in
+// Kubernetes (--orchestrator), and serves the API of api/openapi.yaml and
+// the web UI.
 package main
 
 import (
@@ -17,7 +18,7 @@ import (
 )
 
 // version is the version of the Factory. /api/health reports it.
-const version = "0.3.0"
+const version = "0.4.0"
 
 // Exit codes.
 const (

@@ -208,7 +208,11 @@ type rig struct {
 	f     *Fleet
 	// status replaces the HTTP client when set.
 	status StatusClient
-	logs   logBuffer
+	// orchestrator replaces the fake orchestrator when set; configure
+	// changes the configuration of the fleet.
+	orchestrator orchestrator.Orchestrator
+	configure    func(*Config)
+	logs         logBuffer
 }
 
 // logBuffer collects what the fleet logs.
@@ -253,7 +257,7 @@ func (r *rig) open() {
 	r.db = &countingStore{Store: db}
 	r.orch = newFakeOrchestrator()
 	r.sink = &sink{}
-	f, err := New(Config{
+	cfg := Config{
 		Store:        r.db,
 		Orchestrator: r.orch,
 		Client:       client,
@@ -262,7 +266,14 @@ func (r *rig) open() {
 		Now:          r.clock.Now,
 		PollInterval: time.Second,
 		PollTimeout:  300 * time.Millisecond,
-	})
+	}
+	if r.orchestrator != nil {
+		cfg.Orchestrator = r.orchestrator
+	}
+	if r.configure != nil {
+		r.configure(&cfg)
+	}
+	f, err := New(cfg)
 	if err != nil {
 		r.t.Fatal(err)
 	}

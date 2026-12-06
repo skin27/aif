@@ -35,9 +35,25 @@ func (s *Service) version(ctx context.Context, id string, number int) (store.Ver
 func (s *Service) derive(ctx context.Context, id string, v *store.Version) (store.Derived, *dil.Graph, error) {
 	if v.Derived != nil {
 		g, err := graphOf(*v.Derived)
+		if err == nil && v.Derived.Parsed && v.Derived.Scaling == "" {
+			// Derived before its scaling class was kept: the graph says.
+			err = s.fillScaling(ctx, id, v, g)
+		}
 		return *v.Derived, g, err
 	}
 	return s.deriveNow(ctx, id, v, false)
+}
+
+// fillScaling keeps the scaling class of a version derived before the class
+// was kept, and tells the fleet.
+func (s *Service) fillScaling(ctx context.Context, id string, v *store.Version, g *dil.Graph) error {
+	scaling, reason := scalingOf(g)
+	if err := s.cfg.Store.SetScaling(ctx, id, v.Number, scaling, reason); err != nil {
+		return err
+	}
+	v.Derived.Scaling, v.Derived.ScalingReason = scaling, reason
+	s.cfg.Fleet.SetScaling(id, v.Number, scaling, reason)
+	return nil
 }
 
 // deriveNow asks the workbench for what a version is made of and keeps it.
@@ -54,6 +70,7 @@ func (s *Service) deriveNow(ctx context.Context, id string, v *store.Version, co
 		// and the store keeps another.
 		countsAll := s.cfg.Fleet.SetEntryFlows(id, v.Number, a.derived.EntryFlows)
 		a.derived.CountsAll = countsAll || counted
+		s.cfg.Fleet.SetScaling(id, v.Number, a.derived.Scaling, a.derived.ScalingReason)
 	} else {
 		s.log.Warn("a version does not parse: it has no structure", "integration", id, "version", v.Number)
 	}
@@ -108,6 +125,10 @@ func (s *Service) Prime(ctx context.Context) error {
 			return fmt.Errorf("prime: %w", err)
 		}
 		if v.Derived != nil {
+			// Its scaling class may not be known yet.
+			if _, _, err := s.derive(ctx, k.id, &v); err != nil {
+				s.log.Warn("scaling class of a version not kept", "integration", k.id, "version", k.version, "error", err)
+			}
 			continue
 		}
 		if _, _, err := s.deriveNow(ctx, k.id, &v, counted[k]); err != nil {

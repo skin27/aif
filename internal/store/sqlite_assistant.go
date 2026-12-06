@@ -261,15 +261,15 @@ func (s *SQLite) AppendMessage(ctx context.Context, sessionID string, m ChatMess
 	})
 }
 
-const changeColumns = `id, integration_id, kind, version, status, title, rationale, payload_hash, assumed_version,
-	assumed_desired, review, session_id, tool_use_id, created_at, decided_at, outcome`
+const changeColumns = `id, integration_id, kind, version, replicas, status, title, rationale, payload_hash, assumed_version,
+	assumed_desired, assumed_replicas, review, session_id, tool_use_id, created_at, decided_at, outcome`
 
 // CreateChange implements Assistant.
 func (s *SQLite) CreateChange(ctx context.Context, c Change) error {
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO change_request (`+changeColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		c.ID, c.IntegrationID, c.Kind, c.Version, c.Status, c.Title, c.Rationale, c.PayloadHash, c.AssumedVersion,
-		c.AssumedDesired, c.Review, c.SessionID, c.ToolUseID, toMillis(c.CreatedAt), toMillis(c.DecidedAt), c.Outcome); err != nil {
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.ID, c.IntegrationID, c.Kind, c.Version, c.Replicas, c.Status, c.Title, c.Rationale, c.PayloadHash, c.AssumedVersion,
+		c.AssumedDesired, c.AssumedReplicas, c.Review, c.SessionID, c.ToolUseID, toMillis(c.CreatedAt), toMillis(c.DecidedAt), c.Outcome); err != nil {
 		return fmt.Errorf("create change request: %w", err)
 	}
 	return nil
@@ -278,8 +278,8 @@ func (s *SQLite) CreateChange(ctx context.Context, c Change) error {
 func scanChange(row interface{ Scan(...any) error }) (Change, error) {
 	var c Change
 	var created, decided int64
-	if err := row.Scan(&c.ID, &c.IntegrationID, &c.Kind, &c.Version, &c.Status, &c.Title, &c.Rationale, &c.PayloadHash,
-		&c.AssumedVersion, &c.AssumedDesired, &c.Review, &c.SessionID, &c.ToolUseID, &created, &decided, &c.Outcome); err != nil {
+	if err := row.Scan(&c.ID, &c.IntegrationID, &c.Kind, &c.Version, &c.Replicas, &c.Status, &c.Title, &c.Rationale, &c.PayloadHash,
+		&c.AssumedVersion, &c.AssumedDesired, &c.AssumedReplicas, &c.Review, &c.SessionID, &c.ToolUseID, &created, &decided, &c.Outcome); err != nil {
 		return Change{}, err
 	}
 	c.CreatedAt, c.DecidedAt = fromMillis(created), fromMillis(decided)

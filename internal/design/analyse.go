@@ -206,6 +206,7 @@ func derivedOf(text, canonical string, g *dil.Graph) (store.Derived, error) {
 	if entry == nil {
 		entry = []string{}
 	}
+	scaling, reason := scalingOf(g)
 	return store.Derived{
 		Parsed:        true,
 		CanonicalText: text,
@@ -213,7 +214,17 @@ func derivedOf(text, canonical string, g *dil.Graph) (store.Derived, error) {
 		Graph:         string(raw),
 		FlowCount:     len(g.Flows),
 		EntryFlows:    entry,
+		Scaling:       scaling,
+		ScalingReason: reason,
 	}, nil
+}
+
+// scalingOf is the scaling class of a graph, as the store keeps it.
+func scalingOf(g *dil.Graph) (scaling, reason string) {
+	if singleton, why := dil.Singleton(g); singleton {
+		return store.ScalingSingleton, why
+	}
+	return store.ScalingScalable, ""
 }
 
 // graphOf reads the graph the store keeps; nil when the document does not

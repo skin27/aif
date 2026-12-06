@@ -70,18 +70,21 @@ type Change struct {
 	IntegrationID  string
 	Kind           string
 	Version        int
+	Replicas       int // for a scale
 	Status         string
 	Title          string
 	Rationale      string
 	PayloadHash    string
 	AssumedVersion int
 	AssumedDesired string
-	Review         string
-	SessionID      string
-	ToolUseID      string
-	CreatedAt      time.Time
-	DecidedAt      time.Time
-	Outcome        string
+	// AssumedReplicas is, for a scale, the replicas it assumes; 0 otherwise.
+	AssumedReplicas int
+	Review          string
+	SessionID       string
+	ToolUseID       string
+	CreatedAt       time.Time
+	DecidedAt       time.Time
+	Outcome         string
 }
 
 // ChangeFilter selects change requests; an empty field selects all.

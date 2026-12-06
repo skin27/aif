@@ -1,0 +1,145 @@
+{
+  "kind": "Deployment",
+  "apiVersion": "apps/v1",
+  "metadata": {
+    "name": "aif-orders",
+    "namespace": "aif",
+    "labels": {
+      "aif.dev/integration": "orders",
+      "aif.dev/managed-by": "aif",
+      "aif.dev/version": "7"
+    },
+    "annotations": {
+      "aif.dev/spec-hash": "0b854d9d18a049decddffbf09073459b"
+    }
+  },
+  "spec": {
+    "replicas": 3,
+    "selector": {
+      "matchLabels": {
+        "aif.dev/integration": "orders",
+        "aif.dev/managed-by": "aif"
+      }
+    },
+    "template": {
+      "metadata": {
+        "labels": {
+          "aif.dev/integration": "orders",
+          "aif.dev/managed-by": "aif",
+          "aif.dev/version": "7"
+        }
+      },
+      "spec": {
+        "volumes": [
+          {
+            "name": "config",
+            "secret": {
+              "secretName": "aif-orders-v7"
+            }
+          },
+          {
+            "name": "data",
+            "emptyDir": {
+              "sizeLimit": "1Gi"
+            }
+          }
+        ],
+        "containers": [
+          {
+            "name": "dif",
+            "image": "dif:dev",
+            "args": [
+              "run",
+              "--config",
+              "/etc/dif/service.json"
+            ],
+            "ports": [
+              {
+                "name": "monitor",
+                "containerPort": 9090,
+                "protocol": "TCP"
+              }
+            ],
+            "env": [
+              {
+                "name": "GOMEMLIMIT",
+                "value": "192MiB"
+              }
+            ],
+            "resources": {
+              "limits": {
+                "cpu": "1",
+                "memory": "256Mi"
+              },
+              "requests": {
+                "cpu": "100m",
+                "memory": "64Mi"
+              }
+            },
+            "volumeMounts": [
+              {
+                "name": "config",
+                "readOnly": true,
+                "mountPath": "/etc/dif"
+              },
+              {
+                "name": "data",
+                "mountPath": "/data"
+              }
+            ],
+            "livenessProbe": {
+              "httpGet": {
+                "path": "/livez",
+                "port": "monitor"
+              },
+              "periodSeconds": 10
+            },
+            "readinessProbe": {
+              "httpGet": {
+                "path": "/readyz",
+                "port": "monitor"
+              },
+              "periodSeconds": 2
+            },
+            "startupProbe": {
+              "httpGet": {
+                "path": "/startupz",
+                "port": "monitor"
+              },
+              "periodSeconds": 2,
+              "failureThreshold": 20
+            },
+            "terminationMessagePolicy": "FallbackToLogsOnError",
+            "imagePullPolicy": "IfNotPresent",
+            "securityContext": {
+              "capabilities": {
+                "drop": [
+                  "ALL"
+                ]
+              },
+              "readOnlyRootFilesystem": true,
+              "allowPrivilegeEscalation": false
+            }
+          }
+        ],
+        "terminationGracePeriodSeconds": 40,
+        "automountServiceAccountToken": false,
+        "securityContext": {
+          "runAsUser": 65532,
+          "runAsGroup": 65532,
+          "runAsNonRoot": true,
+          "seccompProfile": {
+            "type": "RuntimeDefault"
+          }
+        }
+      }
+    },
+    "strategy": {
+      "type": "RollingUpdate",
+      "rollingUpdate": {
+        "maxUnavailable": 0,
+        "maxSurge": 1
+      }
+    }
+  }
+}

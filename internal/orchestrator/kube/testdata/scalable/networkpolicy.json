@@ -1,0 +1,43 @@
+{
+  "kind": "NetworkPolicy",
+  "apiVersion": "networking.k8s.io/v1",
+  "metadata": {
+    "name": "aif-orders",
+    "namespace": "aif",
+    "labels": {
+      "aif.dev/integration": "orders",
+      "aif.dev/managed-by": "aif",
+      "aif.dev/version": "7"
+    }
+  },
+  "spec": {
+    "podSelector": {
+      "matchLabels": {
+        "aif.dev/integration": "orders",
+        "aif.dev/managed-by": "aif"
+      }
+    },
+    "ingress": [
+      {
+        "ports": [
+          {
+            "protocol": "TCP",
+            "port": 9090
+          }
+        ],
+        "from": [
+          {
+            "podSelector": {
+              "matchLabels": {
+                "app.kubernetes.io/name": "aif-factory"
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "policyTypes": [
+      "Ingress"
+    ]
+  }
+}

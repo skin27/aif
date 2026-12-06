@@ -162,6 +162,12 @@ func New(cfg Config) (*Orchestrator, error) {
 	return o, nil
 }
 
+// MaxInstances implements orchestrator.Limited: more than one replica is run
+// as one, as a local process is a development stand-in for a pod.
+func (o *Orchestrator) MaxInstances() int { return 1 }
+
+var _ orchestrator.Limited = (*Orchestrator)(nil)
+
 // Apply implements orchestrator.Orchestrator. More than one replica is run
 // as one: a local process is a development stand-in for a pod.
 func (o *Orchestrator) Apply(ctx context.Context, spec orchestrator.Spec) error {

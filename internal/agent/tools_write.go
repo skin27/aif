@@ -433,6 +433,19 @@ func mutateTools() []*tool {
 			input: object([]string{"integration", "rationale"}, map[string]*schema{"integration": idSchema(), "rationale": rationale}),
 			run:   propose(changes.KindStop),
 		},
+		{
+			name: "propose_scale", tier: TierMutate,
+			description: "Propose how many instances of an integration should run. This executes nothing: it creates a change " +
+				"request that a human approves or rejects. The number must be within the integration's scaling bounds, and " +
+				"a singleton (a flow whose source fires or polls by itself, such as a timer) runs one instance only; " +
+				"get_rollout shows both. While the integration is stopped, the number is used when it is started.",
+			input: object([]string{"integration", "replicas", "rationale"}, map[string]*schema{
+				"integration": idSchema(),
+				"replicas":    integer("How many instances should run.", 1, 100),
+				"rationale":   rationale,
+			}),
+			run: propose(changes.KindScale),
+		},
 	}
 }
 
@@ -441,13 +454,14 @@ func propose(kind string) func(ctx context.Context, c *call) (any, error) {
 		var in struct {
 			Integration string `json:"integration"`
 			Version     int    `json:"version"`
+			Replicas    int    `json:"replicas"`
 			Rationale   string `json:"rationale"`
 		}
 		if err := c.decode(&in); err != nil {
 			return nil, err
 		}
 		ch, err := c.deps.changes.Propose(ctx, changes.Proposal{
-			Kind: kind, Integration: in.Integration, Version: in.Version, Rationale: strings.TrimSpace(in.Rationale),
+			Kind: kind, Integration: in.Integration, Version: in.Version, Replicas: in.Replicas, Rationale: strings.TrimSpace(in.Rationale),
 			SessionID: c.session, ToolUseID: c.toolUse,
 		})
 		if err != nil {

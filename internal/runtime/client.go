@@ -55,13 +55,21 @@ type Client struct {
 
 // NewClient returns a Client. timeout bounds one whole request and is the
 // upper limit for calls whose context has no earlier deadline.
-func NewClient(timeout time.Duration) *Client {
-	transport := &http.Transport{
-		Proxy:                 nil, // a monitor port is reached directly, never through a proxy
-		DialContext:           (&net.Dialer{Timeout: timeout}).DialContext,
-		ResponseHeaderTimeout: timeout,
-		MaxIdleConnsPerHost:   2,
-		IdleConnTimeout:       30 * time.Second,
+func NewClient(timeout time.Duration) *Client { return NewClientWith(timeout, nil) }
+
+// NewClientWith returns a Client that reaches monitor ports through
+// transport, such as the Kubernetes API server's, whose pod proxy the
+// monitor URLs then name; nil is a transport of its own that reaches them
+// directly.
+func NewClientWith(timeout time.Duration, transport http.RoundTripper) *Client {
+	if transport == nil {
+		transport = &http.Transport{
+			Proxy:                 nil, // a monitor port is reached directly, never through a proxy
+			DialContext:           (&net.Dialer{Timeout: timeout}).DialContext,
+			ResponseHeaderTimeout: timeout,
+			MaxIdleConnsPerHost:   2,
+			IdleConnTimeout:       30 * time.Second,
+		}
 	}
 	return &Client{http: &http.Client{
 		Transport: transport,

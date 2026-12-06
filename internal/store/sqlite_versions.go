@@ -27,10 +27,12 @@ func insertVersion(ctx context.Context, tx *sql.Tx, id string, number int, v New
 		return fmt.Errorf("create version: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO version (integration_id, number, source, sha256, created_at,
-			author, message, derived, parsed, canonical_text, canonical_json, graph, flow_count, entry_flows, counts_all)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			author, message, derived, parsed, canonical_text, canonical_json, graph, flow_count, entry_flows, counts_all,
+			scaling, scaling_reason)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, number, v.Source, hex.EncodeToString(sum[:]), toMillis(v.CreatedAt),
-		author, v.Message, derived, d.Parsed, d.CanonicalText, d.CanonicalJSON, d.Graph, d.FlowCount, string(entries), d.CountsAll); err != nil {
+		author, v.Message, derived, d.Parsed, d.CanonicalText, d.CanonicalJSON, d.Graph, d.FlowCount, string(entries), d.CountsAll,
+		d.Scaling, d.ScalingReason); err != nil {
 		return fmt.Errorf("create version: %w", err)
 	}
 	return nil
@@ -92,10 +94,10 @@ func (s *SQLite) Version(ctx context.Context, id string, number int) (Version, e
 	var d Derived
 	var entries string
 	err := s.db.QueryRowContext(ctx, `SELECT number, sha256, author, message, created_at, derived, parsed, flow_count,
-			source, canonical_text, canonical_json, graph, entry_flows, counts_all
+			source, canonical_text, canonical_json, graph, entry_flows, counts_all, scaling, scaling_reason
 		FROM version WHERE integration_id = ? AND number = ?`, id, number).Scan(
 		&v.Number, &v.SHA256, &v.Author, &v.Message, &created, &v.IsDerived, &v.Parsed, &v.FlowCount,
-		&v.Source, &d.CanonicalText, &d.CanonicalJSON, &d.Graph, &entries, &d.CountsAll)
+		&v.Source, &d.CanonicalText, &d.CanonicalJSON, &d.Graph, &entries, &d.CountsAll, &d.Scaling, &d.ScalingReason)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Version{}, fmt.Errorf("version %d of integration %q: %w", number, id, ErrNotFound)
 	}
@@ -120,9 +122,9 @@ func (s *SQLite) SetDerived(ctx context.Context, id string, number int, d Derive
 		return fmt.Errorf("set derived: %w", err)
 	}
 	res, err := s.db.ExecContext(ctx, `UPDATE version SET derived = 1, parsed = ?, canonical_text = ?, canonical_json = ?,
-			graph = ?, flow_count = ?, entry_flows = ?, counts_all = ?
+			graph = ?, flow_count = ?, entry_flows = ?, counts_all = ?, scaling = ?, scaling_reason = ?
 		WHERE integration_id = ? AND number = ? AND derived = 0`,
-		d.Parsed, d.CanonicalText, d.CanonicalJSON, d.Graph, d.FlowCount, string(entries), d.CountsAll, id, number)
+		d.Parsed, d.CanonicalText, d.CanonicalJSON, d.Graph, d.FlowCount, string(entries), d.CountsAll, d.Scaling, d.ScalingReason, id, number)
 	if err != nil {
 		return fmt.Errorf("set derived: %w", err)
 	}
@@ -130,6 +132,23 @@ func (s *SQLite) SetDerived(ctx context.Context, id string, number int, d Derive
 		return fmt.Errorf("set derived: %w", err)
 	} else if n == 0 {
 		// Derived already, or no such version: tell the two apart.
+		if _, err := s.Source(ctx, id, number); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetScaling implements Store.
+func (s *SQLite) SetScaling(ctx context.Context, id string, number int, scaling, reason string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE version SET scaling = ?, scaling_reason = ?
+		WHERE integration_id = ? AND number = ? AND scaling = ''`, scaling, reason, id, number)
+	if err != nil {
+		return fmt.Errorf("set scaling: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return fmt.Errorf("set scaling: %w", err)
+	} else if n == 0 {
 		if _, err := s.Source(ctx, id, number); err != nil {
 			return err
 		}
@@ -193,9 +212,48 @@ func (s *SQLite) Deploy(ctx context.Context, id string, number int, at time.Time
 	return nil
 }
 
+// DeployRollout implements Store.
+func (s *SQLite) DeployRollout(ctx context.Context, id string, number int, at time.Time, r *Rollout) (err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("deploy: begin: %w", err)
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback() // the first error is the one to report
+		}
+	}()
+	res, err := tx.ExecContext(ctx, `UPDATE integration SET version = ?, updated_at = ?
+		WHERE id = ? AND EXISTS (SELECT 1 FROM version WHERE integration_id = ? AND number = ?)`,
+		number, toMillis(at), id, id, number)
+	if err != nil {
+		return fmt.Errorf("deploy: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("deploy: %w", err)
+	}
+	if n == 0 {
+		return fmt.Errorf("version %d of integration %q: %w", number, id, ErrNotFound)
+	}
+	if r == nil {
+		r = &Rollout{}
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE integration
+		SET rollout_from = ?, rollout_to = ?, rollout_phase = ?, rollout_reason = ?, rollout_started_at = ?, rollout_ended_at = ?
+		WHERE id = ?`,
+		r.From, r.To, r.Phase, r.Reason, toMillis(r.StartedAt), toMillis(r.EndedAt), id); err != nil {
+		return fmt.Errorf("deploy: rollout: %w", err)
+	}
+	if err = tx.Commit(); err != nil {
+		return fmt.Errorf("deploy: commit: %w", err)
+	}
+	return nil
+}
+
 // VersionEntries implements Store.
 func (s *SQLite) VersionEntries(ctx context.Context) ([]VersionEntries, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT integration_id, number, entry_flows, counts_all FROM version
+	rows, err := s.db.QueryContext(ctx, `SELECT integration_id, number, entry_flows, counts_all, scaling, scaling_reason FROM version
 		WHERE derived = 1 AND parsed = 1 ORDER BY integration_id, number`)
 	if err != nil {
 		return nil, fmt.Errorf("read entry flows: %w", err)
@@ -205,7 +263,7 @@ func (s *SQLite) VersionEntries(ctx context.Context) ([]VersionEntries, error) {
 	for rows.Next() {
 		var e VersionEntries
 		var flows string
-		if err := rows.Scan(&e.IntegrationID, &e.Version, &flows, &e.CountsAll); err != nil {
+		if err := rows.Scan(&e.IntegrationID, &e.Version, &flows, &e.CountsAll, &e.Scaling, &e.ScalingReason); err != nil {
 			return nil, fmt.Errorf("read entry flows: %w", err)
 		}
 		if err := json.Unmarshal([]byte(flows), &e.Flows); err != nil {

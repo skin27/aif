@@ -293,6 +293,7 @@ func (s *Service) SaveDraftBy(ctx context.Context, id, message, author string) (
 		return Version{}, err
 	}
 	s.cfg.Fleet.VersionAdded(id, number, a.derived.EntryFlows)
+	s.cfg.Fleet.SetScaling(id, number, a.derived.Scaling, a.derived.ScalingReason)
 	s.log.Info("version saved", "integration", id, "version", number)
 	v, err := s.version(ctx, id, number)
 	if err != nil {
