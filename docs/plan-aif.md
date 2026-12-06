@@ -1,8 +1,10 @@
 # Plan: AIF, the Agentic Integration Factory
 
-Status: slices 1, 2 and 3 done (2026-12-05 and 2026-12-06), with the
-recommended decisions of section 9; each slice's "what was decided" records
-where it differs from this plan. Slice 4 is next. For slice 5 the changes in the
+Status: slices 1 to 3 done (2026-12-05 and 2026-12-06), with the recommended
+decisions of section 9; each slice's "what was decided" records where it
+differs from this plan. Slice 4 is merged; its cluster acceptance waits for
+Docker. Slice 5's plan for DIF (`docs/plan-aif-trace.md` on DIF's branch
+`aif/trace-plan`) waits for the owner's approval. For slice 5 the changes in the
 DIF repository are approved: a plan there first, then the build.
 
 AIF is a control plane (the Factory: web UI, AI agent, Kubernetes lifecycle,
@@ -639,6 +641,69 @@ returns showing the same fleet. A timer integration refuses a second replica.
 - **Acceptance:** the demo as a script against the cluster; orchestrator unit
   tests against a fake clientset; a poll of 300 fake pods stays inside its
   interval.
+
+#### Slice 4: what was decided
+
+Merged 2026-12-06: `aif/4-backend`, `aif/4-deploy` and `aif/4-web`. On `main`
+all of these pass:
+- `gofmt`, and `go vet` with every build tag (`cluster` included);
+- `go test` with a real `dif` (the Kubernetes orchestrator against client-go's
+  fake clientset), and the race detector in WSL;
+- the four end-to-end demos with the process orchestrator. The new one
+  reverts a version whose runtime cannot start, with DIF's error as the
+  reason;
+- `npm run check`, 374 Vitest tests, 116 Playwright specs against the mock;
+- the five specs for a real backend, against the real Factory and a real `dif`.
+
+**Not verified: the cluster.** Docker Desktop does not start on this machine:
+its backend fails on a stale socket file in `%LOCALAPPDATA%\Docker\run`. So the
+images have not been built, no kind cluster has run, and the cluster
+acceptance test (`e2e/cluster`, `scripts/cluster-up`) has not been run. To run
+it:
+1. `powershell -ExecutionPolicy Bypass -File scripts\cluster-up.ps1`
+2. `$env:AIF_CLUSTER_URL='http://127.0.0.1:18080'; go test -tags cluster -count=1 -v -timeout 30m ./e2e/cluster/`
+
+Where slice 4 differs from what is written above, or adds to it:
+
+- **The workbench is a sidecar in the Factory's pod,** on localhost, without
+  the Factory's Kubernetes token. Not a Deployment of its own.
+- **No CRD, as planned.**
+  - Per integration and version: an immutable Secret; per integration: a
+    Deployment (server-side apply, field manager `aif`) and a NetworkPolicy
+    that admits only the Factory to port 9090.
+  - The orchestrator is the one writer: it remembers what it applied and does
+    not reconcile hand edits.
+  - Monitor ports are reached directly, or through the API server's pod proxy
+    for a Factory outside the cluster. Where policies are enforced, that proxy
+    path is blocked by the integration's NetworkPolicy, so the cluster test
+    uses port-forwards.
+- **Scaling.**
+  - The class follows from the deployed version: a singleton when a source
+    fires or polls by itself (every demo integration, since they start with a
+    timer).
+  - Bounds are kept per integration and survive a singleton version.
+  - `Replicas.wanted` is kept across Stop and Play.
+- **Rollouts revert by themselves,** for both orchestrators.
+  - A rollout gives up after the deadline (`--rollout-deadline`, 2 minutes)
+    or after three restarts since it started, and never on a ready instance.
+  - The revert target is always a version that was ready.
+  - A rollout waits while stopped, starts again at Play, and is not judged on
+    the first check after a Factory restart.
+  - A changed runtime image is a rollout of each version onto itself.
+- **The Factory has no authentication yet,** so its NetworkPolicy admits no pod
+  at all. It is reached by port-forward only.
+- **Known limits.**
+  - **No HTTPS listener can run in an integration:** DIF's `https` and `rest`
+    sources need a server identity that the integration's Secret has no place
+    for.
+  - **Integrations get no Service** yet.
+  - **DIF's own `Dockerfile` does not build** at `7a8e705` (it copies neither
+    `go.sum` nor `internal/`). `deploy/dif/Dockerfile` is a fixed copy until
+    DIF is fixed.
+  - **kind v0.20 on this machine** does not enforce NetworkPolicies; use v0.24
+    or later.
+  - **A restart mid image rollout:** after a Factory restart in the middle of a
+    runtime-image rollout, old pods count as updated.
 
 ### Slice 5: Trace mode and replay
 
