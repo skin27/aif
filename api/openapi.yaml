@@ -614,6 +614,18 @@ components:
           type: integer
         detail:
           type: string
+        code:
+          type: string
+          description: >
+            A stable word for the cases a client tells apart, where one status
+            has several meanings; absent elsewhere. `no-draft`: the 404 of a
+            draft operation on an integration that exists but has no draft.
+            `stale-base`: the 409 of a save whose draft is not based on the
+            latest version. `no-change`: the 409 of a save whose draft does
+            not differ from its base. `invalid-document`: every 422 that
+            refuses a document (with `diagnostics`). `workbench-unavailable`:
+            a 503 because the workbench cannot be reached.
+          enum: [no-draft, stale-base, no-change, invalid-document, workbench-unavailable]
         diagnostics:
           type: array
           description: Only on a 422 that refuses a document; at most 200.
