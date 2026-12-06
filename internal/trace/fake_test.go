@@ -84,6 +84,20 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+// set changes the fake under its lock.
+func (f *fakeRuntime) set(change func(f *fakeRuntime)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	change(f)
+}
+
+// sent returns the replay requests the fake took.
+func (f *fakeRuntime) sent() []difReplayRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.replays)
+}
+
 // add appends transitions to the history.
 func (f *fakeRuntime) add(ts ...difTransition) {
 	f.mu.Lock()

@@ -115,7 +115,7 @@ func TestTokensAndChannelsReachTheRuntime(t *testing.T) {
 		t.Errorf("channels = %+v", channels)
 	}
 	// The log of the runtime never holds a token.
-	if strings.Contains(readLog(t, cfg, "orders"), want.Inspect) {
+	if log, _ := os.ReadFile(filepath.Join(cfg.Dir, "i-orders", "runtime.log")); strings.Contains(string(log), want.Inspect) {
 		t.Error("the runtime's log holds its token")
 	}
 }

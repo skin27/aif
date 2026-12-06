@@ -127,8 +127,8 @@ func TestListPartial(t *testing.T) {
 	e := newEnv(t, Config{ListTimeout: 100 * time.Millisecond})
 	ok, none, slow := newFakeRuntime(t), newFakeRuntime(t), newFakeRuntime(t)
 	ok.add(execution("o.1", "m1", "intake", "completed", t0)...)
-	none.noHistory = true
-	slow.delay = time.Second
+	none.set(func(f *fakeRuntime) { f.noHistory = true })
+	slow.set(func(f *fakeRuntime) { f.delay = time.Second })
 	gone := newFakeRuntime(t)
 	gone.srv.Close()
 	e.fleet.set("orders",
@@ -159,7 +159,9 @@ func TestListProfileOff(t *testing.T) {
 	e := newEnv(t, Config{})
 	r := newFakeRuntime(t)
 	e.fleet.set("orders", fleet.Monitor{Instance: "a", URL: r.srv.URL})
+	e.fleet.mu.Lock()
 	e.fleet.profiles["orders"] = store.TraceOff
+	e.fleet.mu.Unlock()
 	list, err := e.svc.List(context.Background(), "orders", Filter{})
 	if err != nil {
 		t.Fatal(err)
@@ -264,7 +266,7 @@ func TestForeignTraceRefused(t *testing.T) {
 	e := newEnv(t, Config{})
 	orders, billing := newFakeRuntime(t), newFakeRuntime(t)
 	billing.add(execution("b.1", "m1", "pay", "failed", t0)...)
-	billing.states["b.1-s"] = difState{State: "b.1-s", Transition: billing.log[1]}
+	billing.set(func(f *fakeRuntime) { f.states["b.1-s"] = difState{State: "b.1-s", Transition: f.log[1]} })
 	e.fleet.set("orders", fleet.Monitor{Instance: "orders-pod", URL: orders.srv.URL})
 	e.fleet.set("billing", fleet.Monitor{Instance: "billing-pod", URL: billing.srv.URL})
 	ctx := context.Background()
@@ -297,8 +299,10 @@ func TestReadErrors(t *testing.T) {
 	e := newEnv(t, Config{ReadTimeout: 150 * time.Millisecond})
 	r := newFakeRuntime(t)
 	r.add(execution("x.1", "m1", "intake", "failed", t0)...)
-	r.states["x.1-s"] = difState{State: "x.1-s", Transition: r.log[1], Message: difMessage{BodyType: "none"}}
-	r.states["old"] = difState{State: "expired"}
+	r.set(func(f *fakeRuntime) {
+		f.states["x.1-s"] = difState{State: "x.1-s", Transition: f.log[1], Message: difMessage{BodyType: "none"}}
+		f.states["old"] = difState{State: "expired"}
+	})
 	e.fleet.set("orders", fleet.Monitor{Instance: "pod", URL: r.srv.URL})
 	id := ID{Integration: "orders", Instance: "pod", Exec: "x.1", MessageID: "m1"}.String()
 	ctx := context.Background()
@@ -309,20 +313,20 @@ func TestReadErrors(t *testing.T) {
 	wantError(t, err, http.StatusNotFound, "")
 
 	// Busy twice, then served: asked again.
-	r.busy = 2
+	r.set(func(f *fakeRuntime) { f.busy = 2 })
 	if _, err := e.svc.Get(ctx, "orders", id, false); err != nil {
 		t.Errorf("busy twice: %v", err)
 	}
 	// Busy for good: 503.
-	r.busy = 100
+	r.set(func(f *fakeRuntime) { f.busy = 100 })
 	_, err = e.svc.Get(ctx, "orders", id, false)
 	wantError(t, err, http.StatusServiceUnavailable, CodeInstanceUnavailable)
-	r.busy = 0
+	r.set(func(f *fakeRuntime) { f.busy = 0 })
 
-	r.delay = time.Second
+	r.set(func(f *fakeRuntime) { f.delay = time.Second })
 	_, err = e.svc.Get(ctx, "orders", id, false)
 	wantError(t, err, http.StatusServiceUnavailable, CodeTimeout)
-	r.delay = 0
+	r.set(func(f *fakeRuntime) { f.delay = 0 })
 
 	// The instance went.
 	e.fleet.set("orders")
@@ -353,6 +357,7 @@ func TestState(t *testing.T) {
 	r.add(execution("x.1", "m1", "intake", "failed", t0)...)
 	r.add(execution("y.1", "other", "intake", "failed", t0)...)
 	secret := "Bearer sk-live-0123456789"
+	r.mu.Lock()
 	r.states["x.1-s"] = difState{
 		State: "x.1-s", Transition: r.log[1],
 		Message: difMessage{Headers: map[string]json.RawMessage{"Authorization": json.RawMessage(`"***"`), "orderId": json.RawMessage(`"order-3"`), "amount": json.RawMessage(`0`)},
@@ -360,6 +365,7 @@ func TestState(t *testing.T) {
 		Parent: &difSide{State: "x.1", Transition: &r.log[0], Message: &difMessage{Body: json.RawMessage(`{"id":3}`), BodyType: "json"}},
 	}
 	r.states["y.1-s"] = difState{State: "y.1-s", Transition: r.log[4]}
+	r.mu.Unlock()
 	e.fleet.set("orders", fleet.Monitor{Instance: "pod", URL: r.srv.URL})
 	id := ID{Integration: "orders", Instance: "pod", Exec: "x.1", MessageID: "m1"}.String()
 	ctx := auth.WithIdentity(context.Background(), auth.Identity{User: auth.User{ID: "ann", Name: "Ann"}, Role: auth.Operator, Via: auth.ViaSession, Payloads: true})

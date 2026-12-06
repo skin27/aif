@@ -67,7 +67,7 @@ func TestReplayNeedsItsDryRun(t *testing.T) {
 	if !report.DryRun || report.Hash != Hash("orders", e.id, req) || report.Item.State != "x.1-s" || report.Item.Outcome != "" {
 		t.Fatalf("dry run = %+v", report)
 	}
-	sent := e.rt.replays[0]
+	sent := e.rt.sent()[0]
 	if !sent.DryRun || sent.MessageID != "m1" || sent.State != "x.1-s" || sent.Set["amount"] != "42" || sent.Status != "handled" || sent.TimeoutMS != 30000 {
 		t.Errorf("DIF was asked %+v", sent)
 	}
@@ -128,8 +128,8 @@ func TestReplayIncomplete(t *testing.T) {
 	}
 	_, err = e.svc.Replay(as("ann"), "orders", e.id, ReplayRequest{State: "lacking", DryRunHash: report.Hash})
 	wantError(t, err, http.StatusUnprocessableEntity, CodeIncomplete)
-	if len(e.rt.replays) != 1 {
-		t.Errorf("the runtime was asked %d times", len(e.rt.replays))
+	if len(e.rt.sent()) != 1 {
+		t.Errorf("the runtime was asked %d times", len(e.rt.sent()))
 	}
 	// Executed without a dry run of its own (an approved change request):
 	// DIF's refusal is 422 too.
@@ -164,8 +164,8 @@ func TestReplayBounds(t *testing.T) {
 			t.Errorf("%s: no field", name)
 		}
 	}
-	if len(e.rt.replays) != 0 {
-		t.Errorf("the runtime was asked %d times", len(e.rt.replays))
+	if len(e.rt.sent()) != 0 {
+		t.Errorf("the runtime was asked %d times", len(e.rt.sent()))
 	}
 }
 

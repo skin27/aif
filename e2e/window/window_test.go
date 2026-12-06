@@ -166,8 +166,11 @@ func TestHistoryWindow(t *testing.T) {
 			perSecond := float64(grew) / elapsed.Seconds()
 			perMessage := float64(grew) / float64(messages)
 			window := time.Duration(float64(orchestrator.HistoryMaxBytes) / perSecond * float64(time.Second))
-			line := fmt.Sprintf("target %4d/s: measured %7.1f msg/s, %6.0f bytes/message, %9.0f bytes/s, window of 512 MiB %s",
-				rate, float64(messages)/elapsed.Seconds(), perMessage, perSecond, window.Round(time.Second))
+			// The rate a timer reaches depends on the machine: the window at
+			// the target rate is projected from the bytes per message too.
+			atTarget := time.Duration(float64(orchestrator.HistoryMaxBytes) / (perMessage * float64(rate)) * float64(time.Second))
+			line := fmt.Sprintf("target %4d/s: measured %7.1f msg/s, %6.0f bytes/message, %9.0f bytes/s, window of 512 MiB %s (at %d/s: %s)",
+				rate, float64(messages)/elapsed.Seconds(), perMessage, perSecond, window.Round(time.Second), rate, atTarget.Round(time.Second))
 			t.Log(line)
 			report = append(report, line)
 		})
