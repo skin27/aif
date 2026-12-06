@@ -953,6 +953,9 @@ components:
           type: integer
         detail:
           type: string
+        field:
+          type: string
+          description: The name of the request's field the problem is about, when one is (such as `maxReplicas`).
         code:
           type: string
           description: >
@@ -987,13 +990,18 @@ components:
 
         `stopped`: desired stopped and no runtime runs.
 
-        `starting`: desired running; a runtime was started and is not ready
-        yet.
+        `starting`: desired running; no instance of the deployed version is
+        ready yet.
 
-        `running`: desired running and every runtime instance is ready.
+        `running`: desired running, at least one instance is ready, and none
+        of the instances that should run has failed or stopped answering.
+        While it scales up or rolls out, `replicas.ready` can be below
+        `replicas.desired` and the state is still `running`; instances being
+        removed do not count.
 
-        `degraded`: desired running and it ran, but now an instance does not
-        answer, is not ready, or a flow's source failed. `reason` says which.
+        `degraded`: desired running and it ran, but now an instance that was
+        ready does not answer, is not ready, or a flow's source failed.
+        `reason` says which.
 
         `failed`: desired running and the runtime exited or could not be
         started. `reason` says why. The Factory starts it again with a
@@ -1030,13 +1038,16 @@ components:
 
     Replicas:
       type: object
-      required: [desired, ready]
+      required: [desired, ready, wanted]
       properties:
         desired:
           type: integer
-          description: 0 when the desired state is stopped.
+          description: How many instances should run now; 0 when the desired state is stopped.
         ready:
           type: integer
+        wanted:
+          type: integer
+          description: How many instances run when it runs, kept across Stop and Play; what `scale` sets.
 
     IntegrationSummary:
       type: object
@@ -1074,9 +1085,9 @@ components:
           allOf:
             - $ref: "#/components/schemas/Rollout"
           description: >
-            Present while a deploy rolls out, and after a rollout that did not
-            complete (`reverted` or `failed`) until the next deploy. Absent
-            once a rollout completed.
+            The current rollout or, once it ended, the last one, whatever its
+            phase, until the next deploy replaces it. Absent only when no
+            version was ever deployed while the integration ran.
         counters:
           $ref: "#/components/schemas/Counters"
         lastProcessedAt:
@@ -2378,12 +2389,19 @@ components:
         reason:
           type: string
           description: One line, for `reverted` and `failed`. Plain text; it may quote a runtime's error.
+        updated:
+          type: integer
+          description: Instances that run `toVersion` now.
+        ready:
+          type: integer
+          description: Of those, the ones that are ready.
         startedAt:
           type: string
           format: date-time
         endedAt:
           type: string
           format: date-time
+          description: When it completed, was reverted or failed; absent while progressing.
 
     ScaleRequest:
       type: object
