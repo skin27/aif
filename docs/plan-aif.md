@@ -1,11 +1,11 @@
 # Plan: AIF, the Agentic Integration Factory
 
-Status: slices 1 to 3 done (2026-12-05 and 2026-12-06), with the recommended
-decisions of section 9; each slice's "what was decided" records where it
-differs from this plan. Slice 4 is merged; its cluster acceptance waits for
-Docker. Slice 6 is merged (2026-12-06), ahead of slice 5. Slice 5's plan for DIF (`docs/plan-aif-trace.md` on DIF's branch
-`aif/trace-plan`) waits for the owner's approval. For slice 5 the changes in the
-DIF repository are approved: a plan there first, then the build.
+Status: all six slices are merged (2026-12-05 and 2026-12-06), with the
+recommended decisions of section 9; each slice's "what was decided" records
+where it differs from this plan. Slice 4's cluster acceptance waits for
+Docker. Slice 6 was merged before slice 5. Slice 5 needed DIF's R1 and R2,
+built in DIF under its own approved plan (`docs/plan-aif-trace.md` in DIF)
+and merged into DIF's local `main`, not pushed.
 
 AIF is a control plane (the Factory: web UI, AI agent, Kubernetes lifecycle,
 aggregation) over a data plane of Go integration runtimes. The runtime already
@@ -719,6 +719,96 @@ Demo: a message fails at a step. Trace mode shows its path and times; the
 failed node shows its input; edit a header, see the dry run, replay; the
 history shows the failure and the replay under one message id. Measured in
 this slice: the history window at 10, 100 and 1,000 messages a second.
+
+#### Slice 5: what was decided
+
+Merged 2026-12-06, after slice 6. AIF: `aif/5-backend` and `aif/5-web`, on
+the contract 0.7.0 with two amendments from review. DIF: its plan
+`docs/plan-aif-trace.md` was approved by the owner, then built in three
+slices (`trace/1-cursor`, `trace/2-inspect-state`, `trace/3-inspect-timeline`),
+each reviewed and fixed, and merged into DIF's local `main` (`515864c`), not
+pushed.
+
+On AIF's `main` all of these pass:
+- `gofmt`, and `go vet` with every build tag, also for Linux;
+- `go test` without `dif`, and with a `dif` built from DIF `515864c`;
+- the race detector in WSL;
+- the seven end-to-end demos with that `dif`. The new one, the trace demo:
+  - a message fails;
+  - the list shows it;
+  - its trace, and the failed step's input and output;
+  - a dry run, then a replay with a corrected header;
+  - `related=true` shows both executions;
+  - a payload read refused without the payload group, and allowed with it;
+- `npm run check`, 529 Vitest tests, and 160 Playwright specs against the
+  mock;
+- the seven specs for a real backend, against the real Factory and that
+  `dif`, Trace mode included.
+
+In DIF, slice 3's contract test plays the same sequence against a real
+service over HTTP.
+
+**The history window, measured.** 512 MiB per instance, a five-step flow
+that records about 3.25 KB per message (`e2e/window`, build tag `window`):
+
+| Rate | History grows by | Window |
+|---|---|---|
+| 10 a second | 32 KB/s | 4 h 36 min |
+| 100 a second | 325 KB/s | 27 min |
+| 1,000 a second | 3.2 MB/s | 2 min 47 s |
+
+The window is the number to show in the UI (each instance's `oldest`), and
+the profile and `maxValueBytes` are the levers. At 1,000 a second the
+history holds minutes, not hours.
+
+Where slice 5 differs from what is written above, or adds to it:
+
+- **Access to payloads is not a role.** It is held beside the roles
+  (`--oidc-payload-group`), and no role implies it. `local` has it in open
+  mode. A token, and so an MCP client, never has it.
+- **What needs it:**
+  - reading a message at a state;
+  - sharing one with the assistant;
+  - replaying with corrections, and approving a replay that has them.
+
+  The assistant sees a payload only when its user shares one. It may
+  propose replay corrections only in a conversation whose owner has access.
+- **A replay always has a dry run first,** enforced by the Factory:
+  - a replay needs the hash of a dry run of the same request, by the same
+    user, in the last 10 minutes;
+  - the hash is used once;
+  - at the approval of a proposed replay, the Factory plans again, and a
+    plan that differs from the reviewed one makes the change `stale`.
+- **A step runs again on its input:** clients send the step's parent state
+  with `from` set to the step. A message whose last execution or replay
+  completed is skipped (there is no force).
+- **Tokens:**
+  - **DIF's inspect and replay tokens** are made per integration and never
+    leave the Factory. With the process orchestrator they are in the
+    child's environment and in memory. In Kubernetes they are in one Secret
+    per integration.
+  - **With `--monitor-access proxy`** (a Factory outside the cluster) they
+    are never sent through the API server's pod proxy. Reading states and
+    traces and replaying then answer `instance-unavailable`; lists and the
+    live stream work.
+- **The Factory stores no transition and no payload.** Traces fan out to the
+  instances. The live stream follows each instance's `/history?after=` only
+  while a page listens. It says when it skips (`expired`, `replaced`,
+  `behind`) and never resends old executions after a restart.
+- **Tracing is on by default** (`all`, 512 MiB, 24 h, 256 KiB values), also
+  for integrations made before slice 5, whose runtimes restarted once.
+- **The audit** (payload reads, shares, dry runs, replays: who, what, when,
+  never values) is in the table `audit_log` and the log. There is no API to
+  read it yet.
+- **Known limits:**
+  - **Masking** of credential headers is by name, and only in real maps. A
+    header holding JSON as text, and bodies, are not masked.
+  - **A parent DIF could not read** for another reason than expiry is
+    answered `not-found`.
+  - **The replay panel's wording for a skipped dry run** does not name the
+    step it would have entered at.
+  - **One older canvas spec** (`design.spec.ts`, zooming into a flow) is
+    flaky, before slice 5 too.
 
 ### Slice 6: the swarm
 
