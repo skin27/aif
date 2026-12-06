@@ -76,3 +76,11 @@ export type ChangeReview = Schemas['ChangeReview'];
 export type Capability = Schemas['Capability'];
 export type TestReport = Schemas['TestReport'];
 export type TestResult = Schemas['TestResult'];
+
+// Slice 4
+export type Instance = Schemas['Instance'];
+export type InstanceState = Schemas['InstanceState'];
+export type Scaling = Schemas['Scaling'];
+export type Rollout = Schemas['Rollout'];
+export type ScaleRequest = Schemas['ScaleRequest'];
+export type ScalingRequest = Schemas['ScalingRequest'];

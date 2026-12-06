@@ -17,6 +17,7 @@ export function summaryOf(
 		latestVersion: 1,
 		hasDraft: false,
 		replicas: { desired: 1, ready: 1 },
+		scaling: { class: 'scalable', minReplicas: 1, maxReplicas: 5 },
 		counters: { processed: 0, failed: 0, inFlight: 0 },
 		updatedAt: '2026-12-05T12:00:00Z',
 		...changes

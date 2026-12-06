@@ -31,6 +31,38 @@ describe('the client', () => {
 		]);
 	});
 
+	it('posts a scale and puts the bounds, with their bodies', async () => {
+		const fetch = answering(202, { id: 'orders' });
+		const api = createApi(fetch);
+
+		await api.scale('orders', { replicas: 3 });
+		await api.setScaling('orders', { minReplicas: 1, maxReplicas: 4 });
+
+		expect(fetch.mock.calls.map(([url, init]) => [init?.method, url, init?.body])).toEqual([
+			['POST', '/api/integrations/orders/scale', '{"replicas":3}'],
+			['PUT', '/api/integrations/orders/scaling', '{"minReplicas":1,"maxReplicas":4}']
+		]);
+	});
+
+	it('throws a refused scale with its code and detail', async () => {
+		const api = createApi(
+			answering(
+				409,
+				{ title: 'Conflict', status: 409, code: 'singleton', detail: 'ticker runs one instance only: flow main, source tick (timer).' },
+				'application/problem+json'
+			)
+		);
+
+		const problem = await problemOf(api.scale('ticker', { replicas: 2 }));
+
+		expect(problem).toMatchObject({ status: 409, code: 'singleton', detail: expect.stringContaining('source tick') });
+	});
+
+	it('takes an accepted scale whose body cannot be read as accepted', async () => {
+		const api = createApi(answering(202, 'not json', 'text/plain'));
+		await expect(api.scale('orders', { replicas: 2 })).resolves.toBeUndefined();
+	});
+
 	it('asks for stats with the minutes as a query', async () => {
 		const fetch = answering(200, { bucketSeconds: 60, buckets: [] });
 		const api = createApi(fetch);
