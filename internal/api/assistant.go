@@ -20,7 +20,7 @@ import (
 type Assistant interface {
 	Status(ctx context.Context) agent.Status
 	// SessionsOf returns the conversations of a kind and, for conversations
-	// of users, of an owner ("" for everyone's).
+	// of users, of an owner (agent.EveryOwner for everyone's).
 	SessionsOf(ctx context.Context, kind, ownerID string) ([]agent.Session, error)
 	// CreateSession starts a conversation of the user ctx acts for.
 	CreateSession(ctx context.Context) (agent.Session, error)
@@ -62,8 +62,12 @@ func (s *server) listSessions(w http.ResponseWriter, r *http.Request) {
 	owner := ""
 	if kind == store.SessionUser {
 		var ok bool
-		if owner, ok = s.whose(w, r, "the conversations"); !ok {
+		var all bool
+		if owner, all, ok = s.whose(w, r, "the conversations"); !ok {
 			return
+		}
+		if all {
+			owner = agent.EveryOwner
 		}
 	}
 	list, err := s.cfg.Assistant.SessionsOf(r.Context(), kind, owner)

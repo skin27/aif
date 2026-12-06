@@ -241,10 +241,21 @@ func (s *Service) FinishLogin(ctx context.Context, r *http.Request) (Completed, 
 	if err := idToken.Claims(&claims); err != nil {
 		return fail(FailureFailed, "the ID token's claims cannot be read", err), nil
 	}
+	if !validSubject(idToken.Subject) {
+		// An empty subject would be nobody, and local and sentinel are the
+		// Factory's own: no issuer's user takes them.
+		return fail(FailureFailed, "the ID token's subject is empty or one the Factory keeps for itself", nil), nil
+	}
 	user := userOf(idToken.Subject, claims)
 	role := s.roleOf(claims[s.oidc.cfg.RolesClaim])
 	now := s.now()
 	ctx = context.WithoutCancel(ctx)
+	// The session the browser had, if any, ends with this sign-in.
+	if old, err := r.Cookie(SessionCookie); err == nil && old.Value != "" {
+		if err := s.endSession(ctx, old.Value); err != nil {
+			return Completed{}, err
+		}
+	}
 	if err := s.cfg.Store.PutUser(ctx, store.User{ID: user.ID, Name: user.Name, Email: user.Email, Role: string(role), SignedInAt: now}); err != nil {
 		return Completed{}, err
 	}
@@ -263,6 +274,12 @@ func (s *Service) FinishLogin(ctx context.Context, r *http.Request) (Completed, 
 			HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: s.secure()},
 		Redirect: l.Redirect,
 	}, nil
+}
+
+// validSubject reports whether an issuer's subject can be a user of the
+// Factory: not empty, and none of the ids the Factory keeps for itself.
+func validSubject(sub string) bool {
+	return strings.TrimSpace(sub) != "" && sub != Local.ID && sub != Sentinel.ID && sub != "*"
 }
 
 // userOf reads a user of the claims of an ID token: the name is the name

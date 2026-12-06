@@ -2,6 +2,7 @@ package api
 
 import (
 	"bufio"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -72,6 +73,36 @@ var notServedHere = map[string]bool{
 	"POST /api/sentinel/run": true,
 }
 
+// peek sends a request and reads the body of an answer that is not 2xx
+// only: a stream (/api/events) is left at its headers.
+func (e *accessEnv) peek(t *testing.T, c *http.Client, token, method, path, body string) answer {
+	t.Helper()
+	req, err := http.NewRequest(method, e.url+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	client := &http.Client{}
+	if c != nil {
+		client.Jar = c.Jar
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	out := answer{status: resp.StatusCode, header: resp.Header}
+	if resp.StatusCode >= 300 {
+		out.body, _ = io.ReadAll(resp.Body)
+	}
+	return out
+}
+
 // lower is the role just below another, whose holder must be refused.
 func lower(r auth.Role) auth.Role {
 	list := r.List()
@@ -94,6 +125,7 @@ func TestEveryRouteNeedsItsRole(t *testing.T) {
 	viewer := env.signIn(t, "u-demoted", auth.Viewer)
 	_, demoted := env.token(t, viewer, `["viewer"]`, 30)
 	env.signIn(t, "u-demoted", auth.None)
+	_, viewerToken := env.token(t, env.signIn(t, "u-viewer-token", auth.Viewer), `["viewer"]`, 30)
 
 	params := strings.NewReplacer("{id}", "orders", "{version}", "1", "{sessionId}", "cs-x", "{changeId}", "cr-x",
 		"{tokenId}", "tok-x", "{name}", "setbody")
@@ -127,6 +159,19 @@ func TestEveryRouteNeedsItsRole(t *testing.T) {
 		}
 		if low.status != http.StatusForbidden || low.json(t)["code"] != "forbidden" || !strings.Contains(low.json(t)["detail"].(string), string(op.role)) {
 			t.Errorf("%s as %q: %d %s", name, lower(op.role), low.status, low.body)
+		}
+		// The exact role passes the role check, so that a route wrapped with a
+		// higher role than its x-aif-role fails here. What follows may refuse
+		// for its own reasons (no such thing, a bad body), but never with 401,
+		// nor with a 403 about a role.
+		var exact answer
+		if op.path == "/mcp" {
+			exact = env.peek(t, nil, viewerToken, op.method, path, body)
+		} else {
+			exact = env.peek(t, browsers[op.role], "", op.method, path, body)
+		}
+		if exact.status == http.StatusUnauthorized || (exact.status == http.StatusForbidden && strings.Contains(string(exact.body), "needs the role")) {
+			t.Errorf("%s as %q: %d %s", name, op.role, exact.status, exact.body)
 		}
 	}
 	if checked < 35 {

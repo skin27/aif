@@ -67,45 +67,63 @@ func redirect(w http.ResponseWriter, location string) {
 }
 
 func (s *server) logout(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.Auth.Logout(r) {
+	clear, err := s.cfg.Auth.Logout(r)
+	if err != nil {
+		// The session still counts: saying it ended would be a lie.
+		s.log.Error("a session was not ended", "error", err)
+		s.problem(w, http.StatusServiceUnavailable, "the session could not be ended; try again")
+		return
+	}
+	if clear {
 		http.SetCookie(w, s.cfg.Auth.ClearSessionCookie())
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// whose reads the filter `user` of a list: the caller's own when absent, ""
-// for every user's (`*`), or a user's id. Another user's, or everyone's, is
-// an admin's only: anyone else gets 403.
-func (s *server) whose(w http.ResponseWriter, r *http.Request, what string) (userID string, ok bool) {
+// whose reads the filter `user` of a list: the caller's own when absent,
+// every user's (all, for `*`), or a user's id. Another user's, or everyone's,
+// is an admin's only: anyone else gets 403. The id of a caller is never
+// empty; if it were, it would be nobody's list, never everyone's.
+func (s *server) whose(w http.ResponseWriter, r *http.Request, what string) (userID string, all, ok bool) {
 	id := caller(r)
+	if id.User.ID == "" {
+		auth.Forbidden(w, "the request is no user's", "")
+		return "", false, false
+	}
 	values, given := r.URL.Query()["user"]
 	if !given {
-		return id.User.ID, true
+		return id.User.ID, false, true
 	}
 	if len(values) != 1 || values[0] == "" {
 		s.problem(w, http.StatusBadRequest, "user must be given once: a user id, or *")
-		return "", false
+		return "", false, false
 	}
 	want := values[0]
 	if want == id.User.ID {
-		return want, true
+		return want, false, true
 	}
 	if !id.Has(auth.Admin) {
 		auth.Forbidden(w, "only an admin reads "+what+" of another user, or of every user", "user")
-		return "", false
+		return "", false, false
 	}
 	if want == "*" {
-		return "", true
+		return "", true, true
 	}
-	return want, true
+	return want, false, true
 }
 
 func (s *server) listTokens(w http.ResponseWriter, r *http.Request) {
-	userID, ok := s.whose(w, r, "the tokens")
+	userID, all, ok := s.whose(w, r, "the tokens")
 	if !ok {
 		return
 	}
-	list, err := s.cfg.Auth.Tokens(r.Context(), userID)
+	var list []auth.Token
+	var err error
+	if all {
+		list, err = s.cfg.Auth.AllTokens(r.Context())
+	} else {
+		list, err = s.cfg.Auth.Tokens(r.Context(), userID)
+	}
 	if err != nil {
 		s.internal(w, r, err)
 		return

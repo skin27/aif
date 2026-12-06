@@ -104,9 +104,10 @@ type Note struct {
 	Markdown      string
 	Author        string // human or ai
 	UpdatedAt     time.Time
-	// By is the name of whom it was written for, kept as it is given;
-	// notes from before it was kept hold LocalUser.
-	By string
+	// ByID and By are the id and the name of whom it was written for, kept
+	// as they are given; notes from before they were kept hold LocalUser.
+	ByID string
+	By   string
 }
 
 // FlowGauge is the most messages seen in flight at once in one flow within

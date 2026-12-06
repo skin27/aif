@@ -73,7 +73,7 @@ func (s *SQLite) DeleteDraft(ctx context.Context, id string) (bool, error) {
 
 // Notes implements Store.
 func (s *SQLite) Notes(ctx context.Context, id string) ([]Note, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT flow_id, step_id, markdown, author, updated_at, by_name FROM note
+	rows, err := s.db.QueryContext(ctx, `SELECT flow_id, step_id, markdown, author, updated_at, by_id, by_name FROM note
 		WHERE integration_id = ? ORDER BY flow_id, step_id`, id)
 	if err != nil {
 		return nil, fmt.Errorf("list notes: %w", err)
@@ -83,7 +83,7 @@ func (s *SQLite) Notes(ctx context.Context, id string) ([]Note, error) {
 	for rows.Next() {
 		n := Note{IntegrationID: id}
 		var updated int64
-		if err := rows.Scan(&n.Flow, &n.Step, &n.Markdown, &n.Author, &updated, &n.By); err != nil {
+		if err := rows.Scan(&n.Flow, &n.Step, &n.Markdown, &n.Author, &updated, &n.ByID, &n.By); err != nil {
 			return nil, fmt.Errorf("list notes: %w", err)
 		}
 		n.UpdatedAt = fromMillis(updated)
@@ -103,11 +103,11 @@ func (s *SQLite) PutNote(ctx context.Context, n Note) error {
 
 // PutAgentNote stores the note of its target, written by an agent, unless
 // the target has a note written by a person (author human), or, when onlyBy
-// is not empty, one that is not by onlyBy: then it changes nothing and
+// (a user's id) is not empty, one whose ByID is not onlyBy: then it changes nothing and
 // returns ErrNoteProtected. The check and the write are one statement.
 func (s *SQLite) PutAgentNote(ctx context.Context, n Note, onlyBy string) error {
 	n.Author = "ai"
-	written, err := s.putNote(ctx, n, `WHERE note.author <> 'human' AND (? = '' OR note.by_name = ?)`, onlyBy, onlyBy)
+	written, err := s.putNote(ctx, n, `WHERE note.author <> 'human' AND (? = '' OR note.by_id = ?)`, onlyBy, onlyBy)
 	if err != nil {
 		return err
 	}
@@ -130,11 +130,11 @@ func (s *SQLite) putNote(ctx context.Context, n Note, where string, args ...any)
 	if !ok {
 		return false, fmt.Errorf("integration %q: %w", n.IntegrationID, ErrNotFound)
 	}
-	res, err := s.db.ExecContext(ctx, `INSERT INTO note (integration_id, flow_id, step_id, markdown, author, updated_at, by_name)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
+	res, err := s.db.ExecContext(ctx, `INSERT INTO note (integration_id, flow_id, step_id, markdown, author, updated_at, by_id, by_name)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (integration_id, flow_id, step_id) DO UPDATE SET markdown = excluded.markdown,
-			author = excluded.author, updated_at = excluded.updated_at, by_name = excluded.by_name `+where,
-		append([]any{n.IntegrationID, n.Flow, n.Step, n.Markdown, n.Author, toMillis(n.UpdatedAt), n.By}, args...)...)
+			author = excluded.author, updated_at = excluded.updated_at, by_id = excluded.by_id, by_name = excluded.by_name `+where,
+		append([]any{n.IntegrationID, n.Flow, n.Step, n.Markdown, n.Author, toMillis(n.UpdatedAt), n.ByID, n.By}, args...)...)
 	if err != nil {
 		return false, fmt.Errorf("store note: %w", err)
 	}

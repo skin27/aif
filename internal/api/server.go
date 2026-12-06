@@ -134,6 +134,9 @@ func NewHandler(cfg Config) (http.Handler, error) {
 		}
 		cfg.Auth = open
 	}
+	if cfg.AllowRemote && cfg.Auth.Mode() == auth.ModeOpen {
+		return nil, errors.New("api: remote access needs authentication: open mode answers on loopback only")
+	}
 	s := &server{cfg: cfg, log: cfg.Logger}
 
 	// Each operation names the least role it needs, as its x-aif-role in

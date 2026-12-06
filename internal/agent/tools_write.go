@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/skin27/aif/internal/auth"
 	"github.com/skin27/aif/internal/changes"
 	"github.com/skin27/aif/internal/design"
 	"github.com/skin27/aif/internal/dil"
@@ -392,7 +393,13 @@ func setNote(ctx context.Context, c *call) (any, error) {
 	if len(in.Markdown) > maxNoteBytes {
 		return nil, &toolError{Message: "markdown is longer than 4096 bytes"}
 	}
-	if _, err := c.deps.design.PutNoteBy(ctx, in.Integration, in.Flow, in.Step, in.Markdown, design.AuthorAI); err != nil {
+	// The sentinel writes over its own notes only; anyone else's agent over
+	// any note but a person's.
+	onlyBy := ""
+	if auth.Actor(ctx).ID == auth.Sentinel.ID {
+		onlyBy = auth.Sentinel.ID
+	}
+	if _, err := c.deps.design.PutAgentNote(ctx, in.Integration, in.Flow, in.Step, in.Markdown, onlyBy); err != nil {
 		return nil, err
 	}
 	target := in.Integration

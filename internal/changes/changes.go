@@ -267,7 +267,10 @@ func (s *Service) Propose(ctx context.Context, p Proposal) (Change, error) {
 	}
 	by := p.RequestedBy
 	if by.Kind == "" {
-		by = Requester{Kind: ByAssistant, User: auth.Actor(ctx)}
+		by = requesterFor(auth.Actor(ctx))
+	}
+	if by.Kind == BySentinel {
+		by.User = auth.User{}
 	}
 	c := Change{
 		ID: newID(), Integration: p.Integration, Kind: p.Kind, Status: StatusPending,
@@ -553,6 +556,16 @@ func changeOf(row store.Change) (Change, error) {
 		c.Review.CapabilitiesAdded = []design.Capability{}
 	}
 	return c, nil
+}
+
+// requesterFor is who proposes for the user a context acts for: the
+// sentinel for the sentinel, else the assistant in a conversation of the
+// user.
+func requesterFor(u auth.User) Requester {
+	if u.ID == auth.Sentinel.ID {
+		return Requester{Kind: BySentinel}
+	}
+	return Requester{Kind: ByAssistant, User: u}
 }
 
 // requesterOf reads who proposed a stored change request: what is not

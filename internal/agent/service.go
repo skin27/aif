@@ -504,8 +504,7 @@ func errorResult(toolUseID string, te *toolError) Block {
 func (s *Service) run(t *Turn, sess store.Session, history []Message) {
 	// The tools act as the owner of the conversation: a note it writes is
 	// by the owner, a change it proposes is proposed for the owner.
-	_, owner := ownerOf(sess)
-	ctx := auth.WithActor(s.ctx, owner)
+	ctx := auth.WithActor(s.ctx, actorOf(sess))
 	log := s.log.With("session", sess.ID, "message", t.MessageID)
 	t.emit(Event{Kind: EventTurnStart, At: s.now(), MessageID: t.MessageID})
 

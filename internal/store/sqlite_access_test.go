@@ -126,7 +126,7 @@ func TestAnAgentNeverReplacesAPersonsNote(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The sentinel writes over its own notes only.
-	sentinel := Note{IntegrationID: "orders", Flow: "fulfil", Markdown: "s", UpdatedAt: t0, By: "sentinel"}
+	sentinel := Note{IntegrationID: "orders", Flow: "fulfil", Markdown: "s", UpdatedAt: t0, ByID: "sentinel", By: "sentinel"}
 	if err := s.PutAgentNote(ctx, sentinel, "sentinel"); !errors.Is(err, ErrNoteProtected) {
 		t.Errorf("the sentinel over Una's agent note: %v", err)
 	}

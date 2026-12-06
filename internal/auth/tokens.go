@@ -85,9 +85,22 @@ func (s *Service) CreateToken(ctx context.Context, caller Identity, name string,
 	return t, value, nil
 }
 
-// Tokens returns the tokens of a user, or of every user for "", that are
-// still listed (until TokenKept after they expired), newest first.
+// Tokens returns the tokens of a user that are still listed (until
+// TokenKept after they expired), newest first. "" is nobody: no token.
 func (s *Service) Tokens(ctx context.Context, userID string) ([]Token, error) {
+	if userID == "" {
+		return []Token{}, nil
+	}
+	return s.tokens(ctx, userID)
+}
+
+// AllTokens returns the tokens of every user that are still listed, newest
+// first.
+func (s *Service) AllTokens(ctx context.Context) ([]Token, error) {
+	return s.tokens(ctx, "")
+}
+
+func (s *Service) tokens(ctx context.Context, userID string) ([]Token, error) {
 	if s.cfg.Store == nil {
 		return []Token{}, nil
 	}

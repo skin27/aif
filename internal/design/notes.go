@@ -13,6 +13,10 @@ import (
 // person, which no agent ever does.
 var ErrHumanNote = errors.New("the note there was written by a person, and an agent never replaces it")
 
+// ErrNotOwnNote is returned when an agent that writes over its own notes
+// only, the sentinel, would replace a note of a person or of another.
+var ErrNotOwnNote = errors.New("the note there is not this agent's own, and it is not replaced")
+
 // Notes returns every note of an integration, sorted by flow and step.
 func (s *Service) Notes(ctx context.Context, id string) ([]Note, error) {
 	if _, err := s.integration(id); err != nil {
@@ -58,8 +62,9 @@ func (s *Service) PutNoteBy(ctx context.Context, id, flow, step, markdown, autho
 
 // PutAgentNote writes the note of a target for an agent (author ai, by the
 // user the context acts for), unless the target has a note of a person
-// (ErrHumanNote), or, when onlyBy is not empty, a note by anyone but onlyBy
-// (ErrHumanNote too): the sentinel writes over its own notes only.
+// (ErrHumanNote), or, when onlyBy (a user's id) is not empty, a note by
+// anyone but onlyBy (ErrNotOwnNote): the sentinel writes over its own notes
+// only.
 func (s *Service) PutAgentNote(ctx context.Context, id, flow, step, markdown, onlyBy string) (Note, error) {
 	return s.putNote(ctx, id, flow, step, markdown, AuthorAI, onlyBy)
 }
@@ -71,7 +76,8 @@ func (s *Service) putNote(ctx context.Context, id, flow, step, markdown, author,
 	if _, err := s.integration(id); err != nil {
 		return Note{}, err
 	}
-	n := store.Note{IntegrationID: id, Flow: flow, Step: step, Markdown: markdown, Author: author, UpdatedAt: s.now(), By: auth.Actor(ctx).Name}
+	actor := auth.Actor(ctx)
+	n := store.Note{IntegrationID: id, Flow: flow, Step: step, Markdown: markdown, Author: author, UpdatedAt: s.now(), ByID: actor.ID, By: actor.Name}
 	var err error
 	if author == AuthorAI {
 		err = s.cfg.Store.PutAgentNote(ctx, n, onlyBy)
@@ -79,6 +85,8 @@ func (s *Service) putNote(ctx context.Context, id, flow, step, markdown, author,
 		err = s.cfg.Store.PutNote(ctx, n)
 	}
 	switch {
+	case errors.Is(err, store.ErrNoteProtected) && onlyBy != "":
+		return Note{}, ErrNotOwnNote
 	case errors.Is(err, store.ErrNoteProtected):
 		return Note{}, ErrHumanNote
 	case errors.Is(err, store.ErrNotFound):

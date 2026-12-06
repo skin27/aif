@@ -29,13 +29,34 @@ func ownerOf(sess store.Session) (kind string, owner auth.User) {
 	return store.SessionUser, owner
 }
 
+// EveryOwner asks SessionsOf for the conversations of every user.
+const EveryOwner = "*"
+
+// actorOf is who the tools of a conversation's turn act as: the owner of a
+// conversation of a user, and the sentinel in a run of the sentinel, so that
+// its notes are by sentinel and its proposals the sentinel's.
+func actorOf(sess store.Session) auth.User {
+	kind, owner := ownerOf(sess)
+	if kind == store.SessionSentinel {
+		return auth.Sentinel
+	}
+	return owner
+}
+
 // SessionsOf returns the conversations of a kind (store.SessionUser or
-// store.SessionSentinel) and, for store.SessionUser, of an owner ("" for
-// every owner's), newest first, at most MaxSessions.
+// store.SessionSentinel) and, for store.SessionUser, of an owner (EveryOwner
+// for every owner's; "" is nobody's, so none), newest first, at most
+// MaxSessions.
 func (s *Service) SessionsOf(ctx context.Context, kind, ownerID string) ([]Session, error) {
 	f := store.SessionFilter{Kind: kind, Limit: MaxSessions}
 	if kind != store.SessionSentinel {
-		f.OwnerID = ownerID
+		switch ownerID {
+		case "":
+			return []Session{}, nil
+		case EveryOwner:
+		default:
+			f.OwnerID = ownerID
+		}
 	}
 	list, err := s.cfg.Store.SessionsBy(ctx, f)
 	if err != nil {

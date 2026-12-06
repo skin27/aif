@@ -301,6 +301,12 @@ func (s *Service) Watch(id Identity) (ended <-chan struct{}, stop func()) {
 	if !id.ExpiresAt.IsZero() {
 		timer = time.AfterFunc(id.ExpiresAt.Sub(s.now()), func() { s.end(key, ch) })
 	}
+	// A logout or a deleted token between the authentication of the request
+	// and now revoked no watcher of it: look again, now that this one is
+	// registered and a revoke from here on closes it.
+	if !s.alive(context.Background(), id) {
+		s.end(key, ch)
+	}
 	return ch, func() {
 		if timer != nil {
 			timer.Stop()
@@ -312,6 +318,34 @@ func (s *Service) Watch(id Identity) (ended <-chan struct{}, stop func()) {
 		}
 		s.mu.Unlock()
 	}
+}
+
+// alive reports whether the session or token of id is still kept and has
+// not expired. An error of the store counts as alive: the stream ends at the
+// next revoke or at its expiry all the same.
+func (s *Service) alive(ctx context.Context, id Identity) bool {
+	var expires time.Time
+	var err error
+	switch id.Via {
+	case ViaSession:
+		var a store.AuthSession
+		a, err = s.cfg.Store.AuthSession(ctx, id.SessionKey)
+		expires = a.ExpiresAt
+	case ViaToken:
+		var t store.Token
+		t, err = s.cfg.Store.Token(ctx, id.TokenID)
+		expires = t.ExpiresAt
+	default:
+		return true
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		return false
+	}
+	if err != nil {
+		s.log.Warn("a session or token was not read again", "error", err)
+		return true
+	}
+	return s.now().Before(expires)
 }
 
 func watchKey(id Identity) string {
@@ -347,22 +381,32 @@ func (s *Service) revoke(key string) {
 // Logout ends the session of a request: the Factory forgets it and its
 // streams are closed. A request with an Authorization header, or in open
 // mode, changes nothing. It reports whether the session cookie is to be
-// cleared.
-func (s *Service) Logout(r *http.Request) (clear bool) {
+// cleared, and an error when the Factory could not forget the session,
+// which then still counts.
+func (s *Service) Logout(r *http.Request) (clear bool, err error) {
 	if s.mode != ModeOIDC || len(r.Header.Values("Authorization")) > 0 {
-		return false
+		return false, nil
 	}
 	c, err := r.Cookie(SessionCookie)
 	if err != nil || c.Value == "" {
-		return true
+		return true, nil
 	}
-	key := hash(c.Value)
-	if err := s.cfg.Store.DeleteAuthSession(context.WithoutCancel(r.Context()), key); err != nil {
-		s.log.Error("a session was not forgotten", "error", err)
+	if err := s.endSession(context.WithoutCancel(r.Context()), c.Value); err != nil {
+		return false, err
+	}
+	s.log.Info("signed out")
+	return true, nil
+}
+
+// endSession forgets the session of a cookie's value and closes its
+// streams.
+func (s *Service) endSession(ctx context.Context, value string) error {
+	key := hash(value)
+	if err := s.cfg.Store.DeleteAuthSession(ctx, key); err != nil {
+		return fmt.Errorf("forget the session: %w", err)
 	}
 	s.revoke("session:" + key)
-	s.log.Info("signed out")
-	return true
+	return nil
 }
 
 // ClearSessionCookie is the cookie that clears aif_session.

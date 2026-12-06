@@ -60,6 +60,7 @@ ALTER TABLE change_request ADD COLUMN decided_by_name TEXT NOT NULL DEFAULT '';
 UPDATE change_request SET decided_by_id = 'local', decided_by_name = 'local' WHERE status <> 'pending';
 
 -- On whose behalf a note was written (a name, for people) and a version made.
+ALTER TABLE note ADD COLUMN by_id TEXT NOT NULL DEFAULT 'local';
 ALTER TABLE note ADD COLUMN by_name TEXT NOT NULL DEFAULT 'local';
 ALTER TABLE version ADD COLUMN by_id TEXT NOT NULL DEFAULT 'local';
 ALTER TABLE version ADD COLUMN by_name TEXT NOT NULL DEFAULT 'local';
