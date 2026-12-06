@@ -192,6 +192,17 @@ func TestRolloutsWithTheKubernetesOrchestrator(t *testing.T) {
 		}
 		return d.Spec.Template.Labels[kube.LabelVersion] + " " + d.Spec.Template.Spec.Volumes[0].Secret.SecretName + " " + string(d.Spec.Strategy.Type)
 	}
+	// The summary is published before the revert reaches the orchestrator.
+	waitTemplate := func(id, want string) {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for got := template(id); got != want; got = template(id) {
+			if time.Now().After(deadline) {
+				t.Fatalf("deployment of %s = %s, want %s", id, got, want)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
 	newPod := func(id, name string, version int) *corev1.Pod {
 		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "aif", CreationTimestamp: metav1.Now(), Labels: map[string]string{
 			kube.LabelIntegration: id, kube.LabelVersion: strconv.Itoa(version), kube.LabelManagedBy: kube.ManagedBy,
@@ -245,9 +256,7 @@ func TestRolloutsWithTheKubernetesOrchestrator(t *testing.T) {
 	if s.Version != 1 || s.Rollout.Reason != "version 2 kept failing (3 restarts): start flows: listen tcp :8443: bind: address already in use" {
 		t.Errorf("reverted: %+v", s)
 	}
-	if got := template("orders"); got != "1 aif-orders-v1 RollingUpdate" {
-		t.Errorf("deployment after the revert = %s", got)
-	}
+	waitTemplate("orders", "1 aif-orders-v1 RollingUpdate")
 	if err := pods.Delete(ctx, "aif-orders-2a", metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -264,9 +273,7 @@ func TestRolloutsWithTheKubernetesOrchestrator(t *testing.T) {
 	if s.Version != 1 || !strings.HasPrefix(s.Rollout.Reason, "version 3 was not ready within 2s") {
 		t.Errorf("reverted on the deadline: %+v", s)
 	}
-	if got := template("orders"); got != "1 aif-orders-v1 RollingUpdate" {
-		t.Errorf("deployment after the second revert = %s", got)
-	}
+	waitTemplate("orders", "1 aif-orders-v1 RollingUpdate")
 
 	// A first version that never starts: failed; the Deployment stays.
 	r.createSource("tick", "integration tick {}", store.ScalingSingleton)
