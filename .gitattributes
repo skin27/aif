@@ -1,0 +1,5 @@
+# Every text file is stored and checked out with LF line endings, also on Windows.
+* text=auto eol=lf
+
+*.png binary
+*.ico binary
