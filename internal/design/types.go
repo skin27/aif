@@ -62,6 +62,9 @@ type Diff struct {
 	Added    int
 	Removed  int
 	Changes  *dil.Changes // nil when one of the two does not parse
+	// Truncated says that Lines was cut, in the diff of a review; Added
+	// and Removed are the totals all the same.
+	Truncated bool
 }
 
 // Note is the note of a target of an integration.
@@ -79,7 +82,15 @@ type NewIntegration struct {
 	Name    string
 	Source  string
 	Running bool
+	// Author made version 1: AuthorHuman (the default) or AuthorAI.
+	Author string
 }
+
+// The authors of a version or a note.
+const (
+	AuthorHuman = "human"
+	AuthorAI    = "ai"
+)
 
 // The limits of what the service takes and gives.
 const (

@@ -8,6 +8,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/skin27/aif/internal/agent"
+	changereq "github.com/skin27/aif/internal/changes"
 	"github.com/skin27/aif/internal/fleet"
 )
 
@@ -46,7 +48,11 @@ type client struct {
 	events chan []byte
 }
 
-var _ fleet.Sink = (*Hub)(nil)
+var (
+	_ fleet.Sink             = (*Hub)(nil)
+	_ changereq.Publisher    = (*Hub)(nil)
+	_ agent.SessionPublisher = (*Hub)(nil)
+)
 
 // NewHub returns a Hub. Run must be started for deltas to flow.
 func NewHub(cfg HubConfig) *Hub {
@@ -141,6 +147,40 @@ func (h *Hub) flush() {
 			// everyone than a queue that grows.
 			h.cfg.Logger.Warn("event stream client too slow, disconnected")
 			h.drop(c)
+		}
+	}
+}
+
+// PublishChange implements changereq.Publisher: a change.updated event goes to
+// every open stream at once. It never blocks.
+func (h *Hub) PublishChange(c changereq.Change) {
+	h.broadcast("change.updated", changeViewOf(c, false))
+}
+
+// PublishSession implements agent.SessionPublisher: a chat.updated event
+// goes to every open stream at once. It never blocks.
+func (h *Hub) PublishSession(s agent.Session, deleted bool) {
+	view := sessionView(s)
+	view.Deleted = deleted
+	h.broadcast("chat.updated", view)
+}
+
+// broadcast sends an event to every open stream at once; a client too slow
+// to take it is disconnected.
+func (h *Hub) broadcast(event string, data any) {
+	frame, err := eventFrame(event, data)
+	if err != nil {
+		h.cfg.Logger.Error("event not encoded", "event", event, "error", err)
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for cl := range h.clients {
+		select {
+		case cl.events <- frame:
+		default:
+			h.cfg.Logger.Warn("event stream client too slow, disconnected")
+			h.drop(cl)
 		}
 	}
 }

@@ -55,6 +55,10 @@ type Config struct {
 	Fleet  Fleet
 	Design Design
 	Hub    *Hub
+	// Assistant and Changes serve the routes of slice 3; without them those
+	// routes answer that the assistant is not available.
+	Assistant Assistant
+	Changes   Changes
 	// UI serves every path that is not under /api/.
 	UI http.Handler
 	// Version is what /api/health reports.
@@ -141,6 +145,31 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	api.Handle("/api/catalog", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.slow(s.listCatalog)}))
 	api.Handle("/api/catalog/{name}", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.slow(s.getCatalogEntry)}))
 	api.Handle("/api/events", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.streamEvents}))
+	if cfg.Assistant != nil && cfg.Changes != nil {
+		api.Handle("/api/assistant", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.getAssistant}))
+		api.Handle("/api/chat/sessions", s.methods(map[string]http.HandlerFunc{
+			http.MethodGet:  s.listSessions,
+			http.MethodPost: s.createSession,
+		}))
+		api.Handle("/api/chat/sessions/{sessionId}", s.methods(map[string]http.HandlerFunc{
+			http.MethodGet:    s.getSession,
+			http.MethodDelete: s.deleteSession,
+		}))
+		api.Handle("/api/chat/sessions/{sessionId}/messages", s.methods(map[string]http.HandlerFunc{http.MethodPost: s.sendMessage}))
+		api.Handle("/api/changes", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.listChanges}))
+		api.Handle("/api/changes/{changeId}", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.getChange}))
+		api.Handle("/api/changes/{changeId}/approve", s.methods(map[string]http.HandlerFunc{http.MethodPost: s.slow(s.approveChange)}))
+		api.Handle("/api/changes/{changeId}/reject", s.methods(map[string]http.HandlerFunc{http.MethodPost: s.rejectChange}))
+	} else {
+		api.HandleFunc("/api/assistant", func(w http.ResponseWriter, _ *http.Request) {
+			s.ok(w, http.StatusOK, assistantStatus{Available: false, Reason: "the Factory runs without the assistant"})
+		})
+		for _, path := range []string{"/api/chat/", "/api/changes"} {
+			api.HandleFunc(path, func(w http.ResponseWriter, _ *http.Request) {
+				s.problem(w, http.StatusServiceUnavailable, "the Factory runs without the assistant")
+			})
+		}
+	}
 	api.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		s.problem(w, http.StatusNotFound, "the API has no such route")
 	})

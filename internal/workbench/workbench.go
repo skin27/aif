@@ -52,6 +52,12 @@ type Workbench interface {
 	CatalogList(ctx context.Context) ([]CatalogItem, error)
 	// CatalogGet returns a step with every kind it has, or ErrUnknownStep.
 	CatalogGet(ctx context.Context, name string) (CatalogEntry, error)
+	// Test runs the test blocks of a document in DIF's sandbox. It is a
+	// *ToolError for a document the tool cannot run.
+	Test(ctx context.Context, source string) (TestReport, error)
+	// Trace runs one message through a flow of a document in DIF's sandbox.
+	// It is a *ToolError for a flow the tool refuses to trace.
+	Trace(ctx context.Context, t TraceRequest) (Trace, error)
 }
 
 // Validation is what dif_validate says of a document.
@@ -59,6 +65,71 @@ type Validation struct {
 	Valid       bool         `json:"valid"`
 	Error       string       `json:"error"`
 	Diagnostics []Diagnostic `json:"diagnostics"`
+	// Capabilities are what the program may touch outside its process.
+	Capabilities []Capability `json:"capabilities"`
+}
+
+// Capability is one thing a program may touch outside its process, as
+// dif_validate reports it: net.connect, net.listen, fs.read, fs.write or
+// env, and its target.
+type Capability struct {
+	Flow   string `json:"flow"`
+	Step   string `json:"step"`
+	Kind   string `json:"kind"`
+	Target string `json:"target"`
+}
+
+// TestReport is what dif_test says of the test blocks of a document. The
+// trace of each test, with message bodies, is left out.
+type TestReport struct {
+	Total      int          `json:"total"`
+	Passed     int          `json:"passed"`
+	Failed     int          `json:"failed"`
+	DurationMs float64      `json:"durationMs"`
+	Results    []TestResult `json:"results"`
+}
+
+// TestResult is one test of a TestReport.
+type TestResult struct {
+	Name     string   `json:"name"`
+	Flow     string   `json:"flow"`
+	Passed   bool     `json:"passed"`
+	Failures []string `json:"failures"`
+}
+
+// TraceRequest is what dif_trace is asked: a document, the flow (needed when
+// it has several), and the body and headers of the message, when given.
+type TraceRequest struct {
+	Source  string
+	Flow    string
+	Body    *string
+	Headers map[string]string
+}
+
+// Trace is what dif_trace answers: the message through each step.
+type Trace struct {
+	Flow   string      `json:"flow"`
+	Status string      `json:"status"`
+	Error  string      `json:"error"`
+	Trail  []string    `json:"trail"`
+	Output TraceOutput `json:"output"`
+	Steps  []TraceStep `json:"steps"`
+}
+
+// TraceOutput is the message a trace ended with.
+type TraceOutput struct {
+	Body    string            `json:"body"`
+	Headers map[string]string `json:"headers"`
+}
+
+// TraceStep is one step of a trace, with the body before and after it.
+type TraceStep struct {
+	StepID     string `json:"stepId"`
+	Kind       string `json:"kind"`
+	URI        string `json:"uri"`
+	Error      string `json:"error"`
+	BodyBefore string `json:"bodyBefore"`
+	BodyAfter  string `json:"bodyAfter"`
 }
 
 // Diagnostic is one problem a validation found, as DIF reports it. Empty

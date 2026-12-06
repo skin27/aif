@@ -194,9 +194,13 @@ func (s *Service) Create(ctx context.Context, n NewIntegration) (fleet.Detail, e
 	if n.Running {
 		desired = store.DesiredRunning
 	}
+	author := n.Author
+	if author == "" {
+		author = AuthorHuman
+	}
 	return s.cfg.Fleet.Create(ctx, fleet.NewIntegration{
 		ID: n.ID, Name: n.Name, Desired: desired,
-		Version: store.NewVersion{Source: n.Source, Author: "human", Derived: &a.derived},
+		Version: store.NewVersion{Source: n.Source, Author: author, Derived: &a.derived},
 	})
 }
 
@@ -204,6 +208,13 @@ func (s *Service) Create(ctx context.Context, n NewIntegration) (fleet.Detail, e
 // that does not pass is an *InvalidError. Deploying the deployed version
 // changes nothing.
 func (s *Service) Deploy(ctx context.Context, id string, number int) (fleet.Summary, error) {
+	return s.DeployIf(ctx, id, number, nil)
+}
+
+// DeployIf is Deploy when the integration has the deployed version and
+// desired state it expects (nil expects nothing), checked under the lock
+// every change of the integration takes; else a *fleet.MovedError.
+func (s *Service) DeployIf(ctx context.Context, id string, number int, expect *fleet.Expect) (fleet.Summary, error) {
 	unlock, err := s.lock(ctx, id)
 	if err != nil {
 		return fleet.Summary{}, err
@@ -212,6 +223,10 @@ func (s *Service) Deploy(ctx context.Context, id string, number int) (fleet.Summ
 	d, err := s.integration(id)
 	if err != nil {
 		return fleet.Summary{}, err
+	}
+	if expect != nil && (d.Version != expect.Version || d.Desired != expect.Desired) {
+		// Moved on already: the fleet says how, without the workbench.
+		return s.cfg.Fleet.DeployIf(ctx, id, number, expect)
 	}
 	if d.Version == number {
 		return d.Summary, nil
@@ -231,5 +246,5 @@ func (s *Service) Deploy(ctx context.Context, id string, number int) (fleet.Summ
 	if _, _, err := s.derive(ctx, id, &v); err != nil {
 		return fleet.Summary{}, err
 	}
-	return s.cfg.Fleet.Deploy(ctx, id, number)
+	return s.cfg.Fleet.DeployIf(ctx, id, number, expect)
 }

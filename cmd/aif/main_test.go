@@ -85,6 +85,28 @@ func TestParseServe(t *testing.T) {
 		{name: "an argument", args: []string{"extra"}, wantErr: "unexpected argument"},
 		{name: "a poll interval too short", args: []string{"--poll-interval", "10ms"}, wantErr: "--poll-interval"},
 		{name: "an empty data directory", args: []string{"--data", ""}, wantErr: "--data"},
+		{name: "the assistant's defaults", check: func(t *testing.T, o options) {
+			if o.agentModel != "claude-opus-5-5" || o.agentEffort != "medium" || o.agentBudget != 2_000_000 || o.agentScript != "" {
+				t.Errorf("options: %+v", o)
+			}
+		}},
+		{name: "the assistant from the environment",
+			env: map[string]string{"AIF_AGENT_MODEL": "claude-sonnet-5-5", "AIF_AGENT_EFFORT": "high", "AIF_AGENT_SESSION_BUDGET": "50000"},
+			check: func(t *testing.T, o options) {
+				if o.agentModel != "claude-sonnet-5-5" || o.agentEffort != "high" || o.agentBudget != 50000 {
+					t.Errorf("options: %+v", o)
+				}
+			}},
+		{name: "the assistant's flags", args: []string{"--agent-model", "m", "--agent-effort", "low", "--agent-session-budget", "9000"},
+			env: map[string]string{"AIF_AGENT_EFFORT": "high"},
+			check: func(t *testing.T, o options) {
+				if o.agentModel != "m" || o.agentEffort != "low" || o.agentBudget != 9000 {
+					t.Errorf("options: %+v", o)
+				}
+			}},
+		{name: "an unknown effort", args: []string{"--agent-effort", "extreme"}, wantErr: "--agent-effort"},
+		{name: "a tiny budget", args: []string{"--agent-session-budget", "10"}, wantErr: "--agent-session-budget"},
+		{name: "a budget that is not a number", env: map[string]string{"AIF_AGENT_SESSION_BUDGET": "lots"}, wantErr: "AIF_AGENT_SESSION_BUDGET"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -105,6 +127,20 @@ func TestParseServe(t *testing.T) {
 	}
 	if _, err := parseServe([]string{"--help"}, env(nil), io.Discard); !errors.Is(err, flag.ErrHelp) {
 		t.Errorf("--help: %v", err)
+	}
+}
+
+// TestNoScriptInANormalBuild checks that only a test build takes a script
+// for the assistant.
+func TestNoScriptInANormalBuild(t *testing.T) {
+	if testModel != nil {
+		t.Skip("a build with the tag aifscripted")
+	}
+	if _, err := parseServe([]string{"--agent-script", "x.json"}, env(nil), io.Discard); err == nil {
+		t.Error("a normal build took --agent-script")
+	}
+	if m, c, err := newModel(options{agentModel: "claude-opus-5-5", agentEffort: "medium", agentScript: "x.json"}); err != nil || m == nil || c == nil {
+		t.Errorf("a script set in a normal build: %T %T %v", m, c, err)
 	}
 }
 

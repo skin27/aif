@@ -66,6 +66,12 @@ func (f *Fleet) DraftChanged(id string, has bool) {
 // reads starting until that is ready. Deploying the deployed version changes
 // nothing. The caller has checked that the version exists and may run.
 func (f *Fleet) Deploy(ctx context.Context, id string, version int) (Summary, error) {
+	return f.DeployIf(ctx, id, version, nil)
+}
+
+// DeployIf is Deploy when the integration is as expected (nil expects
+// nothing), else a *MovedError.
+func (f *Fleet) DeployIf(ctx context.Context, id string, version int, expect *Expect) (Summary, error) {
 	f.commands.Lock()
 	defer f.commands.Unlock()
 
@@ -74,6 +80,10 @@ func (f *Fleet) Deploy(ctx context.Context, id string, version int) (Summary, er
 	if e == nil {
 		f.mu.Unlock()
 		return Summary{}, fmt.Errorf("integration %q: %w", id, ErrNotFound)
+	}
+	if err := e.check(expect); err != nil {
+		f.mu.Unlock()
+		return Summary{}, err
 	}
 	if e.in.Version == version {
 		summary := e.summary

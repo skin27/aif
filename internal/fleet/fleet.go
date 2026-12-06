@@ -284,6 +284,52 @@ func (f *Fleet) Get(id string) (Detail, error) {
 	return f.detail(e, now), nil
 }
 
+// Monitor is the monitor port of one runtime instance that runs now.
+type Monitor struct {
+	Instance string
+	Version  int    // the version it runs
+	URL      string // the base URL of its monitor port
+}
+
+// Monitors returns the monitor ports of the instances of an integration that
+// run now, sorted by instance id, or ErrNotFound.
+func (f *Fleet) Monitors(id string) ([]Monitor, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	e := f.entries[id]
+	if e == nil {
+		return nil, fmt.Errorf("integration %q: %w", id, ErrNotFound)
+	}
+	out := []Monitor{}
+	for _, in := range e.sortedInstances() {
+		if pollable(in.orch) {
+			out = append(out, Monitor{Instance: in.orch.ID, Version: in.orch.Version, URL: in.orch.MonitorURL})
+		}
+	}
+	return out, nil
+}
+
+// LastRan returns the version of an integration that ran last: of the
+// versions a runtime answered for, the one whose flows completed or failed
+// a message last (the highest number when none did). ok is false when no
+// version ran yet.
+func (f *Fleet) LastRan(id string) (version int, ok bool, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	e := f.entries[id]
+	if e == nil {
+		return 0, false, fmt.Errorf("integration %q: %w", id, ErrNotFound)
+	}
+	var at time.Time
+	for k, t := range e.totals {
+		seen := later(t.LastProcessedAt, t.LastFailedAt)
+		if !ok || seen.After(at) || (seen.Equal(at) && k.version > version) {
+			version, at, ok = k.version, seen, true
+		}
+	}
+	return version, ok, nil
+}
+
 // NewIntegration is what Create needs.
 type NewIntegration struct {
 	ID      string
@@ -334,16 +380,54 @@ func (f *Fleet) Create(ctx context.Context, n NewIntegration) (Detail, error) {
 // Play sets the desired state to running and returns the summary as it is
 // then. On an integration that should already run it changes nothing.
 func (f *Fleet) Play(ctx context.Context, id string) (Summary, error) {
-	return f.setDesired(ctx, id, store.DesiredRunning)
+	return f.setDesired(ctx, id, store.DesiredRunning, nil)
+}
+
+// Expect is what a change assumes of an integration: its deployed version
+// and desired state. A change made with an Expect is made only when they
+// still hold, under the lock every change of the integration takes.
+type Expect struct {
+	Version int
+	Desired store.DesiredState
+}
+
+// MovedError is a change refused because the integration is not what it
+// expected any more. Reason says how, in words a person reads.
+type MovedError struct{ Reason string }
+
+func (e *MovedError) Error() string { return e.Reason }
+
+// check returns a *MovedError when the integration is not as expected. The
+// caller holds f.mu.
+func (e *entry) check(expect *Expect) error {
+	switch {
+	case expect == nil:
+		return nil
+	case e.in.Version != expect.Version:
+		return &MovedError{Reason: fmt.Sprintf("the deployed version of %s is v%d now, not v%d", e.in.ID, e.in.Version, expect.Version)}
+	case e.in.Desired != expect.Desired:
+		return &MovedError{Reason: fmt.Sprintf("%s is set to %s now, not %s", e.in.ID, e.in.Desired, expect.Desired)}
+	}
+	return nil
+}
+
+// PlayIf is Play when the integration is as expected, else a *MovedError.
+func (f *Fleet) PlayIf(ctx context.Context, id string, expect Expect) (Summary, error) {
+	return f.setDesired(ctx, id, store.DesiredRunning, &expect)
+}
+
+// StopIf is Stop when the integration is as expected, else a *MovedError.
+func (f *Fleet) StopIf(ctx context.Context, id string, expect Expect) (Summary, error) {
+	return f.setDesired(ctx, id, store.DesiredStopped, &expect)
 }
 
 // Stop sets the desired state to stopped and returns the summary as it is
 // then. On a stopped integration it changes nothing.
 func (f *Fleet) Stop(ctx context.Context, id string) (Summary, error) {
-	return f.setDesired(ctx, id, store.DesiredStopped)
+	return f.setDesired(ctx, id, store.DesiredStopped, nil)
 }
 
-func (f *Fleet) setDesired(ctx context.Context, id string, desired store.DesiredState) (Summary, error) {
+func (f *Fleet) setDesired(ctx context.Context, id string, desired store.DesiredState, expect *Expect) (Summary, error) {
 	f.commands.Lock()
 	defer f.commands.Unlock()
 
@@ -352,6 +436,10 @@ func (f *Fleet) setDesired(ctx context.Context, id string, desired store.Desired
 	if e == nil {
 		f.mu.Unlock()
 		return Summary{}, fmt.Errorf("integration %q: %w", id, ErrNotFound)
+	}
+	if err := e.check(expect); err != nil {
+		f.mu.Unlock()
+		return Summary{}, err
 	}
 	if e.in.Desired == desired {
 		summary := e.summary

@@ -155,12 +155,13 @@ type diffLine struct {
 }
 
 type diff struct {
-	From    string     `json:"from"`
-	To      string     `json:"to"`
-	Lines   []diffLine `json:"lines"`
-	Added   int        `json:"added"`
-	Removed int        `json:"removed"`
-	Changes *changes   `json:"changes,omitempty"`
+	From      string     `json:"from"`
+	To        string     `json:"to"`
+	Lines     []diffLine `json:"lines"`
+	Added     int        `json:"added"`
+	Removed   int        `json:"removed"`
+	Truncated bool       `json:"truncated,omitempty"`
+	Changes   *changes   `json:"changes,omitempty"`
 }
 
 type note struct {
@@ -313,7 +314,7 @@ func draftView(d design.Draft) draft {
 }
 
 func diffView(d design.Diff) diff {
-	out := diff{From: d.From, To: d.To, Lines: make([]diffLine, 0, len(d.Lines)), Added: d.Added, Removed: d.Removed, Changes: changesView(d.Changes)}
+	out := diff{From: d.From, To: d.To, Lines: make([]diffLine, 0, len(d.Lines)), Added: d.Added, Removed: d.Removed, Truncated: d.Truncated, Changes: changesView(d.Changes)}
 	for _, l := range d.Lines {
 		out.Lines = append(out.Lines, diffLine(l))
 	}

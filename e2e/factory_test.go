@@ -27,8 +27,10 @@ import (
 	"time"
 )
 
-// aifBin is the Factory built for this run, by TestMain.
-var aifBin string
+// aifBin is the Factory built for this run, by TestMain; aifScriptedBin is
+// the same built with the tag aifscripted, whose assistant answers from a
+// script.
+var aifBin, aifScriptedBin string
 
 func TestMain(m *testing.M) {
 	os.Exit(buildAndRun(m))
@@ -42,15 +44,19 @@ func buildAndRun(m *testing.M) int {
 	}
 	defer os.RemoveAll(dir)
 	aifBin = filepath.Join(dir, "aif")
+	aifScriptedBin = filepath.Join(dir, "aif-scripted")
 	if runtime.GOOS == "windows" {
 		aifBin += ".exe"
+		aifScriptedBin += ".exe"
 	}
-	build := exec.Command("go", "build", "-o", aifBin, "./cmd/aif")
-	build.Dir = ".."
-	build.Stdout, build.Stderr = os.Stderr, os.Stderr
-	if err := build.Run(); err != nil {
-		fmt.Fprintln(os.Stderr, "build aif:", err)
-		return 1
+	for _, b := range [][]string{{"-o", aifBin}, {"-tags", "aifscripted", "-o", aifScriptedBin}} {
+		build := exec.Command("go", append(append([]string{"build"}, b...), "./cmd/aif")...)
+		build.Dir = ".."
+		build.Stdout, build.Stderr = os.Stderr, os.Stderr
+		if err := build.Run(); err != nil {
+			fmt.Fprintln(os.Stderr, "build aif:", err)
+			return 1
+		}
 	}
 	return m.Run()
 }
@@ -104,9 +110,15 @@ type factory struct {
 // listens.
 func startFactory(t *testing.T, data string, args ...string) *factory {
 	t.Helper()
+	return startBinary(t, aifBin, data, args...)
+}
+
+// startBinary starts `serve` of a build of the Factory.
+func startBinary(t *testing.T, bin, data string, args ...string) *factory {
+	t.Helper()
 	log := &logBuffer{}
 	all := append([]string{"serve", "--addr", "127.0.0.1:0", "--data", data, "--dif-bin", difBin(t), "--poll-interval", "500ms"}, args...)
-	cmd := exec.Command(aifBin, all...)
+	cmd := exec.Command(bin, all...)
 	cmd.Stdout, cmd.Stderr = log, log
 	newProcessGroup(cmd)
 	if err := cmd.Start(); err != nil {
