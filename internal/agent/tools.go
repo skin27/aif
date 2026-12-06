@@ -88,6 +88,9 @@ type call struct {
 	// requester is who a mutate tool proposes for; zero in a conversation,
 	// where it is the assistant for the user the context acts for.
 	requester changes.Requester
+	// payloads says whether the owner of the conversation has access to
+	// payloads; never for the sentinel or a client of the MCP endpoint.
+	payloads bool
 
 	summary   string
 	directive *UIDirective
@@ -248,11 +251,12 @@ func failed(err error) *toolError {
 	case errors.As(err, &proposal):
 		return &toolError{Message: "not proposed: " + proposal.Reason}
 	case errors.As(err, &traced):
-		msg := traced.Detail
+		// The detail may quote the runtime: data.
+		msg := "trace mode refused it"
 		if traced.Code != "" {
 			msg += " (" + traced.Code + ")"
 		}
-		return &toolError{Message: msg}
+		return &toolError{Message: msg, Detail: data(traced.Detail, maxTextBytes)}
 	case errors.Is(err, design.ErrNotOwnNote):
 		return &toolError{Message: "not written: the note there is a person's or another agent's, and the sentinel writes over its own " +
 			"notes only; it stays as it is"}

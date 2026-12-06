@@ -138,6 +138,8 @@ func (s *server) changeError(w http.ResponseWriter, r *http.Request, err error) 
 	switch {
 	case errors.As(err, &conflict):
 		s.problemWith(w, http.StatusConflict, conflict.Title, conflict.Detail, "", nil)
+	case errors.Is(err, changereq.ErrNeedsPayloads):
+		auth.Forbidden(w, auth.PayloadsDetail+": the replay sets or removes headers, which the approver sees", "")
 	case errors.Is(err, changereq.ErrNotFound):
 		s.problem(w, http.StatusNotFound, "there is no change request "+strconv.Quote(r.PathValue("changeId")))
 	default:

@@ -23,15 +23,15 @@ import (
 var traceT0 = time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)
 
 // withRuntime gives orders of the env's rig a fake runtime whose history
-// holds a failed execution x.1 of message m1, and returns the trace's id.
+// holds a failed execution 1.10.0 of message m1, and returns the trace's id.
 func withRuntime(t *testing.T, rig *agentrig.Rig) (*tracetest.Runtime, string) {
 	t.Helper()
 	rig.SeedOrders(false)
 	rt := tracetest.New(t)
-	rt.Add(tracetest.Execution("x.1", "m1", "intake", "failed", traceT0)...)
-	rt.SetState("x.1-s", tracetest.FailedState("x.1", "m1", "intake", traceT0))
+	rt.Add(tracetest.Execution("1.10.0", "m1", "intake", "failed", traceT0)...)
+	rt.SetState("1.10.1", tracetest.FailedState("1.10.0", "m1", "intake", traceT0))
 	rig.Monitors.SetMonitors("orders", fleet.Monitor{Instance: "pod-1", Version: 1, URL: rt.URL})
-	return rt, trace.ID{Integration: "orders", Instance: "pod-1", Exec: "x.1", MessageID: "m1"}.String()
+	return rt, trace.ID{Integration: "orders", Instance: "pod-1", Exec: "1.10.0", MessageID: "m1"}.String()
 }
 
 func tracePath(id string, rest string) string {
@@ -59,12 +59,12 @@ func TestPayloadAccessInOIDCMode(t *testing.T) {
 		t.Errorf("session of a token = %v", m)
 	}
 
-	state := tracePath(id, "/states/x.1-s?parent=true")
+	state := tracePath(id, "/states/1.10.1?parent=true")
 	env.call(t, plain.Client, "", http.MethodGet, state, "").wantProblem(t, http.StatusForbidden, "forbidden")
 	env.call(t, nil, token, http.MethodGet, state, "").wantProblem(t, http.StatusForbidden, "forbidden")
 	m := env.call(t, reader.Client, "", http.MethodGet, state, "").want(t, http.StatusOK)
 	msg := m["message"].(map[string]any)
-	if msg["bodyType"] != "string" || msg["headers"].(map[string]any)["Authorization"] != "***" || m["parent"].(map[string]any)["state"] != "x.1" {
+	if msg["bodyType"] != "string" || msg["headers"].(map[string]any)["Authorization"] != "***" || m["parent"].(map[string]any)["state"] != "1.10.0" {
 		t.Errorf("state = %v", m)
 	}
 	// Transitions need no access to payloads.
@@ -86,7 +86,7 @@ func TestPayloadAccessInOIDCMode(t *testing.T) {
 	for _, l := range lines {
 		if l.Kind == trace.PurposeRead {
 			reads++
-			if l.StateID != "x.1-s" || l.TraceID != id || l.IntegrationID != "orders" || l.UserID != "u-reader" {
+			if l.StateID != "1.10.1" || l.TraceID != id || l.IntegrationID != "orders" || l.UserID != "u-reader" {
 				t.Errorf("audit line = %+v", l)
 			}
 		}
@@ -130,7 +130,7 @@ func TestPayloadAccessInOpenMode(t *testing.T) {
 		resp.Body.Close()
 		return resp
 	}
-	if resp := get(tracePath(id, "/states/x.1-s"), ""); resp.StatusCode != http.StatusOK {
+	if resp := get(tracePath(id, "/states/1.10.1"), ""); resp.StatusCode != http.StatusOK {
 		t.Errorf("local reads a state: %d", resp.StatusCode)
 	}
 	_, created, err := open.CreateToken(context.Background(), auth.Identity{User: auth.Local, Role: auth.Admin, Via: auth.ViaOpen}, "t",
@@ -138,7 +138,7 @@ func TestPayloadAccessInOpenMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp := get(tracePath(id, "/states/x.1-s"), created); resp.StatusCode != http.StatusForbidden {
+	if resp := get(tracePath(id, "/states/1.10.1"), created); resp.StatusCode != http.StatusForbidden {
 		t.Errorf("a token of local reads a state: %d", resp.StatusCode)
 	}
 }
@@ -159,20 +159,20 @@ func TestReplayRoute(t *testing.T) {
 	reader := env.signInWithPayloads(t, "u-reader", auth.Operator)
 	path := tracePath(id, "/replay")
 
-	env.call(t, plain.Client, "", http.MethodPost, path, `{"state":"x.1-s","dryRun":true,"set":{"amount":"1"}}`).wantProblem(t, http.StatusForbidden, "forbidden")
-	env.call(t, plain.Client, "", http.MethodPost, path, `{"state":"x.1-s"}`).wantProblem(t, http.StatusBadRequest, "")
-	dry := env.call(t, plain.Client, "", http.MethodPost, path, `{"state":"x.1-s","dryRun":true}`).want(t, http.StatusOK)
+	env.call(t, plain.Client, "", http.MethodPost, path, `{"state":"1.10.1","dryRun":true,"set":{"amount":"1"}}`).wantProblem(t, http.StatusForbidden, "forbidden")
+	env.call(t, plain.Client, "", http.MethodPost, path, `{"state":"1.10.1"}`).wantProblem(t, http.StatusBadRequest, "")
+	dry := env.call(t, plain.Client, "", http.MethodPost, path, `{"state":"1.10.1","dryRun":true}`).want(t, http.StatusOK)
 	hash := dry["hash"].(string)
-	env.call(t, plain.Client, "", http.MethodPost, path, `{"state":"x.1-s","dryRun":false}`).wantProblem(t, http.StatusConflict, "no-dry-run")
+	env.call(t, plain.Client, "", http.MethodPost, path, `{"state":"1.10.1","dryRun":false}`).wantProblem(t, http.StatusConflict, "no-dry-run")
 	// Another user's dry run counts for nobody else.
-	env.call(t, reader.Client, "", http.MethodPost, path, `{"state":"x.1-s","dryRun":false,"dryRunHash":"`+hash+`"}`).
+	env.call(t, reader.Client, "", http.MethodPost, path, `{"state":"1.10.1","dryRun":false,"dryRunHash":"`+hash+`"}`).
 		wantProblem(t, http.StatusConflict, "no-dry-run")
-	done := env.call(t, plain.Client, "", http.MethodPost, path, `{"state":"x.1-s","dryRun":false,"dryRunHash":"`+hash+`"}`).want(t, http.StatusOK)
+	done := env.call(t, plain.Client, "", http.MethodPost, path, `{"state":"1.10.1","dryRun":false,"dryRunHash":"`+hash+`"}`).want(t, http.StatusOK)
 	if done["item"].(map[string]any)["outcome"] != "completed" || done["dryRun"] != false {
 		t.Errorf("replay = %v", done)
 	}
 	// With corrections and access to payloads.
-	fixed := env.call(t, reader.Client, "", http.MethodPost, path, `{"state":"x.1-s","dryRun":true,"set":{"amount":"1"},"unset":["X-Old"]}`).
+	fixed := env.call(t, reader.Client, "", http.MethodPost, path, `{"state":"1.10.1","dryRun":true,"set":{"amount":"1"},"unset":["X-Old"]}`).
 		want(t, http.StatusOK)
 	if fixed["hash"] == hash {
 		t.Error("the corrections are not in the hash")
@@ -192,17 +192,17 @@ func TestShareRoute(t *testing.T) {
 	plain := env.signIn(t, "u-plain", auth.Operator)
 	sid := env.call(t, owner.Client, "", http.MethodPost, "/api/chat/sessions", "").want(t, http.StatusCreated)["id"].(string)
 	shares := "/api/chat/sessions/" + sid + "/shares"
-	body := `{"integration":"orders","traceId":"` + id + `","state":"x.1-s","side":"parent"}`
+	body := `{"integration":"orders","traceId":"` + id + `","state":"1.10.1","side":"parent"}`
 
 	env.call(t, plain.Client, "", http.MethodPost, shares, body).wantProblem(t, http.StatusForbidden, "forbidden")
 	env.call(t, other.Client, "", http.MethodPost, shares, body).want(t, http.StatusNotFound)
 	env.call(t, admin.Client, "", http.MethodPost, shares, body).wantProblem(t, http.StatusForbidden, "forbidden")
-	env.call(t, owner.Client, "", http.MethodPost, shares, `{"integration":"orders","traceId":"`+id+`","state":"x.1-s","side":"both"}`).
+	env.call(t, owner.Client, "", http.MethodPost, shares, `{"integration":"orders","traceId":"`+id+`","state":"1.10.1","side":"both"}`).
 		wantProblem(t, http.StatusBadRequest, "")
 
 	m := env.call(t, owner.Client, "", http.MethodPost, shares, body).want(t, http.StatusCreated)
 	share := m["share"].(map[string]any)
-	if m["role"] != "share" || m["text"] != "Shared the input of orders/intake/charge" || share["state"] != "x.1" || share["side"] != "parent" || share["traceId"] != id ||
+	if m["role"] != "share" || m["text"] != "Shared the input of orders/intake/charge" || share["state"] != "1.10.0" || share["side"] != "parent" || share["traceId"] != id ||
 		share["message"].(map[string]any)["body"] != `{"id":3}` {
 		t.Fatalf("share = %v", m)
 	}
@@ -216,7 +216,7 @@ func TestShareRoute(t *testing.T) {
 	plainAdmin := env.signIn(t, "u-plain-admin", auth.Admin)
 	detail = env.call(t, plainAdmin.Client, "", http.MethodGet, "/api/chat/sessions/"+sid, "").want(t, http.StatusOK)
 	asAdmin := detail["messages"].([]any)[0].(map[string]any)["share"].(map[string]any)
-	if asAdmin["message"] != nil || asAdmin["side"] != "parent" || asAdmin["state"] != "x.1" {
+	if asAdmin["message"] != nil || asAdmin["side"] != "parent" || asAdmin["state"] != "1.10.0" {
 		t.Errorf("the admin without access to payloads sees %v", asAdmin)
 	}
 
@@ -287,7 +287,7 @@ func TestTraceEventsCloseOnLogout(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	rt.Add(tracetest.Execution("x.2", "m2", "intake", "failed", traceT0.Add(time.Minute))...)
+	rt.Add(tracetest.Execution("1.20.0", "m2", "intake", "failed", traceT0.Add(time.Minute))...)
 	if ev := s.next(t, "trace.appended"); ev["messageId"] != "m2" || ev["status"] != "failed" {
 		t.Errorf("appended = %v", ev)
 	}
@@ -333,7 +333,7 @@ func TestReplayChangeMasksItsValues(t *testing.T) {
 		return http.StatusOK, map[string]any{"dryRun": true, "items": []any{map[string]any{"messageId": "m1", "flow": "intake", "state": req["state"]}}}
 	})
 	c, err := env.rig.Changes.Propose(context.Background(), changereq.Proposal{Kind: changereq.KindReplay, Integration: "orders",
-		Replay: &changereq.ReplayChange{TraceID: id, State: "x.1-s", Set: map[string]string{"amount": "42"}}, Rationale: "fix"})
+		Replay: &changereq.ReplayChange{TraceID: id, State: "1.10.1", Set: map[string]string{"amount": "42"}}, Rationale: "fix"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -350,6 +350,26 @@ func TestReplayChangeMasksItsValues(t *testing.T) {
 	m := env.call(t, reader.Client, "", http.MethodGet, "/api/changes/"+c.ID, "").want(t, http.StatusOK)
 	if got := set(m); got != "42" || m["review"].(map[string]any)["dryRun"] == nil {
 		t.Errorf("with access to payloads: %v", m)
+	}
+
+	// Its approval needs access to payloads as well as the approver role.
+	body := `{"payloadHash":"` + c.PayloadHash + `"}`
+	plainApprover := env.signIn(t, "u-approver", auth.Approver)
+	refused := env.call(t, plainApprover.Client, "", http.MethodPost, "/api/changes/"+c.ID+"/approve", body).wantProblem(t, http.StatusForbidden, "forbidden")
+	if !strings.Contains(refused["detail"].(string), "needs access to payloads") {
+		t.Errorf("refusal = %v", refused)
+	}
+	approver := env.signInWithPayloads(t, "u-approver-2", auth.Approver)
+	rt.OnReplay(func(req map[string]any) (int, any) {
+		item := map[string]any{"messageId": "m1", "flow": "intake", "state": req["state"]}
+		if req["dryRun"] != true {
+			item["outcome"] = "completed"
+		}
+		return http.StatusOK, map[string]any{"dryRun": req["dryRun"] == true, "items": []any{item}}
+	})
+	done := env.call(t, approver.Client, "", http.MethodPost, "/api/changes/"+c.ID+"/approve", body).want(t, http.StatusOK)
+	if done["status"] != "executed" {
+		t.Errorf("approved = %v", done)
 	}
 }
 

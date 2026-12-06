@@ -27,6 +27,11 @@ type Traces interface {
 	Sandbox(ctx context.Context, integration string, r trace.SandboxRequest) (trace.SandboxRun, error)
 }
 
+// replayWriteMargin is what the answer of a replay may take beyond its
+// timeoutMs: the runtime's own answer (DIF waits up to timeoutMs, then
+// answers pending) and the search of the new trace.
+const replayWriteMargin = 2 * time.Minute
+
 // TracingFleet is the fleet that sets trace profiles.
 type TracingFleet interface {
 	SetTracing(ctx context.Context, id, profile string) (fleet.Tracing, error)
@@ -244,6 +249,17 @@ func (s *server) replayTrace(w http.ResponseWriter, r *http.Request) {
 	if rr.Corrects() && !caller(r).HasPayloads() {
 		auth.ForbidPayloads(w)
 		return
+	}
+	// The answer waits for the outcome, up to timeoutMs: its write deadline
+	// covers that, with room for the runtime's answer and the Factory's.
+	timeout := time.Duration(rr.TimeoutMs) * time.Millisecond
+	if rr.TimeoutMs == 0 {
+		timeout = trace.DefaultReplayMs * time.Millisecond
+	}
+	if deadline := timeout + replayWriteMargin; deadline > s.cfg.SlowWriteTimeout {
+		if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(deadline)); err != nil {
+			s.log.Debug("no write deadline", "error", err)
+		}
 	}
 	report, err := s.cfg.Traces.Replay(r.Context(), r.PathValue("id"), r.PathValue("traceId"), rr)
 	if err != nil {

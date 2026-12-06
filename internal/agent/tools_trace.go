@@ -81,6 +81,7 @@ func replayTool() *tool {
 			"parent state as state and the step as from. It may set or remove headers first, never replace the body. A message " +
 			"whose last execution, or whose replay, completed is not replayed again: the dry run says so and nothing is proposed. " +
 			"This executes nothing: it creates a change request with the dry run of the replay, which a human approves or rejects. " +
+			"Setting or removing headers needs an owner of the conversation with access to payloads. " +
 			"Read the trace with trace_get first and pick the state.",
 		input: object([]string{"integration", "traceId", "state", "rationale"}, map[string]*schema{
 			"integration": idSchema(),
@@ -278,6 +279,17 @@ func proposeReplay(ctx context.Context, c *call) (any, error) {
 	}
 	if err := c.decode(&in); err != nil {
 		return nil, err
+	}
+	if len(in.Set) > 0 || len(in.Unset) > 0 {
+		// Corrections are made by someone who read the message.
+		switch {
+		case c.requester.Kind == changes.ByMCP:
+			return nil, &toolError{Message: "not proposed: a replay through the MCP endpoint may not set or remove headers, as a token " +
+				"has no access to payloads; propose it without them"}
+		case !c.payloads:
+			return nil, &toolError{Message: "not proposed: the owner of this conversation has no access to payloads, so a replay " +
+				"proposed here may not set or remove headers; propose it without them, or ask someone with access"}
+		}
 	}
 	r := &changes.ReplayChange{TraceID: in.TraceID, State: in.State, From: in.From, After: in.After, Unset: in.Unset}
 	if len(in.Set) > 0 {

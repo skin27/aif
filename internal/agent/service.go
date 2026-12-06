@@ -354,6 +354,9 @@ func (s *Service) Send(ctx context.Context, sessionID, text string, page *Contex
 		return nil, ErrBudget
 	}
 	t := newTurn(newID("msg-"))
+	if id, ok := auth.FromContext(ctx); ok {
+		t.payloads = id.HasPayloads()
+	}
 	s.running[sessionID] = t
 	s.wg.Add(1)
 	s.mu.Unlock()
@@ -762,7 +765,7 @@ func (s *Service) runTool(ctx context.Context, t *Turn, sessionID string, u Bloc
 	t.emit(Event{Kind: EventToolStart, At: s.now(), Tool: &start})
 	began := time.Now()
 
-	c := &call{session: sessionID, toolUse: u.ID, input: u.Input, deps: s.deps, sentinel: p.sentinel}
+	c := &call{session: sessionID, toolUse: u.ID, input: u.Input, deps: s.deps, sentinel: p.sentinel, payloads: t.payloads && !p.sentinel}
 	var answer any
 	var err error
 	var result Block

@@ -11,6 +11,10 @@ import (
 type Turn struct {
 	// MessageID is the id of the assistant's message the turn makes.
 	MessageID string
+	// payloads says whether the owner who sent the turn's message has
+	// access to payloads: a replay proposed in it may then set or remove
+	// headers.
+	payloads bool
 
 	mu     sync.Mutex
 	events []Event
