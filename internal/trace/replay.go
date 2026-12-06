@@ -33,7 +33,10 @@ const maskedValue = "***"
 // ReplayRequest is a replay of the message of a trace from one of its
 // states: ReplayRequest of api/openapi.yaml.
 type ReplayRequest struct {
-	State      string            `json:"state"`
+	State string `json:"state"`
+	// From is the step it enters at, with the message as it was at State
+	// (not before that step); to run a step again on its input, State is
+	// the step's parent state.
 	From       string            `json:"from,omitempty"`
 	After      bool              `json:"after,omitempty"`
 	Set        map[string]string `json:"set,omitempty"`
@@ -280,8 +283,12 @@ func (s *Service) replay(ctx context.Context, integration, traceID string, r Rep
 	req := difReplayRequest{
 		// The message of the trace: DIF refuses a state of another message.
 		MessageID: id.MessageID,
-		// A message whose failure an error route handled is replayed too:
-		// a person asked for this state.
+		// For one message DIF selects by the state and the message id alone:
+		// status selects nothing then (it narrows only a set of messages, by
+		// flow). It only lets a message whose failure an error route handled
+		// be replayed too, as DIF refuses one otherwise ("replay it with
+		// status handled"); a failed one replays either way. A message whose
+		// last execution, or replay, completed is skipped: there is no force.
 		Status: "handled",
 		State:  r.State, From: r.From, After: r.After, DryRun: dry,
 		Set: r.Set, Unset: r.Unset, Body: r.Body, TimeoutMS: timeoutMs,

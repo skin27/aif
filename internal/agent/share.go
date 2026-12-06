@@ -13,13 +13,36 @@ import (
 // PayloadShare is what a share message of a conversation holds: the message
 // at one state of a trace, which the user shared with the assistant.
 // PayloadShare of api/openapi.yaml.
+//
+// State is the state whose message was shared (the parent's, for Side
+// parent); Flow and Step are of the step whose input (parent) or output
+// (state) it is. Message is left out for a reader without access to
+// payloads: see WithoutPayload.
 type PayloadShare struct {
-	Integration string        `json:"integration"`
-	TraceID     string        `json:"traceId"`
-	State       string        `json:"state"`
-	Flow        string        `json:"flow,omitempty"`
-	Step        string        `json:"step,omitempty"`
-	Message     trace.Message `json:"message"`
+	Integration string         `json:"integration"`
+	TraceID     string         `json:"traceId"`
+	State       string         `json:"state"`
+	Side        string         `json:"side"`
+	Flow        string         `json:"flow,omitempty"`
+	Step        string         `json:"step,omitempty"`
+	Message     *trace.Message `json:"message,omitempty"`
+}
+
+// The sides of a share.
+const (
+	SideState  = "state"
+	SideParent = "parent"
+)
+
+// WithoutPayload returns the share without its message: what a reader of
+// the conversation without access to payloads sees.
+func (p *PayloadShare) WithoutPayload() *PayloadShare {
+	if p == nil {
+		return nil
+	}
+	out := *p
+	out.Message = nil
+	return &out
 }
 
 // maxShareModelBytes bounds what of a shared message the model receives.
@@ -81,7 +104,10 @@ func (s *Service) Share(ctx context.Context, sessionID string, read func(ctx con
 func sharedBlock(m store.ChatMessage) string {
 	var share PayloadShare
 	_ = json.Unmarshal([]byte(m.Share), &share) // stored by Share; a share that does not read is shared as nothing
-	msg, _ := json.Marshal(share.Message)
+	msg := []byte("{}")
+	if share.Message != nil {
+		msg, _ = json.Marshal(share.Message)
+	}
 	view := struct {
 		Integration any        `json:"integration"`
 		TraceID     any        `json:"traceId"`

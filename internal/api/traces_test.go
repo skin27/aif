@@ -13,6 +13,7 @@ import (
 	"github.com/skin27/aif/internal/agent/agentrig"
 	"github.com/skin27/aif/internal/agent/agenttest"
 	"github.com/skin27/aif/internal/auth"
+	changereq "github.com/skin27/aif/internal/changes"
 	"github.com/skin27/aif/internal/fleet"
 	"github.com/skin27/aif/internal/trace"
 	"github.com/skin27/aif/internal/trace/tracetest"
@@ -201,14 +202,22 @@ func TestShareRoute(t *testing.T) {
 
 	m := env.call(t, owner.Client, "", http.MethodPost, shares, body).want(t, http.StatusCreated)
 	share := m["share"].(map[string]any)
-	if m["role"] != "share" || m["text"] != "Shared the input of orders/intake/charge" || share["state"] != "x.1" || share["traceId"] != id ||
+	if m["role"] != "share" || m["text"] != "Shared the input of orders/intake/charge" || share["state"] != "x.1" || share["side"] != "parent" || share["traceId"] != id ||
 		share["message"].(map[string]any)["body"] != `{"id":3}` {
 		t.Fatalf("share = %v", m)
 	}
 	detail := env.call(t, owner.Client, "", http.MethodGet, "/api/chat/sessions/"+sid, "").want(t, http.StatusOK)
 	msgs := detail["messages"].([]any)
-	if len(msgs) != 1 || msgs[0].(map[string]any)["share"] == nil {
+	if len(msgs) != 1 || msgs[0].(map[string]any)["share"].(map[string]any)["message"] == nil {
 		t.Errorf("messages = %v", msgs)
+	}
+	// An admin without access to payloads reads what was shared, not the
+	// message.
+	plainAdmin := env.signIn(t, "u-plain-admin", auth.Admin)
+	detail = env.call(t, plainAdmin.Client, "", http.MethodGet, "/api/chat/sessions/"+sid, "").want(t, http.StatusOK)
+	asAdmin := detail["messages"].([]any)[0].(map[string]any)["share"].(map[string]any)
+	if asAdmin["message"] != nil || asAdmin["side"] != "parent" || asAdmin["state"] != "x.1" {
+		t.Errorf("the admin without access to payloads sees %v", asAdmin)
 	}
 
 	// The next turn: the model sees it, marked untrusted, once.
@@ -312,4 +321,52 @@ func TestSetTracing(t *testing.T) {
 	}
 	env.call(t, op.Client, "", http.MethodPut, "/api/integrations/nope/tracing", `{"profile":"all"}`).want(t, http.StatusNotFound)
 	_ = agent.ErrBusy
+}
+
+// TestReplayChangeMasksItsValues: the values a replay change request sets
+// read *** for a reader without access to payloads, in the request and the
+// list; with access, as they are.
+func TestReplayChangeMasksItsValues(t *testing.T) {
+	env := newAccessEnv(t)
+	rt, id := withRuntime(t, env.rig)
+	rt.OnReplay(func(req map[string]any) (int, any) {
+		return http.StatusOK, map[string]any{"dryRun": true, "items": []any{map[string]any{"messageId": "m1", "flow": "intake", "state": req["state"]}}}
+	})
+	c, err := env.rig.Changes.Propose(context.Background(), changereq.Proposal{Kind: changereq.KindReplay, Integration: "orders",
+		Replay: &changereq.ReplayChange{TraceID: id, State: "x.1-s", Set: map[string]string{"amount": "42"}}, Rationale: "fix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := env.signIn(t, "u-plain", auth.Viewer)
+	reader := env.signInWithPayloads(t, "u-reader", auth.Viewer)
+	set := func(m map[string]any) any { return m["replay"].(map[string]any)["set"].(map[string]any)["amount"] }
+	if got := set(env.call(t, plain.Client, "", http.MethodGet, "/api/changes/"+c.ID, "").want(t, http.StatusOK)); got != "***" {
+		t.Errorf("without access to payloads: %v", got)
+	}
+	list := env.call(t, plain.Client, "", http.MethodGet, "/api/changes", "").want(t, http.StatusOK)["changes"].([]any)
+	if got := set(list[0].(map[string]any)); got != "***" {
+		t.Errorf("the list without access to payloads: %v", got)
+	}
+	m := env.call(t, reader.Client, "", http.MethodGet, "/api/changes/"+c.ID, "").want(t, http.StatusOK)
+	if got := set(m); got != "42" || m["review"].(map[string]any)["dryRun"] == nil {
+		t.Errorf("with access to payloads: %v", m)
+	}
+}
+
+// TestChangeUpdatedMasksReplayValues: change.updated carries the values a
+// replay sets to a stream with access to payloads, and *** to one without.
+func TestChangeUpdatedMasksReplayValues(t *testing.T) {
+	hub := NewHub(HubConfig{Logger: discard})
+	with, _ := hub.subscribeAs(auth.Identity{User: auth.User{ID: "a"}, Role: auth.Viewer, Via: auth.ViaSession, Payloads: true})
+	without, _ := hub.subscribeAs(auth.Identity{User: auth.User{ID: "b"}, Role: auth.Viewer, Via: auth.ViaSession})
+	<-with.events // the snapshots
+	<-without.events
+	hub.PublishChange(changereq.Change{ID: "cr-1", Integration: "orders", Kind: changereq.KindReplay, Status: "pending",
+		Replay: &changereq.ReplayChange{TraceID: "t1.x", State: "1.2.3", Set: map[string]string{"amount": "42"}}})
+	if frame := string(<-with.events); !strings.Contains(frame, `"amount":"42"`) {
+		t.Errorf("with access to payloads: %s", frame)
+	}
+	if frame := string(<-without.events); !strings.Contains(frame, `"amount":"***"`) || strings.Contains(frame, "42") {
+		t.Errorf("without access to payloads: %s", frame)
+	}
 }

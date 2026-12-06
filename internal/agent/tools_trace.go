@@ -75,15 +75,18 @@ func traceTools() []*tool {
 func replayTool() *tool {
 	return &tool{
 		name: "replay", tier: TierMutate,
-		description: "Propose to replay a message from a state of its trace, on the instance that holds it: it continues its flow " +
-			"after the step that made the state, or at from. It may set or remove headers first, never replace the body. This " +
-			"executes nothing: it creates a change request with the dry run of the replay, which a human approves or rejects. " +
+		description: "Propose to replay a message from a state of its trace, on the instance that holds it: the message is put " +
+			"together as it was at that state and continues its flow after the step that made the state, or at the step from " +
+			"(with the message as it was at the state, not before that step). To run a step again on its input, give the step's " +
+			"parent state as state and the step as from. It may set or remove headers first, never replace the body. A message " +
+			"whose last execution, or whose replay, completed is not replayed again: the dry run says so and nothing is proposed. " +
+			"This executes nothing: it creates a change request with the dry run of the replay, which a human approves or rejects. " +
 			"Read the trace with trace_get first and pick the state.",
 		input: object([]string{"integration", "traceId", "state", "rationale"}, map[string]*schema{
 			"integration": idSchema(),
 			"traceId":     traceIDSchema(),
 			"state":       stateSchema("The state id the message is put together from, as trace_get gives it."),
-			"from":        str("The step it enters at, with the message as it was before that step.", 200),
+			"from":        str("The step it enters at, with the message as it was at state.", 200),
 			"after":       boolean("With from: continue after that step instead."),
 			"set": array("Headers to set before it continues; not Message-Id.", trace.MaxCorrections, object([]string{"name", "value"}, map[string]*schema{
 				"name":  str("The header name.", 200),

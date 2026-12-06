@@ -21,7 +21,7 @@ func TestScaleChangeView(t *testing.T) {
 			FromReplicas: 1, ToReplicas: 3, Scaling: &fleet.Scaling{Class: fleet.ClassScalable, Min: 1, Max: 5},
 		},
 	}
-	raw, err := json.Marshal(changeView(c))
+	raw, err := json.Marshal(changeView(c, true))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +41,7 @@ func TestScaleChangeView(t *testing.T) {
 
 	// A deploy has none of it.
 	c.Kind, c.Replicas, c.Review.FromReplicas, c.Review.ToReplicas, c.Review.Scaling = changereq.KindDeploy, 0, 0, 0, nil
-	raw, _ = json.Marshal(changeView(c))
+	raw, _ = json.Marshal(changeView(c, true))
 	m = map[string]any{}
 	_ = json.Unmarshal(raw, &m)
 	if _, ok := m["replicas"]; ok {

@@ -140,6 +140,10 @@ type changeReview struct {
 	DryRun *trace.ReplayItem `json:"dryRun,omitempty"`
 }
 
+// maskedValue is what a reader without access to payloads reads of a value
+// that may come from a payload.
+const maskedValue = "***"
+
 // replayChange is the ReplayChange of api/openapi.yaml.
 type replayChange struct {
 	TraceID string            `json:"traceId"`
@@ -227,8 +231,14 @@ func contextView(c *agent.Context) *chatContext {
 	}
 }
 
-func messageView(m agent.ChatMessage) chatMessage {
-	out := chatMessage{ID: m.ID, Role: m.Role, CreatedAt: utc(m.CreatedAt), Text: m.Text, Context: contextView(m.Context), StopReason: m.StopReason, Error: m.Error, Share: m.Share}
+// messageView renders a message for a reader; a share holds its message
+// only for a reader with access to payloads.
+func messageView(m agent.ChatMessage, payloads bool) chatMessage {
+	share := m.Share
+	if !payloads {
+		share = share.WithoutPayload()
+	}
+	out := chatMessage{ID: m.ID, Role: m.Role, CreatedAt: utc(m.CreatedAt), Text: m.Text, Context: contextView(m.Context), StopReason: m.StopReason, Error: m.Error, Share: share}
 	for _, tc := range m.ToolCalls {
 		out.ToolCalls = append(out.ToolCalls, toolCallView(tc))
 	}
@@ -246,7 +256,7 @@ func directiveView(d *agent.UIDirective) *uiDirective {
 	return out
 }
 
-func eventView(e agent.Event) chatEvent {
+func eventView(e agent.Event, payloads bool) chatEvent {
 	out := chatEvent{At: utc(e.At), MessageID: e.MessageID, Text: e.Text, StopReason: e.StopReason, Error: e.Error}
 	if e.Tool != nil {
 		tc := toolCallView(*e.Tool)
@@ -256,7 +266,7 @@ func eventView(e agent.Event) chatEvent {
 		out.Directive = directiveView(e.Directive)
 	}
 	if e.Change != nil {
-		c := changeView(*e.Change)
+		c := changeView(*e.Change, payloads)
 		out.Change = &c
 	}
 	if e.Usage != nil {
@@ -275,9 +285,14 @@ func capabilityViews(list []design.Capability) []capability {
 
 // changeView renders a change request; the list and the change.updated
 // event leave its diff out.
-func changeView(c changereq.Change) changeRequest { return changeViewOf(c, true) }
+func changeView(c changereq.Change, payloads bool) changeRequest {
+	return changeViewOf(c, true, payloads)
+}
 
-func changeViewOf(c changereq.Change, withDiff bool) changeRequest {
+// changeViewOf renders a change request for a reader: with the diff or not,
+// and, for a reader without access to payloads, the values a replay sets
+// read *** (they may come from a payload; the names are shown).
+func changeViewOf(c changereq.Change, withDiff, payloads bool) changeRequest {
 	r := c.Review
 	review := changeReview{
 		State: string(r.State), FromVersion: r.FromVersion, ToVersion: r.ToVersion,
@@ -296,6 +311,12 @@ func changeViewOf(c changereq.Change, withDiff bool) changeRequest {
 	if c.Replay != nil {
 		replay = &replayChange{TraceID: c.Replay.TraceID, State: c.Replay.State, From: c.Replay.From, After: c.Replay.After,
 			Set: c.Replay.Set, Unset: c.Replay.Unset}
+		if !payloads && len(c.Replay.Set) > 0 {
+			replay.Set = make(map[string]string, len(c.Replay.Set))
+			for k := range c.Replay.Set {
+				replay.Set[k] = maskedValue
+			}
+		}
 	}
 	if r.Diff != nil && withDiff {
 		d := diffView(*r.Diff)

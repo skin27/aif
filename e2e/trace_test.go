@@ -104,6 +104,7 @@ func TestTraceDemo(t *testing.T) {
 		Error  string `json:"error"`
 	}
 	var tr struct {
+		Exec        string       `json:"exec"`
 		Status      string       `json:"status"`
 		Transitions []transition `json:"transitions"`
 	}
@@ -118,7 +119,7 @@ func TestTraceDemo(t *testing.T) {
 			failedState = x.State
 		}
 	}
-	if tr.Status != "failed" || steps["in"] != "received" || steps["key"] != "completed" || failedState == "" {
+	if tr.Status != "failed" || tr.Exec == "" || steps["in"] != "received" || steps["key"] != "completed" || failedState == "" {
 		t.Fatalf("trace = %+v", tr)
 	}
 
@@ -178,7 +179,7 @@ func TestTraceDemo(t *testing.T) {
 		execs[x.Exec] = true
 		replayed = replayed || x.Status == "replayed"
 	}
-	if len(execs) < 2 || !replayed {
+	if len(execs) < 2 || !replayed || !execs[tr.Exec] {
 		t.Errorf("related = %+v", tr)
 	}
 	olga.do(http.MethodGet, "/api/integrations/trace/traces", nil, http.StatusOK, &list)

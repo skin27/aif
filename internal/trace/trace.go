@@ -251,7 +251,10 @@ type Transition struct {
 
 // Trace is one execution, or all of its message: Trace.
 type Trace struct {
-	ID            string       `json:"id"`
+	ID string `json:"id"`
+	// Exec is the execution the id names: the state that began it. With
+	// related, its transitions are those with this exec.
+	Exec          string       `json:"exec"`
 	Instance      string       `json:"instance"`
 	MessageID     string       `json:"messageId"`
 	Status        string       `json:"status,omitempty"`
@@ -568,7 +571,7 @@ func (s *Service) Get(ctx context.Context, integration, traceID string, related 
 	if len(own.Transitions) == 0 {
 		return Trace{}, expired("the instance's history no longer holds this trace")
 	}
-	out := Trace{ID: traceID, Instance: id.Instance, MessageID: id.MessageID}
+	out := Trace{ID: traceID, Exec: id.Exec, Instance: id.Instance, MessageID: id.MessageID}
 	if out.MessageID == "" {
 		out.MessageID = own.Transitions[0].MessageID
 	}

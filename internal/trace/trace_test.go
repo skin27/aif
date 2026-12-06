@@ -194,7 +194,7 @@ func TestTrace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tr.Status != "failed" || tr.MessageID != "m1" || tr.Instance != "pod" || len(tr.Transitions) != 4 || tr.Truncated || tr.ExpiredBefore {
+	if tr.Status != "failed" || tr.Exec != "x.1" || tr.MessageID != "m1" || tr.Instance != "pod" || len(tr.Transitions) != 4 || tr.Truncated || tr.ExpiredBefore {
 		t.Fatalf("trace = %+v", tr)
 	}
 	step, end, routed := tr.Transitions[1], tr.Transitions[2], tr.Transitions[3]

@@ -412,8 +412,9 @@ func (s *server) sharePayload(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return agent.PayloadShare{}, "", err
 		}
-		share := agent.PayloadShare{Integration: *req.Integration, TraceID: *req.TraceID, State: st.State,
-			Flow: st.Transition.Flow, Step: st.Transition.Step, Message: st.Message}
+		msg := st.Message
+		share := agent.PayloadShare{Integration: *req.Integration, TraceID: *req.TraceID, State: st.State, Side: agent.SideState,
+			Flow: st.Transition.Flow, Step: st.Transition.Step, Message: &msg}
 		what := shareOutput
 		if parent {
 			what = shareInput
@@ -423,7 +424,7 @@ func (s *server) sharePayload(w http.ResponseWriter, r *http.Request) {
 			case st.Parent.Message == nil:
 				return agent.PayloadShare{}, "", &trace.Error{Status: http.StatusGone, Code: trace.CodeExpired, Detail: "the parent state cannot be read: " + st.Parent.Error}
 			}
-			share.State, share.Message = st.Parent.State, *st.Parent.Message
+			share.State, share.Side, share.Message = st.Parent.State, agent.SideParent, st.Parent.Message
 		}
 		target := strings.Join(nonEmpty(*req.Integration, st.Transition.Flow, st.Transition.Step), "/")
 		return share, "Shared the " + what + " of " + target, nil
@@ -437,7 +438,7 @@ func (s *server) sharePayload(w http.ResponseWriter, r *http.Request) {
 		s.sessionError(w, r, err)
 		return
 	}
-	s.ok(w, http.StatusCreated, messageView(msg))
+	s.ok(w, http.StatusCreated, messageView(msg, caller(r).HasPayloads()))
 }
 
 // nonEmpty returns the parts that are not empty.
