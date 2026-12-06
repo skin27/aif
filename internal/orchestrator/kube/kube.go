@@ -89,9 +89,12 @@ type Orchestrator struct {
 	cancel  context.CancelFunc
 	workers sync.WaitGroup
 
-	mu       sync.Mutex
-	closed   bool
-	secrets  map[string]string // the GrantsHash of the Secrets known to exist, by name
+	mu      sync.Mutex
+	closed  bool
+	secrets map[string]string // the ConfigKey of the Secrets known to exist, by name
+	// tokens are the runtime tokens of the integrations, as their token
+	// Secrets hold them, by integration.
+	tokens   map[string]orchestrator.Tokens
 	policies map[string]string // the version whose NetworkPolicy is applied, by integration
 	// egress is what the egress NetworkPolicy of an integration was made
 	// of last (see ensureEgress), and learned the policies that were there
@@ -108,6 +111,9 @@ type Orchestrator struct {
 	// integration, its spec hash and replicas: the informer's cache can lag
 	// behind it, and must not make an apply be skipped.
 	lastApplied map[string]string
+	// appliedTracing is the trace profile last applied to the Deployment of
+	// an integration.
+	appliedTracing map[string]string
 	// turns serialise the work on one integration: an apply, and the
 	// clean-up of its Secrets.
 	turns map[string]*sync.Mutex
@@ -174,6 +180,7 @@ func New(ctx context.Context, cfg Config) (*Orchestrator, error) {
 		stop:     make(chan struct{}),
 		cancel:   cancel,
 		secrets:  make(map[string]string),
+		tokens:   make(map[string]orchestrator.Tokens),
 		policies: make(map[string]string),
 		applied:  make(map[string]int),
 
@@ -181,8 +188,9 @@ func New(ctx context.Context, cfg Config) (*Orchestrator, error) {
 		learned:    make(map[string]*networkingv1.NetworkPolicy),
 		grantPorts: make(map[string]map[int][]int32),
 
-		lastApplied: make(map[string]string),
-		turns:       make(map[string]*sync.Mutex),
+		lastApplied:    make(map[string]string),
+		appliedTracing: make(map[string]string),
+		turns:          make(map[string]*sync.Mutex),
 	}
 	o.notifier = orchestrator.NewNotifier(o.instances)
 	o.cleaner = newCleaner(o)
@@ -252,13 +260,22 @@ func (o *Orchestrator) learn(ctx context.Context) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	for _, s := range secrets.Items {
-		// A Secret made before the sandbox, or with other grants, is made
-		// again when its version is applied: see ensureSecret.
+		if id := s.Labels[LabelIntegration]; id != "" && s.Name == TokenSecretName(id) {
+			// The tokens are read once, so that applying every integration
+			// when the Factory starts reads no token Secret one by one.
+			if t := (orchestrator.Tokens{Inspect: string(s.Data[tokenKeyInspect]), Replay: string(s.Data[tokenKeyReplay])}); t.Valid() {
+				o.tokens[id] = t
+			}
+			continue
+		}
+		// A Secret made before the sandbox, or with other grants or another
+		// trace profile, is made again when its version is applied: see
+		// ensureSecret.
 		grants, ok := secretPermissions(&s)
 		if !ok {
 			continue
 		}
-		o.secrets[s.Name] = GrantsHash(grants)
+		o.secrets[s.Name] = secretKeyOf(&s, grants)
 		// The ports of the versions that run are opened by the egress
 		// policy also after a restart in the middle of a rollout.
 		id := s.Labels[LabelIntegration]
@@ -282,15 +299,36 @@ func (o *Orchestrator) learn(ctx context.Context) error {
 	return nil
 }
 
-// secretGrants returns the GrantsHash of the permissions in the
-// service.json of a version's Secret; ok is false when it has none, as a
-// Secret made before slice 6.
-func secretGrants(s *corev1.Secret) (hash string, ok bool) {
+// secretGrants returns the ConfigKey of the service.json of a version's
+// Secret; ok is false when it has no permissions, as a Secret made before
+// slice 6.
+func secretGrants(s *corev1.Secret) (key string, ok bool) {
 	grants, ok := secretPermissions(s)
 	if !ok {
 		return "", false
 	}
-	return GrantsHash(grants), true
+	return secretKeyOf(s, grants), true
+}
+
+// secretKeyOf is the ConfigKey of a version's Secret of these grants: its
+// trace profile is read from its service.json; one made before slice 5,
+// without channels, has none, so that it is made again.
+func secretKeyOf(s *corev1.Secret, grants []orchestrator.Grant) string {
+	var config struct {
+		Channels *struct {
+			History *struct {
+				Record string `json:"record"`
+			} `json:"history"`
+		} `json:"channels"`
+	}
+	profile := "none"
+	if json.Unmarshal(s.Data["service.json"], &config) == nil && config.Channels != nil {
+		profile = orchestrator.TraceOff
+		if h := config.Channels.History; h != nil {
+			profile = h.Record
+		}
+	}
+	return GrantsHash(grants) + "/" + profile
 }
 
 // secretPermissions returns the grants in the service.json of a version's
@@ -376,8 +414,14 @@ func (o *Orchestrator) Restarts(spec orchestrator.Spec) string {
 	}
 	o.mu.Lock()
 	_, applied := o.lastApplied[spec.IntegrationID]
+	tracing, known := o.appliedTracing[spec.IntegrationID]
 	o.mu.Unlock()
 	if applied {
+		// A change of the trace profile rolls the pods, as a rollout of the
+		// version onto itself.
+		if known && tracing != orchestrator.ProfileOf(spec.Tracing) {
+			return "the runtime's trace profile changed"
+		}
 		return ""
 	}
 	live, err := o.deploys.Deployments(o.cfg.Namespace).Get(DeploymentName(spec.IntegrationID))
@@ -397,6 +441,12 @@ func (o *Orchestrator) Restarts(spec orchestrator.Spec) string {
 	}
 	if live.Spec.Template.Annotations[GrantsAnnotation] != GrantsHash(spec.Grants) {
 		return "the runtime's grants changed"
+	}
+	switch have := live.Spec.Template.Annotations[TracingAnnotation]; {
+	case have == "":
+		return "the runtime now records its message history as its trace profile says"
+	case have != orchestrator.ProfileOf(spec.Tracing):
+		return "the runtime's trace profile changed"
 	}
 	return ""
 }
@@ -450,6 +500,10 @@ func (o *Orchestrator) Apply(ctx context.Context, spec orchestrator.Spec) error 
 	if err := o.ensureSecret(ctx, spec); err != nil {
 		return err
 	}
+	// The runtime's tokens are there before a pod that reads them starts.
+	if _, err := o.ensureTokens(ctx, spec.IntegrationID); err != nil {
+		return err
+	}
 	// The egress policy opens the ports of the new version before its pods
 	// start, and keeps those of the pods it replaces.
 	if err := o.ensureEgress(ctx, spec.IntegrationID); err != nil {
@@ -482,11 +536,87 @@ func rbacDenied(err error) bool {
 	return strings.Contains(msg, " cannot ") && !strings.Contains(msg, "exceeded quota")
 }
 
+var _ orchestrator.TokenSource = (*Orchestrator)(nil)
+
+// RuntimeTokens implements orchestrator.TokenSource: the tokens of the
+// integration's token Secret, made when it is not there.
+func (o *Orchestrator) RuntimeTokens(ctx context.Context, integrationID string) (orchestrator.Tokens, error) {
+	if !idPattern.MatchString(integrationID) {
+		return orchestrator.Tokens{}, fmt.Errorf("integration id %q cannot name a Kubernetes resource: %w", integrationID, orchestrator.ErrRefused)
+	}
+	o.mu.Lock()
+	t, ok := o.tokens[integrationID]
+	o.mu.Unlock()
+	if ok {
+		return t, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, applyTimeout)
+	defer cancel()
+	defer o.turn(integrationID)()
+	return o.ensureTokens(ctx, integrationID)
+}
+
+// ensureTokens returns the tokens of an integration's token Secret, which it
+// makes once, with new tokens, when it is not there. A Secret that does not
+// hold two tokens is made again. The caller holds the integration's turn.
+func (o *Orchestrator) ensureTokens(ctx context.Context, id string) (orchestrator.Tokens, error) {
+	o.mu.Lock()
+	t, ok := o.tokens[id]
+	o.mu.Unlock()
+	if ok {
+		return t, nil
+	}
+	secrets := o.cfg.Client.CoreV1().Secrets(o.cfg.Namespace)
+	name := TokenSecretName(id)
+	read := func() (orchestrator.Tokens, bool, error) {
+		s, err := secrets.Get(ctx, name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			return orchestrator.Tokens{}, false, nil
+		}
+		if err != nil {
+			return orchestrator.Tokens{}, false, fmt.Errorf("read secret %s: %w", name, err)
+		}
+		t := orchestrator.Tokens{Inspect: string(s.Data[tokenKeyInspect]), Replay: string(s.Data[tokenKeyReplay])}
+		if !t.Valid() {
+			if err := secrets.Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+				return orchestrator.Tokens{}, false, fmt.Errorf("delete secret %s without tokens: %w", name, refusal(err))
+			}
+			return orchestrator.Tokens{}, false, nil
+		}
+		return t, true, nil
+	}
+	t, ok, err := read()
+	if err != nil {
+		return orchestrator.Tokens{}, err
+	}
+	if !ok {
+		_, err := secrets.Create(ctx, RenderTokenSecret(o.cfg.Namespace, id, orchestrator.NewTokens()), metav1.CreateOptions{FieldManager: FieldManager})
+		if err != nil && !apierrors.IsAlreadyExists(err) {
+			return orchestrator.Tokens{}, fmt.Errorf("create secret %s: %w", name, refusal(err))
+		}
+		if err == nil {
+			o.log.Info("secret of the runtime tokens created", "integration", id, "secret", name)
+		}
+		// What is there now is what counts: this one, or one another
+		// Factory made at the same time.
+		if t, ok, err = read(); err != nil {
+			return orchestrator.Tokens{}, err
+		}
+		if !ok {
+			return orchestrator.Tokens{}, fmt.Errorf("secret %s holds no tokens", name)
+		}
+	}
+	o.mu.Lock()
+	o.tokens[id] = t
+	o.mu.Unlock()
+	return t, nil
+}
+
 // ensureSecret makes the immutable Secret of a version, unless it exists
-// with the version's grants.
+// with the version's grants and trace profile.
 func (o *Orchestrator) ensureSecret(ctx context.Context, spec orchestrator.Spec) error {
 	name := SecretName(spec.IntegrationID, spec.Version)
-	want := GrantsHash(spec.Grants)
+	want := ConfigKey(spec.Grants, spec.Tracing)
 	o.mu.Lock()
 	have, known := o.secrets[name]
 	o.mu.Unlock()
@@ -504,22 +634,23 @@ func (o *Orchestrator) ensureSecret(ctx context.Context, spec orchestrator.Spec)
 		o.log.Info("secret created", "integration", spec.IntegrationID, "secret", name)
 	case apierrors.IsAlreadyExists(err):
 		// A version never changes: the Secret there holds the same, unless
-		// it was made before the sandbox, or before the version's grants
-		// were known. Such a Secret is immutable, so it is made again; the
-		// pods that mount it are replaced, as the grants are an annotation
-		// of the Deployment's pods (see Restarts).
+		// it was made before the sandbox, before the version's grants were
+		// known, or with another trace profile. Such a Secret is immutable,
+		// so it is made again; the pods that mount it are replaced, as the
+		// grants and the profile are annotations of the Deployment's pods
+		// (see Restarts).
 		existing, err := secrets.Get(ctx, name, metav1.GetOptions{})
 		if err != nil {
 			return fmt.Errorf("read secret %s: %w", name, err)
 		}
 		if hash, ok := secretGrants(existing); !ok || hash != want {
 			if err := secrets.Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
-				return fmt.Errorf("delete secret %s with other grants: %w", name, refusal(err))
+				return fmt.Errorf("delete secret %s with other grants or profile: %w", name, refusal(err))
 			}
 			if _, err := secrets.Create(ctx, secret, metav1.CreateOptions{FieldManager: FieldManager}); err != nil {
 				return fmt.Errorf("create secret %s: %w", name, refusal(err))
 			}
-			o.log.Info("secret made again with the version's grants", "integration", spec.IntegrationID, "secret", name)
+			o.log.Info("secret made again with the version's grants and trace profile", "integration", spec.IntegrationID, "secret", name)
 		}
 	default:
 		return fmt.Errorf("create secret %s: %w", name, refusal(err))
@@ -562,6 +693,7 @@ func (o *Orchestrator) applyDeployment(ctx context.Context, spec orchestrator.Sp
 	}
 	o.mu.Lock()
 	o.lastApplied[spec.IntegrationID] = key
+	o.appliedTracing[spec.IntegrationID] = orchestrator.ProfileOf(spec.Tracing)
 	o.mu.Unlock()
 	o.log.Info("deployment applied", "integration", spec.IntegrationID, "version", spec.Version, "replicas", spec.Replicas, "singleton", spec.Singleton)
 	return nil
@@ -601,8 +733,9 @@ func (o *Orchestrator) ensurePolicy(ctx context.Context, spec orchestrator.Spec)
 }
 
 // Delete removes everything of an integration from the cluster: its
-// Deployment (whose pods go with it), its NetworkPolicy and the Secrets of
-// all its versions. What is gone already is no error.
+// Deployment (whose pods go with it), its NetworkPolicy, the Secrets of all
+// its versions and the Secret of its runtime tokens. What is gone already is
+// no error.
 func (o *Orchestrator) Delete(ctx context.Context, id string) error {
 	if !idPattern.MatchString(id) {
 		return fmt.Errorf("integration id %q cannot name a Kubernetes resource: %w", id, orchestrator.ErrRefused)
@@ -643,6 +776,8 @@ func (o *Orchestrator) Delete(ctx context.Context, id string) error {
 	delete(o.grantPorts, id)
 	delete(o.applied, id)
 	delete(o.lastApplied, id)
+	delete(o.appliedTracing, id)
+	delete(o.tokens, id)
 	for name := range o.secrets {
 		if secretOf(name, id) {
 			delete(o.secrets, name)

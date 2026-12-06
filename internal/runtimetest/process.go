@@ -33,6 +33,16 @@ const PIDFile = "fake-runtime.pid"
 // runtime writes the permissions of its service configuration, as JSON.
 const PermissionsFile = "fake-runtime-permissions.json"
 
+// ChannelsFile is the file in its working directory where the fake runtime
+// writes the channels block of its service configuration, as JSON ("null"
+// when it has none).
+const ChannelsFile = "fake-runtime-channels.json"
+
+// TokensFile is the file in its working directory where the fake runtime
+// writes the inspect and replay tokens of its environment, as JSON: a test
+// reads what the orchestrator gave it. A real runtime never writes them.
+const TokensFile = "fake-runtime-tokens.json"
+
 // Script is the "DIL document" of the fake runtime: JSON that says how the
 // process behaves. The zero Script is a runtime that becomes ready at once,
 // completes a message every 20 ms and stops when asked.
@@ -112,6 +122,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		var cfg struct {
 			Files       []string            `json:"files"`
 			Permissions map[string][]string `json:"permissions"`
+			Channels    json.RawMessage     `json:"channels"`
 		}
 		dec := json.NewDecoder(strings.NewReader(string(raw)))
 		dec.DisallowUnknownFields()
@@ -125,6 +136,19 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		}
 		granted, _ := json.Marshal(cfg.Permissions)
 		if err := os.WriteFile(PermissionsFile, granted, 0o600); err != nil {
+			fmt.Fprintf(stderr, "Error: %v\n", err)
+			return 1
+		}
+		channels := cfg.Channels
+		if len(channels) == 0 {
+			channels = json.RawMessage("null")
+		}
+		if err := os.WriteFile(ChannelsFile, channels, 0o600); err != nil {
+			fmt.Fprintf(stderr, "Error: %v\n", err)
+			return 1
+		}
+		tokens, _ := json.Marshal(map[string]string{"inspect": os.Getenv("DIF_INSPECT_TOKEN"), "replay": os.Getenv("DIF_REPLAY_TOKEN")})
+		if err := os.WriteFile(TokensFile, tokens, 0o600); err != nil {
 			fmt.Fprintf(stderr, "Error: %v\n", err)
 			return 1
 		}

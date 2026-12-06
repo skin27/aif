@@ -71,6 +71,9 @@ type options struct {
 	oidcClientSecret string
 	oidcRolesClaim   string
 	oidcRoles        roleFlag
+	// oidcPayloadGroup is the group of the roles claim that gives access to
+	// payloads; "" gives it to nobody.
+	oidcPayloadGroup string
 }
 
 // roleFlag is the repeatable --oidc-role role=group: the groups of the
@@ -176,6 +179,7 @@ func parseServe(args []string, getenv func(string) string, stderr io.Writer) (op
 	flags.StringVar(&opts.oidcClientID, "oidc-client-id", env("AIF_OIDC_CLIENT_ID", ""), "the Factory's client id at the issuer; its secret, if it has one, is AIF_OIDC_CLIENT_SECRET or AIF_OIDC_CLIENT_SECRET_FILE (AIF_OIDC_CLIENT_ID)")
 	flags.StringVar(&opts.oidcRolesClaim, "oidc-roles-claim", env("AIF_OIDC_ROLES_CLAIM", "groups"), "the claim of the ID token that holds the user's groups (AIF_OIDC_ROLES_CLAIM)")
 	flags.Var(&opts.oidcRoles, "oidc-role", "role=group: members of the group get the role, one of viewer, operator, approver, admin, and the roles before it (repeatable)")
+	flags.StringVar(&opts.oidcPayloadGroup, "oidc-payload-group", env("AIF_OIDC_PAYLOAD_GROUP", ""), "the group of the roles claim whose members have access to payloads (the message at a state of a trace), beside their roles; without it nobody signed in has it (AIF_OIDC_PAYLOAD_GROUP)")
 	flags.Var(&seeds, "seed", "id=path: create the integration id from the DIL file at path, running, unless it exists (repeatable)")
 	flags.StringVar(&opts.agentModel, "agent-model", env("AIF_AGENT_MODEL", claude.DefaultModel), "the model of the assistant (AIF_AGENT_MODEL)")
 	flags.StringVar(&opts.agentEffort, "agent-effort", env("AIF_AGENT_EFFORT", claude.DefaultEffort), "the effort of the assistant: "+strings.Join(claude.Efforts, ", ")+" (AIF_AGENT_EFFORT)")
@@ -270,6 +274,8 @@ func checkAuth(opts *options, getenv func(string) string) error {
 			return errors.New("--oidc-client-id needs --oidc-issuer")
 		case len(opts.oidcRoles) > 0:
 			return errors.New("--oidc-role needs --oidc-issuer")
+		case opts.oidcPayloadGroup != "":
+			return errors.New("--oidc-payload-group needs --oidc-issuer: in open mode local has access to payloads")
 		}
 		return nil
 	}

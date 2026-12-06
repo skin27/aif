@@ -89,8 +89,8 @@ type SentinelRun struct {
 	Changes      []string
 }
 
-// Runtime is what the Factory keeps of autoscaling, capabilities and the
-// sentinel beyond Store. Every method is safe for concurrent use; the SQLite
+// Runtime is what the Factory keeps of autoscaling, capabilities, the
+// sentinel and trace profiles beyond Store. Every method is safe for concurrent use; the SQLite
 // store implements it.
 type Runtime interface {
 	// SetCapabilities records the manifest of a version that was derived
@@ -131,4 +131,24 @@ type Runtime interface {
 	// run), with their messages, and the runs that started before it but
 	// the last. It returns the conversations it deleted.
 	ExpireSentinelRuns(ctx context.Context, before time.Time) ([]string, error)
+
+	// TraceProfiles returns the trace profile of every integration, by id.
+	TraceProfiles(ctx context.Context) (map[string]string, error)
+	// SetTraceProfile sets the trace profile of an integration: one of the
+	// TraceProfile constants. It returns ErrNotFound for an unknown id.
+	SetTraceProfile(ctx context.Context, id, profile string, at time.Time) error
 }
+
+// The trace profiles of an integration: what its runtimes record in DIF's
+// message history.
+const (
+	TraceOff    = "off"
+	TraceMarked = "marked"
+	TraceAll    = "all"
+)
+
+// DefaultTraceProfile is the profile of an integration nobody set.
+const DefaultTraceProfile = TraceAll
+
+// ValidTraceProfile reports whether p is a trace profile.
+func ValidTraceProfile(p string) bool { return p == TraceOff || p == TraceMarked || p == TraceAll }

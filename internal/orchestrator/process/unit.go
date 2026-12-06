@@ -33,6 +33,12 @@ type unit struct {
 	desired orchestrator.Spec
 	inst    *orchestrator.Instance // nil: nothing runs and nothing should
 	pid     int                    // of the last runtime started; for tests
+
+	// started says that a runtime was started in this unit's life: before
+	// the first, what a runtime of an earlier Factory left in the channels
+	// directory goes, as an instance's history dies with it. Only run
+	// touches it.
+	started bool
 }
 
 // child is one run of a runtime process.
@@ -40,6 +46,7 @@ type child struct {
 	cmd        *exec.Cmd
 	version    int
 	grants     []orchestrator.Grant // what it was granted
+	tracing    string               // the trace profile it records
 	path       string               // the document it runs
 	url        string
 	startedAt  time.Time
@@ -138,10 +145,15 @@ func (u *unit) run(ctx context.Context) {
 		spec := u.wanted()
 		run := spec.Replicas > 0 && ctx.Err() == nil
 		switch {
-		case cur != nil && (!run || spec.Version != cur.version || !slices.Equal(spec.Grants, cur.grants)):
+		case cur != nil && (!run || spec.Version != cur.version || !slices.Equal(spec.Grants, cur.grants) ||
+			orchestrator.ProfileOf(spec.Tracing) != cur.tracing):
 			u.set(u.instance(cur.version, orchestrator.PhaseStopping, cur, max(starts-1, 0), ""))
 			u.stop(cur)
 			cur = nil
+			if !run {
+				// The Factory stopped the instance: its history dies with it.
+				u.clearChannels()
+			}
 			starts = 0 // another version starts as a new instance
 			wait.reset()
 
@@ -217,10 +229,16 @@ func (u *unit) start(spec orchestrator.Spec) (*child, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The channels of the instance, its journal and message history, are a
+	// directory of its own, which lives as long as the instance does.
+	channels, err := u.channels(spec.Tracing)
+	if err != nil {
+		return nil, err
+	}
 	// The runtime runs in DIF's sandbox, granted exactly the version's
 	// capabilities: its service.json carries them as permissions, and
 	// --sandbox denies everything else, also should the file lose them.
-	config, err := writeConfig(u.dir, spec.Version, path, spec.Grants)
+	config, err := writeConfig(u.dir, spec.Version, path, spec.Grants, channels)
 	if err != nil {
 		return nil, err
 	}
@@ -242,6 +260,9 @@ func (u *unit) start(spec orchestrator.Spec) (*child, error) {
 		"--log-format", "json",
 		"--shutdown-timeout", cfg.StopTimeout.String())
 	cmd.Dir = work
+	// The runtime's tokens, which open its inspect and replay routes, are in
+	// its environment only: never in a file, an argument or a log.
+	cmd.Env = runtimeEnv(os.Environ(), u.o.tokensOf(u.id))
 	cmd.Stdout, cmd.Stderr = u.sink, u.sink
 	cmd.WaitDelay = 5 * time.Second // bounds the wait for output after the process is gone
 	configure(cmd)
@@ -255,6 +276,7 @@ func (u *unit) start(spec orchestrator.Spec) (*child, error) {
 		cmd:       cmd,
 		version:   spec.Version,
 		grants:    slices.Clone(spec.Grants),
+		tracing:   orchestrator.ProfileOf(spec.Tracing),
 		path:      path,
 		url:       "http://" + addr,
 		startedAt: cfg.Now().UTC(),
@@ -273,6 +295,59 @@ func (u *unit) start(spec orchestrator.Spec) (*child, error) {
 		_ = cmd.Wait() // how it ended is read from cmd.ProcessState
 	}()
 	return c, nil
+}
+
+// channelsDir is the directory of the instance's channels: its channel
+// journal and, under history, its message history.
+func (u *unit) channelsDir() string { return filepath.Join(u.dir, "channels") }
+
+// channels prepares the channels directory of the next run and returns the
+// channels block of its service.json. Before the first run of this unit's
+// life the directory is emptied: what an instance recorded dies with it. A
+// runtime that records nothing (profile off) keeps no history of before
+// either.
+func (u *unit) channels(profile string) (*orchestrator.ChannelsConfig, error) {
+	dir, err := filepath.Abs(u.channelsDir())
+	if err != nil {
+		return nil, fmt.Errorf("resolve the channels directory: %w", err)
+	}
+	if !u.started {
+		u.clearChannels()
+		u.started = true
+	}
+	if orchestrator.ProfileOf(profile) == orchestrator.TraceOff {
+		if err := os.RemoveAll(filepath.Join(dir, "history")); err != nil {
+			return nil, fmt.Errorf("remove the history of the instance: %w", err)
+		}
+	}
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return nil, fmt.Errorf("create the channels directory: %w", err)
+	}
+	c := orchestrator.Channels(dir, profile)
+	return &c, nil
+}
+
+// clearChannels removes the channels directory of the instance, with its
+// message history.
+func (u *unit) clearChannels() {
+	if err := os.RemoveAll(u.channelsDir()); err != nil {
+		u.log.Warn("the channels of the instance were not removed", "error", err)
+	}
+}
+
+// runtimeEnv is the environment of a runtime: the Factory's, without any
+// token of DIF's it may hold, and the integration's own tokens.
+func runtimeEnv(base []string, t orchestrator.Tokens) []string {
+	out := make([]string, 0, len(base)+2)
+	for _, kv := range base {
+		name, _, _ := strings.Cut(kv, "=")
+		upper := strings.ToUpper(name)
+		if strings.HasPrefix(upper, orchestrator.InspectTokenEnv) || strings.HasPrefix(upper, orchestrator.ReplayTokenEnv) {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, orchestrator.InspectTokenEnv+"="+t.Inspect, orchestrator.ReplayTokenEnv+"="+t.Replay)
 }
 
 // probe asks a runtime that has not been ready yet whether it is now.

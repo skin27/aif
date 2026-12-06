@@ -226,7 +226,7 @@ func TestGetIntegration(t *testing.T) {
 	h := newTestHandler(t, newFakeFleet(ordersDetail(), billingDetail()), nil)
 
 	m := wantJSON(t, do(t, h, http.MethodGet, "/api/integrations/orders", ""), http.StatusOK)
-	wantKeys(t, "detail", m, append([]string{"flows", "instances", "createdAt", "grants", "sandboxed"}, summaryAll...)...)
+	wantKeys(t, "detail", m, append([]string{"flows", "instances", "createdAt", "grants", "sandboxed", "tracing"}, summaryAll...)...)
 	at := ordersDetail().CreatedAt
 	wantUTC(t, "createdAt", m["createdAt"], at)
 
@@ -415,7 +415,7 @@ func TestCreateIntegration(t *testing.T) {
 	if loc := rec.Header().Get("Location"); loc != "/api/integrations/orders-sync" {
 		t.Errorf("Location = %q", loc)
 	}
-	wantKeys(t, "created detail", m, append([]string{"flows", "instances", "createdAt", "grants", "sandboxed"}, summaryRequired...)...)
+	wantKeys(t, "created detail", m, append([]string{"flows", "instances", "createdAt", "grants", "sandboxed", "tracing"}, summaryRequired...)...)
 	if m["id"] != "orders-sync" || m["name"] != "Orders Sync!" || m["desiredState"] != "stopped" || m["version"] != float64(1) {
 		t.Errorf("created = %v", m)
 	}

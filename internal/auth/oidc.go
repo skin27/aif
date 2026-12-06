@@ -10,6 +10,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -248,6 +249,7 @@ func (s *Service) FinishLogin(ctx context.Context, r *http.Request) (Completed, 
 	}
 	user := userOf(idToken.Subject, claims)
 	role := s.roleOf(claims[s.oidc.cfg.RolesClaim])
+	payloads := s.payloadsOf(claims[s.oidc.cfg.RolesClaim])
 	now := s.now()
 	ctx = context.WithoutCancel(ctx)
 	// The session the browser had, if any, ends with this sign-in.
@@ -262,13 +264,13 @@ func (s *Service) FinishLogin(ctx context.Context, r *http.Request) (Completed, 
 	value := secret()
 	expires := now.Add(SessionTTL)
 	if err := s.cfg.Store.CreateAuthSession(ctx, store.AuthSession{IDHash: hash(value), UserID: user.ID, Role: string(role),
-		CreatedAt: now, ExpiresAt: expires}); err != nil {
+		CreatedAt: now, ExpiresAt: expires, Payloads: payloads}); err != nil {
 		return Completed{}, err
 	}
 	if err := s.cfg.Store.DeleteAuthSessionsBefore(ctx, now); err != nil {
 		s.log.Warn("expired sessions were not forgotten", "error", err)
 	}
-	s.log.Info("signed in", "user", user.ID, "role", string(role))
+	s.log.Info("signed in", "user", user.ID, "role", string(role), "payloads", payloads)
 	return Completed{
 		Session: &http.Cookie{Name: SessionCookie, Value: value, Path: "/", Expires: expires, MaxAge: int(SessionTTL / time.Second),
 			HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: s.secure()},
@@ -302,9 +304,25 @@ func userOf(subject string, claims map[string]json.RawMessage) User {
 	return u
 }
 
-// roleOf maps the groups of the roles claim to the highest role they give:
-// the claim is a list of strings, or one string.
+// roleOf maps the groups of the roles claim to the highest role they give.
 func (s *Service) roleOf(raw json.RawMessage) Role {
+	role := None
+	for _, g := range groupsOf(raw) {
+		role = Highest(role, s.group[g])
+	}
+	return role
+}
+
+// payloadsOf reports whether the groups of the roles claim give access to
+// payloads: whether they hold the payload group.
+func (s *Service) payloadsOf(raw json.RawMessage) bool {
+	want := s.oidc.cfg.PayloadGroup
+	return want != "" && slices.Contains(groupsOf(raw), want)
+}
+
+// groupsOf reads the groups of the roles claim: a list of strings, or one
+// string.
+func groupsOf(raw json.RawMessage) []string {
 	var groups []string
 	if err := json.Unmarshal(raw, &groups); err != nil {
 		var one string
@@ -312,9 +330,5 @@ func (s *Service) roleOf(raw json.RawMessage) Role {
 			groups = []string{one}
 		}
 	}
-	role := None
-	for _, g := range groups {
-		role = Highest(role, s.group[g])
-	}
-	return role
+	return groups
 }

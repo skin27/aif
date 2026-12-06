@@ -14,16 +14,19 @@ import (
 )
 
 // operation is one operation of api/openapi.yaml and the least role it
-// needs, its x-aif-role.
+// needs, its x-aif-role; payloads says that it needs access to payloads
+// too, its x-aif-payloads.
 type operation struct {
-	method string
-	path   string
-	role   auth.Role
+	method   string
+	path     string
+	role     auth.Role
+	payloads bool
 }
 
 // contractOperations reads every operation of the contract with its role.
 // The contract is YAML; its layout is regular enough to be read by line: a
-// path at two spaces, a method at four, x-aif-role at six.
+// path at two spaces, a method at four, x-aif-role at six, and
+// x-aif-payloads, when there is one, on the line after it.
 func contractOperations(t *testing.T) []operation {
 	t.Helper()
 	f, err := os.Open(filepath.Join("..", "..", "api", "openapi.yaml"))
@@ -34,15 +37,21 @@ func contractOperations(t *testing.T) []operation {
 	pathLine := regexp.MustCompile(`^  (/[^:]*):\s*$`)
 	methodLine := regexp.MustCompile(`^    (get|put|post|delete|patch):\s*$`)
 	roleLine := regexp.MustCompile(`^      x-aif-role:\s*(\S+)\s*$`)
+	payloadsLine := regexp.MustCompile(`^      x-aif-payloads:\s*true\s*$`)
 	var out []operation
 	path, method := "", ""
+	afterRole := false
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
 		line := scanner.Text()
 		if strings.HasPrefix(line, "components:") {
 			break
 		}
+		after := afterRole
+		afterRole = false
 		switch {
+		case payloadsLine.MatchString(line) && after:
+			out[len(out)-1].payloads = true
 		case pathLine.MatchString(line):
 			path, method = pathLine.FindStringSubmatch(line)[1], ""
 		case methodLine.MatchString(line):
@@ -53,7 +62,7 @@ func contractOperations(t *testing.T) []operation {
 				role = ""
 			}
 			out = append(out, operation{method: method, path: path, role: auth.Role(role)})
-			method = ""
+			method, afterRole = "", true
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -106,7 +115,9 @@ func lower(r auth.Role) auth.Role {
 
 // TestEveryRouteNeedsItsRole: every operation of the contract answers 401
 // without credentials and 403 to a user whose role is just too low, as its
-// x-aif-role says, so that no route is forgotten.
+// x-aif-role says, so that no route is forgotten; and every operation with
+// x-aif-payloads answers 403 to a user with the role but without access to
+// payloads, and passes that check with it.
 func TestEveryRouteNeedsItsRole(t *testing.T) {
 	env := newAccessEnv(t)
 	browsers := map[auth.Role]*http.Client{}
@@ -119,26 +130,17 @@ func TestEveryRouteNeedsItsRole(t *testing.T) {
 	env.signIn(t, "u-demoted", auth.None)
 	_, viewerToken := env.token(t, env.signIn(t, "u-viewer-token", auth.Viewer), `["viewer"]`, 30)
 
-	params := strings.NewReplacer("{id}", "orders", "{version}", "1", "{sessionId}", "cs-x", "{changeId}", "cr-x",
-		"{tokenId}", "tok-x", "{name}", "setbody")
-	// The routes of slice 5 are in the contract before they are served; the
-	// package that serves them removes this list.
-	notYetServed := map[string]bool{
-		"PUT /api/integrations/{id}/tracing":                           true,
-		"GET /api/integrations/{id}/traces":                            true,
-		"GET /api/integrations/{id}/traces/{traceId}":                  true,
-		"GET /api/integrations/{id}/traces/{traceId}/states/{stateId}": true,
-		"POST /api/integrations/{id}/traces/{traceId}/replay":          true,
-		"GET /api/integrations/{id}/trace-events":                      true,
-		"POST /api/integrations/{id}/sandbox-runs":                     true,
-		"POST /api/chat/sessions/{sessionId}/shares":                   true,
+	// With the role and access to payloads.
+	withPayloads := map[auth.Role]*http.Client{}
+	for _, r := range auth.Roles {
+		withPayloads[r] = env.signInWithPayloads(t, "u-"+string(r)+"-payloads", r).Client
 	}
-	checked := 0
+
+	params := strings.NewReplacer("{id}", "orders", "{version}", "1", "{sessionId}", "cs-x", "{changeId}", "cr-x",
+		"{tokenId}", "tok-x", "{name}", "setbody", "{traceId}", "t1.x", "{stateId}", "1.2.3")
+	checked, payloads := 0, 0
 	for _, op := range contractOperations(t) {
 		name := op.method + " " + op.path
-		if notYetServed[name] {
-			continue
-		}
 		path := params.Replace(op.path)
 		body := ""
 		if op.method == http.MethodPost || op.method == http.MethodPut {
@@ -177,8 +179,26 @@ func TestEveryRouteNeedsItsRole(t *testing.T) {
 		if exact.status == http.StatusUnauthorized || (exact.status == http.StatusForbidden && strings.Contains(string(exact.body), "needs the role")) {
 			t.Errorf("%s as %q: %d %s", name, op.role, exact.status, exact.body)
 		}
+		if !op.payloads {
+			continue
+		}
+		// The role without access to payloads is refused; with it, the
+		// check passes, whatever follows.
+		payloads++
+		if exact.status != http.StatusForbidden || !strings.Contains(string(exact.body), "needs access to payloads") ||
+			!strings.Contains(string(exact.body), `"code":"forbidden"`) {
+			t.Errorf("%s as %q without access to payloads: %d %s", name, op.role, exact.status, exact.body)
+		}
+		with := env.peek(t, withPayloads[op.role], "", op.method, path, body)
+		if with.status == http.StatusUnauthorized || (with.status == http.StatusForbidden &&
+			(strings.Contains(string(with.body), "needs the role") || strings.Contains(string(with.body), "needs access to payloads"))) {
+			t.Errorf("%s as %q with access to payloads: %d %s", name, op.role, with.status, with.body)
+		}
 	}
-	if checked < 35 {
+	if checked < 40 {
 		t.Errorf("checked %d operations", checked)
+	}
+	if payloads != 2 {
+		t.Errorf("checked %d operations that need access to payloads, want the 2 of the contract", payloads)
 	}
 }

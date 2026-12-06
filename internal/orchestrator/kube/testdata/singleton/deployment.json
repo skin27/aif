@@ -10,7 +10,7 @@
       "aif.dev/version": "3"
     },
     "annotations": {
-      "aif.dev/spec-hash": "d4e6d5af2559b83aec64b3b27de42f02"
+      "aif.dev/spec-hash": "91e624f48d341a20c7d7461b651c28c6"
     }
   },
   "spec": {
@@ -29,7 +29,8 @@
           "aif.dev/version": "3"
         },
         "annotations": {
-          "aif.dev/grants": "44136fa355b3678a"
+          "aif.dev/grants": "44136fa355b3678a",
+          "aif.dev/tracing": "all"
         }
       },
       "spec": {
@@ -68,6 +69,24 @@
               {
                 "name": "GOMEMLIMIT",
                 "value": "192MiB"
+              },
+              {
+                "name": "DIF_INSPECT_TOKEN",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "name": "aif-ticker-tokens",
+                    "key": "inspect"
+                  }
+                }
+              },
+              {
+                "name": "DIF_REPLAY_TOKEN",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "name": "aif-ticker-tokens",
+                    "key": "replay"
+                  }
+                }
               }
             ],
             "resources": {

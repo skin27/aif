@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/skin27/aif/internal/fleet"
+	"github.com/skin27/aif/internal/orchestrator"
 	"github.com/skin27/aif/internal/store"
 )
 
@@ -142,6 +143,37 @@ type integrationDetail struct {
 	CreatedAt utc           `json:"createdAt"`
 	Grants    []capability  `json:"grants"`
 	Sandboxed bool          `json:"sandboxed"`
+	Tracing   tracing       `json:"tracing"`
+}
+
+// tracing is the Tracing of api/openapi.yaml.
+type tracing struct {
+	Profile       string            `json:"profile"`
+	MaxBytes      int64             `json:"maxBytes"`
+	RetentionMs   int64             `json:"retentionMs"`
+	MaxValueBytes int64             `json:"maxValueBytes"`
+	Instances     []tracingInstance `json:"instances"`
+}
+
+type tracingInstance struct {
+	Instance string `json:"instance"`
+	Oldest   utc    `json:"oldest,omitzero"`
+	Bytes    int64  `json:"bytes"`
+	Failed   bool   `json:"failed"`
+}
+
+func tracingView(t fleet.Tracing) tracing {
+	out := tracing{
+		Profile: t.Profile, MaxBytes: orchestrator.HistoryMaxBytes, RetentionMs: orchestrator.HistoryRetention.Milliseconds(),
+		MaxValueBytes: orchestrator.HistoryMaxValueBytes, Instances: make([]tracingInstance, 0, len(t.Instances)),
+	}
+	if out.Profile == "" {
+		out.Profile = orchestrator.TraceAll
+	}
+	for _, in := range t.Instances {
+		out.Instances = append(out.Instances, tracingInstance{Instance: in.Instance, Oldest: utc(in.Oldest), Bytes: in.Bytes, Failed: in.Failed})
+	}
+	return out
 }
 
 type integrationList struct {
@@ -256,6 +288,7 @@ func detailView(d fleet.Detail) integrationDetail {
 		Grants:             make([]capability, 0, len(d.Grants)),
 		// Every runtime runs in DIF's sandbox with its grants.
 		Sandboxed: true,
+		Tracing:   tracingView(d.Tracing),
 	}
 	for _, g := range d.Grants {
 		out.Grants = append(out.Grants, capability{Kind: g.Kind, Target: g.Target})

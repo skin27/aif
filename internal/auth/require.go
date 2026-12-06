@@ -39,6 +39,37 @@ func Require(want Role, h http.Handler) http.Handler {
 	})
 }
 
+// RequirePayloads is Require, and serves h only to a request that has
+// access to payloads too: one with the role but without that access gets 403
+// with `code: forbidden` and "needs access to payloads". It is the check of
+// every operation with `x-aif-payloads: true`; a handler that needs it only
+// for some requests asks Identity.HasPayloads and answers with
+// ForbidPayloads.
+func RequirePayloads(want Role, h http.Handler) http.Handler {
+	return Require(want, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if id, _ := FromContext(r.Context()); !id.HasPayloads() {
+			ForbidPayloads(w)
+			return
+		}
+		h.ServeHTTP(w, r)
+	}))
+}
+
+// RequirePayloadsFunc is RequirePayloads for a handler function.
+func RequirePayloadsFunc(want Role, h http.HandlerFunc) http.HandlerFunc {
+	return RequirePayloads(want, h).ServeHTTP
+}
+
+// ForbidPayloads answers 403 with `code: forbidden`: the request lacks
+// access to payloads.
+func ForbidPayloads(w http.ResponseWriter) {
+	Forbidden(w, PayloadsDetail, "")
+}
+
+// PayloadsDetail is the detail of a 403 for a request without access to
+// payloads.
+const PayloadsDetail = "needs access to payloads"
+
 // RequireFunc is Require for a handler function.
 func RequireFunc(want Role, h http.HandlerFunc) http.HandlerFunc {
 	return Require(want, h).ServeHTTP

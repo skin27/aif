@@ -27,6 +27,19 @@ type Status struct {
 	Active   int64  `json:"active"`
 	Queued   int64  `json:"queued"`
 	Flows    []Flow `json:"flows"`
+	// History is the state of its message history; nil when it keeps none.
+	History *HistoryStatus `json:"history,omitempty"`
+}
+
+// HistoryStatus is the history object of /status: how large the message
+// history is and how far back it goes. Oldest is zero when it does not say.
+type HistoryStatus struct {
+	Segments int       `json:"segments"`
+	Bytes    int64     `json:"bytes"`
+	Records  int64     `json:"records"`
+	Dropped  int64     `json:"dropped"`
+	Failed   bool      `json:"failed"`
+	Oldest   time.Time `json:"oldest"`
 }
 
 // Flow is one flow of a Status. The counts are per runtime process and start

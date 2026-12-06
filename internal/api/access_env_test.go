@@ -71,7 +71,8 @@ func newAccessEnv(t *testing.T) *accessEnv {
 	t.Cleanup(srv.Close)
 	a, err := auth.New(auth.Config{
 		Store: rig.DB, Now: clk.Now, Logger: discard,
-		OIDC: &auth.OIDC{Issuer: issuer.URL, ClientID: "aif", ClientSecret: "client-secret", PublicURL: srv.URL, Groups: testGroups},
+		OIDC: &auth.OIDC{Issuer: issuer.URL, ClientID: "aif", ClientSecret: "client-secret", PublicURL: srv.URL, Groups: testGroups,
+			PayloadGroup: payloadGroup},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -97,13 +98,35 @@ func newAccessEnv(t *testing.T) *accessEnv {
 		}
 	})
 	h, err = NewHandler(Config{
-		Fleet: rig.Fleet, Design: rig.Design, Hub: hub, Assistant: rig.Agent, Changes: rig.Changes, Sentinel: sen, UI: ui, Auth: a, MCP: mcp,
+		Fleet: rig.Fleet, Design: rig.Design, Hub: hub, Assistant: rig.Agent, Changes: rig.Changes, Sentinel: sen, Traces: rig.Traces, UI: ui, Auth: a, MCP: mcp,
 		Version: "test", Logger: discard, PingInterval: 50 * time.Millisecond,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return &accessEnv{rig: rig, hub: hub, auth: a, issuer: issuer, clock: clk, url: srv.URL}
+}
+
+// payloadGroup is the group of the fake issuer that gives access to
+// payloads.
+const payloadGroup = "payload-readers"
+
+// signInWithPayloads signs a new browser in as subject with role and access
+// to payloads.
+func (e *accessEnv) signInWithPayloads(t *testing.T, subject string, role auth.Role) *authtest.Browser {
+	t.Helper()
+	p := person(subject, role)
+	p.Groups = append(p.Groups, payloadGroup)
+	e.issuer.SignInAs(p)
+	b := authtest.NewBrowser()
+	where, err := b.SignIn(e.url, "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if where != "/" {
+		t.Fatalf("signed in to %q", where)
+	}
+	return b
 }
 
 // person is a user of the fake issuer whose groups give role.
@@ -223,8 +246,14 @@ type sse struct {
 // stream opens /api/events with a client or a token.
 func (e *accessEnv) stream(t *testing.T, c *http.Client, token string) *sse {
 	t.Helper()
+	return e.streamAt(t, c, token, "/api/events")
+}
+
+// streamAt opens an event stream at path with a client or a token.
+func (e *accessEnv) streamAt(t *testing.T, c *http.Client, token, path string) *sse {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, e.url+"/api/events", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, e.url+path, nil)
 	if err != nil {
 		cancel()
 		t.Fatal(err)

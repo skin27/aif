@@ -47,6 +47,9 @@ type Config struct {
 	Design   Design
 	Runtimes Runtimes
 	Changes  Changes
+	// Traces serves the trace tools; without it they answer that trace mode
+	// is not available.
+	Traces Traces
 	// Sessions is told whenever a conversation changes; may be nil.
 	Sessions SessionPublisher
 
@@ -83,6 +86,9 @@ type Service struct {
 
 	mu      sync.Mutex
 	running map[string]*Turn
+	// sharing are the conversations a payload is being shared into: no turn
+	// starts there meanwhile.
+	sharing map[string]bool
 	closed  bool
 }
 
@@ -106,7 +112,7 @@ func New(cfg Config) (*Service, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	reg, err := newRegistry(slices.Concat(readTools(), uiTools(), draftTools(), mutateTools()))
+	reg, err := newRegistry(slices.Concat(readTools(), traceTools(), uiTools(), draftTools(), mutateTools(), []*tool{replayTool()}))
 	if err != nil {
 		return nil, err
 	}
@@ -128,11 +134,11 @@ func New(cfg Config) (*Service, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Service{
 		cfg: cfg, log: cfg.Logger.With("component", "assistant"), reg: reg,
-		deps:     &deps{fleet: cfg.Fleet, design: cfg.Design, runtimes: cfg.Runtimes, changes: cfg.Changes, proposals: &proposals{}},
+		deps:     &deps{fleet: cfg.Fleet, design: cfg.Design, runtimes: cfg.Runtimes, changes: cfg.Changes, traces: cfg.Traces, proposals: &proposals{}},
 		prompt:   prompt,
 		user:     &profile{reg: reg, system: systemPrompt, prompt: prompt, budget: cfg.Budget},
 		sentinel: sentinel,
-		ctx:      ctx, cancel: cancel, running: make(map[string]*Turn),
+		ctx:      ctx, cancel: cancel, running: make(map[string]*Turn), sharing: make(map[string]bool),
 	}, nil
 }
 
@@ -273,6 +279,14 @@ func (s *Service) Session(ctx context.Context, id string) (SessionDetail, error)
 	out := SessionDetail{Session: s.sessionOf(sess), Messages: make([]ChatMessage, 0, len(msgs))}
 	for _, m := range msgs {
 		cm := ChatMessage{ID: m.ID, Role: m.Role, CreatedAt: m.CreatedAt, Text: m.Text, StopReason: m.StopReason, Error: m.Error}
+		if m.Share != "" {
+			var share PayloadShare
+			if err := json.Unmarshal([]byte(m.Share), &share); err == nil {
+				cm.Share = &share
+			} else {
+				s.log.Warn("a stored share not read", "message", m.ID, "error", err)
+			}
+		}
 		if m.Context != "" {
 			var c Context
 			if err := json.Unmarshal([]byte(m.Context), &c); err == nil {
@@ -332,7 +346,7 @@ func (s *Service) Send(ctx context.Context, sessionID, text string, page *Contex
 	case s.closed:
 		s.mu.Unlock()
 		return nil, ErrStopping
-	case s.running[sessionID] != nil:
+	case s.running[sessionID] != nil || s.sharing[sessionID]:
 		s.mu.Unlock()
 		return nil, ErrBusy
 	case sess.TokensUsed >= s.cfg.Budget:
@@ -340,6 +354,9 @@ func (s *Service) Send(ctx context.Context, sessionID, text string, page *Contex
 		return nil, ErrBudget
 	}
 	t := newTurn(newID("msg-"))
+	if id, ok := auth.FromContext(ctx); ok {
+		t.payloads = id.HasPayloads()
+	}
 	s.running[sessionID] = t
 	s.wg.Add(1)
 	s.mu.Unlock()
@@ -453,17 +470,29 @@ func (s *Service) prepare(ctx context.Context, sessionID, text string, page *Con
 		return nil, err
 	}
 	var delivered []string
-	if len(notes) > 0 {
+	var decisions, shares []store.ChatMessage
+	for _, n := range notes {
+		delivered = append(delivered, n.ID)
+		if n.Role == store.RoleShare {
+			shares = append(shares, n)
+		} else {
+			decisions = append(decisions, n)
+		}
+	}
+	if len(decisions) > 0 {
 		var b strings.Builder
 		b.WriteString("<factory-notes>\nThe Factory, not the user, reports what was decided on change requests you proposed:\n")
-		for _, n := range notes {
+		for _, n := range decisions {
 			b.WriteString("- ")
 			b.WriteString(n.Text)
 			b.WriteString("\n")
-			delivered = append(delivered, n.ID)
 		}
 		b.WriteString("</factory-notes>")
 		blocks = append(blocks, Block{Type: BlockText, Text: b.String()})
+	}
+	// What the user shared since the last turn, marked as untrusted data.
+	for _, sh := range shares {
+		blocks = append(blocks, Block{Type: BlockText, Text: sharedBlock(sh)})
 	}
 	contextJSON := ""
 	if page != nil && !page.empty() {
@@ -736,7 +765,7 @@ func (s *Service) runTool(ctx context.Context, t *Turn, sessionID string, u Bloc
 	t.emit(Event{Kind: EventToolStart, At: s.now(), Tool: &start})
 	began := time.Now()
 
-	c := &call{session: sessionID, toolUse: u.ID, input: u.Input, deps: s.deps, sentinel: p.sentinel}
+	c := &call{session: sessionID, toolUse: u.ID, input: u.Input, deps: s.deps, sentinel: p.sentinel, payloads: t.payloads && !p.sentinel}
 	var answer any
 	var err error
 	var result Block

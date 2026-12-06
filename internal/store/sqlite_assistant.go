@@ -99,12 +99,12 @@ func (s *SQLite) DeleteSession(ctx context.Context, id string) error {
 	return nil
 }
 
-const messageColumns = `id, role, created_at, text, context, tool_calls, stop_reason, error, delivered`
+const messageColumns = `id, role, created_at, text, context, tool_calls, stop_reason, error, delivered, share`
 
 func scanMessage(row interface{ Scan(...any) error }) (ChatMessage, error) {
 	var m ChatMessage
 	var created int64
-	if err := row.Scan(&m.ID, &m.Role, &created, &m.Text, &m.Context, &m.ToolCalls, &m.StopReason, &m.Error, &m.Delivered); err != nil {
+	if err := row.Scan(&m.ID, &m.Role, &created, &m.Text, &m.Context, &m.ToolCalls, &m.StopReason, &m.Error, &m.Delivered, &m.Share); err != nil {
 		return ChatMessage{}, err
 	}
 	m.CreatedAt = fromMillis(created)
@@ -136,10 +136,11 @@ func (s *SQLite) Messages(ctx context.Context, sessionID string) ([]ChatMessage,
 	return s.queryMessages(ctx, `SELECT `+messageColumns+` FROM chat_message WHERE session_id = ? ORDER BY seq`, sessionID)
 }
 
-// PendingNotes implements Assistant.
+// PendingNotes implements Assistant: the notes and the shares the assistant
+// has not received yet.
 func (s *SQLite) PendingNotes(ctx context.Context, sessionID string) ([]ChatMessage, error) {
 	return s.queryMessages(ctx, `SELECT `+messageColumns+` FROM chat_message
-		WHERE session_id = ? AND role = 'note' AND delivered = 0 ORDER BY seq`, sessionID)
+		WHERE session_id = ? AND role IN ('note', 'share') AND delivered = 0 ORDER BY seq`, sessionID)
 }
 
 // Transcript implements Assistant.
@@ -206,8 +207,8 @@ func touchSession(ctx context.Context, tx *sql.Tx, id string, at time.Time, toke
 
 func insertMessage(ctx context.Context, tx *sql.Tx, sessionID string, m ChatMessage) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO chat_message (session_id, seq, `+messageColumns+`)
-		VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM chat_message WHERE session_id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		sessionID, sessionID, m.ID, m.Role, toMillis(m.CreatedAt), m.Text, m.Context, m.ToolCalls, m.StopReason, m.Error, m.Delivered)
+		VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM chat_message WHERE session_id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		sessionID, sessionID, m.ID, m.Role, toMillis(m.CreatedAt), m.Text, m.Context, m.ToolCalls, m.StopReason, m.Error, m.Delivered, m.Share)
 	return err
 }
 
@@ -283,15 +284,15 @@ func (s *SQLite) AppendMessage(ctx context.Context, sessionID string, m ChatMess
 
 const changeColumns = `id, integration_id, kind, version, replicas, status, title, rationale, payload_hash, assumed_version,
 	assumed_desired, assumed_replicas, review, session_id, tool_use_id, created_at, decided_at, outcome,
-	requested_by_kind, requested_by_id, requested_by_name, decided_by_id, decided_by_name`
+	requested_by_kind, requested_by_id, requested_by_name, decided_by_id, decided_by_name, replay`
 
 // CreateChange implements Assistant.
 func (s *SQLite) CreateChange(ctx context.Context, c Change) error {
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO change_request (`+changeColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		c.ID, c.IntegrationID, c.Kind, c.Version, c.Replicas, c.Status, c.Title, c.Rationale, c.PayloadHash, c.AssumedVersion,
 		c.AssumedDesired, c.AssumedReplicas, c.Review, c.SessionID, c.ToolUseID, toMillis(c.CreatedAt), toMillis(c.DecidedAt), c.Outcome,
-		c.RequestedByKind, c.RequestedByID, c.RequestedByName, c.DecidedByID, c.DecidedByName); err != nil {
+		c.RequestedByKind, c.RequestedByID, c.RequestedByName, c.DecidedByID, c.DecidedByName, c.Replay); err != nil {
 		return fmt.Errorf("create change request: %w", err)
 	}
 	return nil
@@ -302,7 +303,7 @@ func scanChange(row interface{ Scan(...any) error }) (Change, error) {
 	var created, decided int64
 	if err := row.Scan(&c.ID, &c.IntegrationID, &c.Kind, &c.Version, &c.Replicas, &c.Status, &c.Title, &c.Rationale, &c.PayloadHash,
 		&c.AssumedVersion, &c.AssumedDesired, &c.AssumedReplicas, &c.Review, &c.SessionID, &c.ToolUseID, &created, &decided, &c.Outcome,
-		&c.RequestedByKind, &c.RequestedByID, &c.RequestedByName, &c.DecidedByID, &c.DecidedByName); err != nil {
+		&c.RequestedByKind, &c.RequestedByID, &c.RequestedByName, &c.DecidedByID, &c.DecidedByName, &c.Replay); err != nil {
 		return Change{}, err
 	}
 	c.CreatedAt, c.DecidedAt = fromMillis(created), fromMillis(decided)
@@ -399,9 +400,10 @@ func (s *SQLite) DecideChangeBy(ctx context.Context, id, status, outcome string,
 
 // Audit implements Assistant.
 func (s *SQLite) Audit(ctx context.Context, e AuditEntry) error {
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO audit_log (at, kind, session_id, tool, tier, change_id, outcome, duration_ms, user_id, token_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, toMillis(e.At), e.Kind, e.SessionID, e.Tool, e.Tier, e.ChangeID, e.Outcome, e.DurationMs,
-		e.UserID, e.TokenID); err != nil {
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO audit_log (at, kind, session_id, tool, tier, change_id, outcome, duration_ms, user_id, token_id,
+			integration_id, trace_id, state_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, toMillis(e.At), e.Kind, e.SessionID, e.Tool, e.Tier, e.ChangeID, e.Outcome, e.DurationMs,
+		e.UserID, e.TokenID, e.IntegrationID, e.TraceID, e.StateID); err != nil {
 		return fmt.Errorf("audit: %w", err)
 	}
 	return nil
@@ -409,7 +411,8 @@ func (s *SQLite) Audit(ctx context.Context, e AuditEntry) error {
 
 // AuditLog implements Assistant.
 func (s *SQLite) AuditLog(ctx context.Context, limit int) ([]AuditEntry, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT at, kind, session_id, tool, tier, change_id, outcome, duration_ms, user_id, token_id
+	rows, err := s.db.QueryContext(ctx, `SELECT at, kind, session_id, tool, tier, change_id, outcome, duration_ms, user_id, token_id,
+			integration_id, trace_id, state_id
 		FROM audit_log ORDER BY id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, fmt.Errorf("read audit log: %w", err)
@@ -419,7 +422,8 @@ func (s *SQLite) AuditLog(ctx context.Context, limit int) ([]AuditEntry, error) 
 	for rows.Next() {
 		var e AuditEntry
 		var at int64
-		if err := rows.Scan(&at, &e.Kind, &e.SessionID, &e.Tool, &e.Tier, &e.ChangeID, &e.Outcome, &e.DurationMs, &e.UserID, &e.TokenID); err != nil {
+		if err := rows.Scan(&at, &e.Kind, &e.SessionID, &e.Tool, &e.Tier, &e.ChangeID, &e.Outcome, &e.DurationMs, &e.UserID, &e.TokenID,
+			&e.IntegrationID, &e.TraceID, &e.StateID); err != nil {
 			return nil, fmt.Errorf("read audit log: %w", err)
 		}
 		e.At = fromMillis(at)

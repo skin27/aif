@@ -198,6 +198,24 @@ type Detail struct {
 	// sandbox, sorted by kind, then target; empty when they touch nothing
 	// outside their process, or the version's manifest is not known yet.
 	Grants []orchestrator.Grant
+	// Tracing is what the runtimes record in their message history.
+	Tracing Tracing
+}
+
+// Tracing is the trace profile of an integration and the message history of
+// each of its instances that answered; see Tracing in api/openapi.yaml.
+type Tracing struct {
+	Profile   string
+	Instances []TracingInstance // by instance id
+}
+
+// TracingInstance is the message history of one instance, as its last
+// answer said. Oldest is zero when it does not say.
+type TracingInstance struct {
+	Instance string
+	Oldest   time.Time
+	Bytes    int64
+	Failed   bool
 }
 
 // Sink receives every change of a summary, in the order the changes happen.

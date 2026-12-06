@@ -28,6 +28,9 @@ type Assistant interface {
 	SessionInfo(ctx context.Context, id string) (agent.Session, error)
 	DeleteSession(ctx context.Context, id string) error
 	Send(ctx context.Context, id, text string, page *agent.Context) (*agent.Turn, error)
+	// Share adds a payload that read reads to a conversation, as a message
+	// of role share.
+	Share(ctx context.Context, id string, read func(ctx context.Context) (agent.PayloadShare, string, error)) (agent.ChatMessage, error)
 }
 
 // Changes is what the routes need of the change requests.
@@ -103,7 +106,7 @@ func (s *server) getSession(w http.ResponseWriter, r *http.Request) {
 	}
 	out := chatSessionDetail{chatSession: sessionView(d.Session), Messages: make([]chatMessage, 0, len(d.Messages))}
 	for _, m := range d.Messages {
-		out.Messages = append(out.Messages, messageView(m))
+		out.Messages = append(out.Messages, messageView(m, caller(r).HasPayloads()))
 	}
 	s.ok(w, http.StatusOK, out)
 }
@@ -302,7 +305,7 @@ func (s *server) sendMessage(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case ok:
 			i++
-			if !send(ev.Kind, eventView(ev)) || ev.Kind == agent.EventTurnEnd {
+			if !send(ev.Kind, eventView(ev, caller(r).HasPayloads())) || ev.Kind == agent.EventTurnEnd {
 				return
 			}
 		case r.Context().Err() != nil:

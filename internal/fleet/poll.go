@@ -168,7 +168,7 @@ func (f *Fleet) observe(t target, status runtime.Status, err error) {
 		in.probe.failures++
 		in.probe.lastError = orchestrator.OneLine(err.Error())
 		if in.probe.failures >= f.cfg.UnreachableAfter {
-			in.probe.ready, in.flows = false, nil
+			in.probe.ready, in.flows, in.history = false, nil, nil
 		}
 	} else {
 		f.count(e, in, status, now)
@@ -193,6 +193,7 @@ func (f *Fleet) count(e *entry, in *instance, status runtime.Status, now time.Ti
 			e.readyVersion = in.orch.Version
 		}
 	}
+	in.history = status.History
 	in.flows = make(map[string]runtime.Flow, len(status.Flows))
 	for _, fl := range status.Flows {
 		if fl.ID == "" {

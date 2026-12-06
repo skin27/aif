@@ -52,6 +52,8 @@ type client struct {
 	// every user's conversations.
 	userID string
 	admin  bool
+	// payloads: the client has access to payloads.
+	payloads bool
 }
 
 // reads reports whether the client may read a conversation: its user's
@@ -166,7 +168,10 @@ func (h *Hub) flush() {
 // PublishChange implements changereq.Publisher: a change.updated event goes to
 // every open stream at once. It never blocks.
 func (h *Hub) PublishChange(c changereq.Change) {
-	h.broadcast("change.updated", changeViewOf(c, false))
+	// A reader without access to payloads reads the values a replay sets
+	// as ***.
+	h.broadcastTo("change.updated", changeViewOf(c, false, true), func(cl *client) bool { return cl.payloads })
+	h.broadcastTo("change.updated", changeViewOf(c, false, false), func(cl *client) bool { return !cl.payloads })
 }
 
 // PublishSession implements agent.SessionPublisher: a chat.updated event
@@ -230,7 +235,7 @@ func (h *Hub) subscribeAs(id auth.Identity) (*client, bool) {
 		h.cfg.Logger.Error("snapshot not encoded", "error", err)
 		return nil, false
 	}
-	c := &client{events: make(chan []byte, h.cfg.Buffer), userID: id.User.ID, admin: id.Has(auth.Admin)}
+	c := &client{events: make(chan []byte, h.cfg.Buffer), userID: id.User.ID, admin: id.Has(auth.Admin), payloads: id.HasPayloads()}
 	c.events <- frame
 	h.clients[c] = struct{}{}
 	return c, true

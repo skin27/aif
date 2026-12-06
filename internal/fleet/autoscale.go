@@ -416,3 +416,9 @@ func (nopRuntime) Autoscales(context.Context) (map[string]store.AutoscaleState, 
 func (nopRuntime) VersionCapabilities(context.Context) ([]store.VersionCapabilities, error) {
 	return nil, nil
 }
+
+func (nopRuntime) TraceProfiles(context.Context) (map[string]string, error) {
+	return map[string]string{}, nil
+}
+
+func (nopRuntime) SetTraceProfile(context.Context, string, string, time.Time) error { return nil }

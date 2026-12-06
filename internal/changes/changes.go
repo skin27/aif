@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,6 +28,7 @@ import (
 	"github.com/skin27/aif/internal/fleet"
 	"github.com/skin27/aif/internal/orchestrator"
 	"github.com/skin27/aif/internal/store"
+	"github.com/skin27/aif/internal/trace"
 )
 
 // The kinds of a change.
@@ -35,6 +37,7 @@ const (
 	KindPlay   = "play"
 	KindStop   = "stop"
 	KindScale  = "scale"
+	KindReplay = "replay"
 )
 
 // The statuses of a change request.
@@ -61,6 +64,8 @@ type Change struct {
 	Kind        string
 	Version     int // for a deploy
 	Replicas    int // for a scale
+	// Replay is, for a replay, what it replays.
+	Replay      *ReplayChange
 	Status      string
 	Title       string
 	Rationale   string
@@ -107,6 +112,37 @@ type Review struct {
 	FromReplicas int            `json:"fromReplicas,omitempty"`
 	ToReplicas   int            `json:"toReplicas,omitempty"`
 	Scaling      *fleet.Scaling `json:"scaling,omitempty"`
+	// DryRun is, for a replay, the dry run made when it was proposed: an
+	// approval replays exactly what it planned.
+	DryRun *trace.ReplayItem `json:"dryRun,omitempty"`
+}
+
+// ReplayChange is what a change request of kind replay replays: the state
+// of a trace, where it enters, and the headers it sets and removes. It never
+// replaces a body. Its JSON form is what the store keeps.
+type ReplayChange struct {
+	TraceID string            `json:"traceId"`
+	State   string            `json:"state"`
+	From    string            `json:"from,omitempty"`
+	After   bool              `json:"after,omitempty"`
+	Set     map[string]string `json:"set,omitempty"`
+	Unset   []string          `json:"unset,omitempty"`
+}
+
+// Corrects reports whether the replay sets or removes headers.
+func (r ReplayChange) Corrects() bool { return len(r.Set) > 0 || len(r.Unset) > 0 }
+
+// request is the replay a ReplayChange is, as the trace router takes it.
+func (r ReplayChange) request() trace.ReplayRequest {
+	return trace.ReplayRequest{State: r.State, From: r.From, After: r.After, Set: r.Set, Unset: r.Unset}
+}
+
+// Replayer replays the message of a trace: the trace router.
+type Replayer interface {
+	// Plan makes the dry run of a replay.
+	Plan(ctx context.Context, integration, traceID string, r trace.ReplayRequest) (trace.ReplayReport, error)
+	// Execute replays.
+	Execute(ctx context.Context, integration, traceID string, r trace.ReplayRequest) (trace.ReplayReport, error)
 }
 
 // Proposal is a change the assistant proposes.
@@ -115,9 +151,11 @@ type Proposal struct {
 	Integration string
 	Version     int // for a deploy
 	Replicas    int // for a scale
-	Rationale   string
-	SessionID   string
-	ToolUseID   string
+	// Replay is, for a replay, what it replays.
+	Replay    *ReplayChange
+	Rationale string
+	SessionID string
+	ToolUseID string
 	// RequestedBy is who proposes it. Zero: the assistant, for the user
 	// the context acts for.
 	RequestedBy Requester
@@ -155,6 +193,9 @@ type Config struct {
 	Fleet     Fleet
 	Design    Design
 	Publisher Publisher // may be nil
+	// Replayer serves change requests of kind replay; without it they are
+	// not proposed.
+	Replayer Replayer
 	// Noted, when set, is called once a decision's note is in the
 	// conversation that proposed the change, before the change is published.
 	Noted  func(ctx context.Context, sessionID string)
@@ -207,6 +248,10 @@ func New(cfg Config) (*Service, error) {
 // used.
 func (s *Service) SetPublisher(p Publisher) { s.cfg.Publisher = p }
 
+// SetReplayer sets what serves change requests of kind replay, before the
+// service is used.
+func (s *Service) SetReplayer(r Replayer) { s.cfg.Replayer = r }
+
 // SetNoted sets what is called when a note is added to a conversation,
 // before the service is used.
 func (s *Service) SetNoted(f func(ctx context.Context, sessionID string)) { s.cfg.Noted = f }
@@ -243,10 +288,16 @@ func newID() string {
 // payloadHash is the hash of what a change would execute (the version of a
 // deploy, the replicas of a scale) and of what it assumes of the
 // integration. The id makes it the hash of one request.
-func payloadHash(id, kind, integration string, version, replicas, assumedVersion int, assumedDesired string, assumedReplicas int) string {
+func payloadHash(id, kind, integration string, version, replicas, assumedVersion int, assumedDesired string, assumedReplicas int, replay string) string {
 	h := sha256.New()
-	for _, part := range []string{"aif-change-v2", id, kind, integration, strconv.Itoa(version), strconv.Itoa(replicas),
-		strconv.Itoa(assumedVersion), assumedDesired, strconv.Itoa(assumedReplicas)} {
+	parts := []string{"aif-change-v2", id, kind, integration, strconv.Itoa(version), strconv.Itoa(replicas),
+		strconv.Itoa(assumedVersion), assumedDesired, strconv.Itoa(assumedReplicas)}
+	if replay != "" {
+		// What a replay replays, and its dry run: the request as it is
+		// stored, and the review that holds the dry run.
+		parts = append(parts, "replay", replay)
+	}
+	for _, part := range parts {
 		h.Write([]byte(part))
 		h.Write([]byte{0})
 	}
@@ -303,21 +354,40 @@ func (s *Service) Propose(ctx context.Context, p Proposal) (Change, error) {
 		c.Replicas = p.Replicas
 		c.Title = fmt.Sprintf("Scale %s from %d to %d instances", d.ID, d.Replicas, p.Replicas)
 		assumedReplicas = d.Replicas
+	case KindReplay:
+		title, err := s.reviewReplay(ctx, d, p.Replay, &review)
+		if err != nil {
+			return Change{}, err
+		}
+		r := *p.Replay
+		c.Replay, c.Title = &r, title
 	default:
 		return Change{}, fmt.Errorf("changes: no kind %q", p.Kind)
 	}
 	c.Review = review
-	c.PayloadHash = payloadHash(c.ID, c.Kind, c.Integration, c.Version, c.Replicas, d.Version, string(d.Desired), assumedReplicas)
 	raw, err := json.Marshal(review)
 	if err != nil {
 		return Change{}, fmt.Errorf("encode the review: %w", err)
 	}
+	replayJSON := ""
+	if c.Replay != nil {
+		r, err := json.Marshal(c.Replay)
+		if err != nil {
+			return Change{}, fmt.Errorf("encode the replay: %w", err)
+		}
+		replayJSON = string(r)
+	}
+	hashed := ""
+	if replayJSON != "" {
+		hashed = replayJSON + "\x00" + string(raw)
+	}
+	c.PayloadHash = payloadHash(c.ID, c.Kind, c.Integration, c.Version, c.Replicas, d.Version, string(d.Desired), assumedReplicas, hashed)
 	if err := s.cfg.Store.CreateChange(ctx, store.Change{
 		ID: c.ID, IntegrationID: c.Integration, Kind: c.Kind, Version: c.Version, Replicas: c.Replicas, Status: c.Status, Title: c.Title,
 		Rationale: c.Rationale, PayloadHash: c.PayloadHash, AssumedVersion: d.Version, AssumedDesired: string(d.Desired),
 		AssumedReplicas: assumedReplicas,
 		Review:          string(raw), SessionID: c.SessionID, ToolUseID: c.ToolUseID, CreatedAt: c.CreatedAt,
-		RequestedByKind: by.Kind, RequestedByID: by.User.ID, RequestedByName: by.User.Name,
+		RequestedByKind: by.Kind, RequestedByID: by.User.ID, RequestedByName: by.User.Name, Replay: replayJSON,
 	}); err != nil {
 		return Change{}, err
 	}
@@ -385,6 +455,53 @@ func (s *Service) reviewDeploy(ctx context.Context, d fleet.Detail, n int, r *Re
 		r.CapabilitiesAdded = slices.Clone(caps)
 	}
 	return nil
+}
+
+// The bounds of what a replay proposes, as a replay request takes them.
+const maxReplayTitleRunes = 200
+
+// reviewReplay reviews a replay: the state of the integration now and the
+// dry run of the replay, made now, which an approval replays exactly. A
+// replay that cannot be valid (no trace mode, a request out of bounds, a
+// state that cannot be read, a dry run that says it need not or cannot be
+// replayed) is not proposed. It returns the title.
+func (s *Service) reviewReplay(ctx context.Context, d fleet.Detail, r *ReplayChange, review *Review) (string, error) {
+	if s.cfg.Replayer == nil {
+		return "", &RefusedError{Reason: "the Factory runs without trace mode: there is nothing to replay"}
+	}
+	if r == nil || r.TraceID == "" || r.State == "" {
+		return "", &RefusedError{Reason: "a replay needs the trace and the state it continues from"}
+	}
+	report, err := s.cfg.Replayer.Plan(ctx, d.ID, r.TraceID, r.request())
+	var te *trace.Error
+	if errors.As(err, &te) {
+		return "", &RefusedError{Reason: "not replayable: " + Untrusted(te.Detail)}
+	}
+	if err != nil {
+		return "", err
+	}
+	it := report.Item
+	switch {
+	case it.Error != "":
+		return "", &RefusedError{Reason: "the dry run says it cannot be replayed: " + Untrusted(it.Error)}
+	case it.Skipped != "":
+		return "", &RefusedError{Reason: "the dry run says it need not or must not be replayed: " + Untrusted(it.Skipped)}
+	}
+	review.DryRun = &it
+	where := "after the step that made state " + nameOf(r.State)
+	if r.From != "" {
+		where = "at step " + nameOf(r.From)
+		if r.After {
+			where = "after step " + nameOf(r.From)
+		}
+	}
+	// The message id and the flow come from the runtime: a title holds them
+	// only when they are plain names, as the title reaches the model.
+	title := fmt.Sprintf("Replay message %s of %s/%s %s", nameOf(it.MessageID), d.ID, nameOf(it.Flow), where)
+	if utf8.RuneCountInString(title) > maxReplayTitleRunes {
+		title = string([]rune(title)[:maxReplayTitleRunes-1]) + "…"
+	}
+	return title, nil
 }
 
 // reviewScale reviews a scale: the replicas from and to, and the scaling of
@@ -549,6 +666,13 @@ func changeOf(row store.Change) (Change, error) {
 	if err := json.Unmarshal([]byte(row.Review), &c.Review); err != nil {
 		return Change{}, fmt.Errorf("read the review of %s: %w", row.ID, err)
 	}
+	if row.Replay != "" {
+		var r ReplayChange
+		if err := json.Unmarshal([]byte(row.Replay), &r); err != nil {
+			return Change{}, fmt.Errorf("read the replay of %s: %w", row.ID, err)
+		}
+		c.Replay = &r
+	}
 	if c.Review.Capabilities == nil {
 		c.Review.Capabilities = []design.Capability{}
 	}
@@ -641,6 +765,13 @@ func (s *Service) Approve(ctx context.Context, id, hash string) (Change, error) 
 	if hash != c.PayloadHash {
 		return Change{}, &ConflictError{Title: "The payload hash does not match", Detail: "payloadHash is not the hash of this change request; reload it and decide again", Change: c}
 	}
+	// The approver of a replay that sets or removes headers sees what is
+	// set: they need access to payloads.
+	if c.Kind == KindReplay && c.Replay != nil && c.Replay.Corrects() {
+		if id, _ := auth.FromContext(ctx); !id.HasPayloads() {
+			return Change{}, ErrNeedsPayloads
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), executeTimeout)
 	defer cancel()
 	expect := fleet.Expect{Version: row.AssumedVersion, Desired: store.DesiredState(row.AssumedDesired)}
@@ -655,6 +786,22 @@ func (s *Service) Approve(ctx context.Context, id, hash string) (Change, error) 
 	case KindStop:
 		_, err = s.cfg.Fleet.StopIf(ctx, c.Integration, expect)
 		outcome = fmt.Sprintf("Stopped %s.", c.Integration)
+	case KindReplay:
+		// The plan of now must be the plan that was reviewed.
+		if changed := s.replanned(ctx, c); changed != "" {
+			decided, err := s.decide(ctx, c, StatusStale, "Not executed: "+changed+".")
+			if err != nil {
+				return Change{}, err
+			}
+			return Change{}, &ConflictError{Title: "The change request is stale", Detail: changed + "; nothing was replayed", Change: decided}
+		}
+		outcome, err = s.executeReplay(ctx, c)
+		if err != nil {
+			status, outcome = StatusFailed, outcome+" "+failure(err)
+			s.log.Warn("an approved replay failed", "change", c.ID, "error", err)
+			err = nil
+		}
+		return s.decide(ctx, c, status, outcome)
 	case KindScale:
 		// What a scale assumes is the replicas and the desired state.
 		scaleExpect := fleet.Expect{Desired: expect.Desired, Replicas: row.AssumedReplicas}
@@ -692,6 +839,100 @@ func (s *Service) Approve(ctx context.Context, id, hash string) (Change, error) 
 	return s.decide(ctx, c, status, outcome)
 }
 
+// executeReplay replays what an approved change request of kind replay
+// planned: the state, the step it enters at and the headers, exactly as its
+// review's dry run did. A state that can no longer be read fails it.
+func (s *Service) executeReplay(ctx context.Context, c Change) (string, error) {
+	if c.Replay == nil || s.cfg.Replayer == nil {
+		return "Approved, but it could not be executed:", errors.New("the Factory runs without trace mode")
+	}
+	report, err := s.cfg.Replayer.Execute(ctx, c.Integration, c.Replay.TraceID, c.Replay.request())
+	var te *trace.Error
+	switch {
+	case errors.As(err, &te) && (te.Code == trace.CodeExpired || te.Code == trace.CodeInstanceGone || te.Status == 404):
+		return "Approved, but the state can no longer be read:", err
+	case err != nil:
+		return "Approved, but it could not be executed:", err
+	}
+	it := report.Item
+	switch {
+	case it.Outcome != "":
+		// It ran: executed, whatever came of it (a message that failed
+		// again too).
+		outcome := fmt.Sprintf("Replayed message %s of %s: %s", nameOf(it.MessageID), c.Integration, nameOf(it.Outcome))
+		if it.Steps > 0 {
+			outcome += fmt.Sprintf(" after %d steps", it.Steps)
+		}
+		return outcome + ".", nil
+	case it.Error != "":
+		return "Approved, but it could not be replayed:", errors.New(Untrusted(it.Error))
+	case it.Skipped != "":
+		return "Approved, but it was not replayed:", errors.New(Untrusted(it.Skipped))
+	}
+	return "Approved, but the runtime says nothing of it:", errors.New("no outcome")
+}
+
+// replanned plans an approved replay again and says what changed against
+// the dry run its review holds ("" when nothing did): another step, state,
+// flow or way in, new warnings, or a plan that now refuses or skips it.
+func (s *Service) replanned(ctx context.Context, c Change) string {
+	if c.Replay == nil || s.cfg.Replayer == nil || c.Review.DryRun == nil {
+		return ""
+	}
+	report, err := s.cfg.Replayer.Plan(ctx, c.Integration, c.Replay.TraceID, c.Replay.request())
+	if err != nil {
+		// What cannot be planned is the execution's to report.
+		return ""
+	}
+	was, now := c.Review.DryRun, report.Item
+	switch {
+	case now.Error != "":
+		return "the replay cannot be made now: " + Untrusted(now.Error)
+	case now.Skipped != "":
+		return "the replay need not or must not be made now: " + Untrusted(now.Skipped)
+	case now.Flow != was.Flow:
+		return "it would enter flow " + Untrusted(now.Flow) + ", not " + Untrusted(was.Flow)
+	case now.Step != was.Step || now.After != was.After:
+		return "it would enter at step " + Untrusted(now.Step) + " (after: " + strconv.FormatBool(now.After) + "), not at " +
+			Untrusted(was.Step) + " (after: " + strconv.FormatBool(was.After) + ")"
+	case now.State != was.State:
+		return "it would be put together from state " + Untrusted(now.State) + ", not " + Untrusted(was.State)
+	case !slices.Equal(now.Warnings, was.Warnings):
+		return "its warnings changed: " + Untrusted(strings.Join(now.Warnings, "; "))
+	}
+	return ""
+}
+
+// ErrNeedsPayloads is the error of an approval of a replay that sets or
+// removes headers by someone without access to payloads.
+var ErrNeedsPayloads = errors.New("needs access to payloads")
+
+// Untrusted is text from a runtime in a title, a reason or an outcome, which
+// reach the assistant: marked {"untrusted": ...} as the assistant's tools
+// mark such text, and cut to 500 characters.
+func Untrusted(text string) string {
+	if len([]rune(text)) > MaxReasonRunes {
+		text = string([]rune(text)[:MaxReasonRunes-1]) + "…"
+	}
+	raw, _ := json.Marshal(struct {
+		Text string `json:"untrusted"`
+	}{text})
+	return string(raw)
+}
+
+// plainName is what a name from a runtime is when it is no more than a
+// name.
+var plainName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,99}$`)
+
+// nameOf is a name from a runtime as it is when it is a plain name, and
+// marked as untrusted otherwise.
+func nameOf(s string) string {
+	if plainName.MatchString(s) {
+		return s
+	}
+	return Untrusted(s)
+}
+
 // failure says in one line why executing a change failed.
 func failure(err error) string {
 	var invalid *design.InvalidError
@@ -708,6 +949,12 @@ func failure(err error) string {
 		return "the workbench cannot be reached; propose it again later."
 	case errors.Is(err, design.ErrTimeout):
 		return "the workbench took too long."
+	case errors.As(err, new(*trace.Error)):
+		var te *trace.Error
+		errors.As(err, &te)
+		return Untrusted(orchestrator.OneLine(te.Detail)) + "."
+	case strings.HasPrefix(err.Error(), "no outcome"):
+		return "it reported no outcome."
 	default:
 		return orchestrator.OneLine(err.Error())
 	}

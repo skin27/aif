@@ -66,6 +66,9 @@ func newSentinelProfile(cfg Config) (*profile, error) {
 	return &profile{reg: reg, system: sentinelPrompt, prompt: hex.EncodeToString(h.Sum(nil))[:16], budget: SentinelBudget, sentinel: true}, nil
 }
 
+// SentinelTools returns the tools of a run of the sentinel, sorted by name.
+func (s *Service) SentinelTools() []ToolSpec { return slices.Clone(s.sentinel.reg.specs) }
+
 // proposeKinds are the kinds of change the mutate tools propose.
 var proposeKinds = map[string]string{
 	"propose_deploy": changes.KindDeploy,
@@ -80,7 +83,9 @@ var proposeKinds = map[string]string{
 // the sentinel, so that the design service writes the note by sentinel, and
 // only over a note by sentinel, atomically (PutAgentNote).
 func sentinelTools() []*tool {
-	out := readTools()
+	// The read tools of trace mode too, but never replay: the sentinel
+	// reads transitions and proposes no replay.
+	out := slices.Concat(readTools(), traceTools())
 	for _, t := range draftTools() {
 		if t.name == "set_note" {
 			c := *t

@@ -36,6 +36,9 @@ type AuthSession struct {
 	Role      string
 	CreatedAt time.Time
 	ExpiresAt time.Time
+	// Payloads says whether the session has access to payloads, as its
+	// sign-in gave it.
+	Payloads bool
 }
 
 // Token is a personal access token. Hash is the SHA-256 of its value,

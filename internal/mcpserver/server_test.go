@@ -183,7 +183,7 @@ func TestTheEndpointServesTheAssistantsTools(t *testing.T) {
 			t.Errorf("%s is not listed", name)
 		}
 	}
-	if len(viewerTools) < 10 || len(operatorTools) != len(viewerTools)+10 {
+	if len(viewerTools) < 10 || len(operatorTools) != len(viewerTools)+11 {
 		t.Errorf("%d tools for a viewer, %d for an operator", len(viewerTools), len(operatorTools))
 	}
 

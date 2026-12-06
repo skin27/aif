@@ -132,6 +132,11 @@ type Identity struct {
 	// Authorization header that are not a valid token: unknown, expired,
 	// deleted, or not a bearer token at all.
 	BadToken bool
+	// Payloads says whether it has access to payloads: the message at a
+	// state of a trace, which holds customers' data. It is held beside the
+	// roles, implied by none: local has it in open mode, a session as its
+	// sign-in gave it, a token never.
+	Payloads bool
 }
 
 // Authenticated reports whether the request is a user's.
@@ -139,6 +144,10 @@ func (i Identity) Authenticated() bool { return i.Via != ViaNone }
 
 // Has reports whether the identity is authenticated and has the role want.
 func (i Identity) Has(want Role) bool { return i.Authenticated() && i.Role.Includes(want) }
+
+// HasPayloads reports whether the identity is authenticated and has access
+// to payloads. A token never has it, whatever its user may.
+func (i Identity) HasPayloads() bool { return i.Authenticated() && i.Via != ViaToken && i.Payloads }
 
 // ByToken reports whether the request was authenticated by a token.
 func (i Identity) ByToken() bool { return i.Via == ViaToken }

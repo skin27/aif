@@ -114,28 +114,92 @@ type TraceRequest struct {
 
 // Trace is what dif_trace answers: the message through each step.
 type Trace struct {
-	Flow   string      `json:"flow"`
-	Status string      `json:"status"`
-	Error  string      `json:"error"`
-	Trail  []string    `json:"trail"`
-	Output TraceOutput `json:"output"`
-	Steps  []TraceStep `json:"steps"`
+	Flow       string      `json:"flow"`
+	Status     string      `json:"status"`
+	Error      string      `json:"error"`
+	DurationMs *float64    `json:"durationMs"`
+	Trail      []string    `json:"trail"`
+	Output     TraceOutput `json:"output"`
+	Steps      []TraceStep `json:"steps"`
 }
 
-// TraceOutput is the message a trace ended with.
+// TraceOutput is the message a trace ended with. A body or a header that is
+// not text in DIF's answer is its JSON, as text.
 type TraceOutput struct {
 	Body    string            `json:"body"`
 	Headers map[string]string `json:"headers"`
 }
 
-// TraceStep is one step of a trace, with the body before and after it.
+// UnmarshalJSON reads DIF's output, whose body and headers may be any
+// value.
+func (o *TraceOutput) UnmarshalJSON(raw []byte) error {
+	var w struct {
+		Body    json.RawMessage            `json:"body"`
+		Headers map[string]json.RawMessage `json:"headers"`
+	}
+	if err := json.Unmarshal(raw, &w); err != nil {
+		return err
+	}
+	o.Body = textOf(w.Body)
+	o.Headers = nil
+	if len(w.Headers) > 0 {
+		o.Headers = make(map[string]string, len(w.Headers))
+		for k, v := range w.Headers {
+			o.Headers[k] = textOf(v)
+		}
+	}
+	return nil
+}
+
+// TraceStep is one step of a trace, with the body before and after it and
+// the headers it added, changed and removed. A body that is not text in
+// DIF's answer is its JSON, as text.
 type TraceStep struct {
-	StepID     string `json:"stepId"`
-	Kind       string `json:"kind"`
-	URI        string `json:"uri"`
-	Error      string `json:"error"`
-	BodyBefore string `json:"bodyBefore"`
-	BodyAfter  string `json:"bodyAfter"`
+	StepID         string                     `json:"stepId"`
+	Kind           string                     `json:"kind"`
+	URI            string                     `json:"uri"`
+	Error          string                     `json:"error"`
+	DurationMs     *float64                   `json:"durationMs"`
+	BodyBefore     string                     `json:"bodyBefore"`
+	BodyAfter      string                     `json:"bodyAfter"`
+	HeadersAdded   map[string]json.RawMessage `json:"headersAdded"`
+	HeadersChanged map[string]HeaderChange    `json:"headersChanged"`
+	HeadersRemoved []string                   `json:"headersRemoved"`
+}
+
+// HeaderChange is a header a step changed: its value before and after.
+type HeaderChange struct {
+	Before json.RawMessage `json:"before"`
+	After  json.RawMessage `json:"after"`
+}
+
+// UnmarshalJSON reads a step of DIF's trace, whose bodies may be any value.
+func (t *TraceStep) UnmarshalJSON(raw []byte) error {
+	type plain TraceStep
+	var w struct {
+		plain
+		BodyBefore json.RawMessage `json:"bodyBefore"`
+		BodyAfter  json.RawMessage `json:"bodyAfter"`
+	}
+	if err := json.Unmarshal(raw, &w); err != nil {
+		return err
+	}
+	*t = TraceStep(w.plain)
+	t.BodyBefore, t.BodyAfter = textOf(w.BodyBefore), textOf(w.BodyAfter)
+	return nil
+}
+
+// textOf is a JSON value as text: a string as it is, null as nothing, any
+// other value as its JSON.
+func textOf(raw json.RawMessage) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	return string(raw)
 }
 
 // Diagnostic is one problem a validation found, as DIF reports it. Empty

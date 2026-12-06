@@ -36,8 +36,9 @@ func (s *server) listChanges(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := changeRequestList{Changes: make([]changeRequest, 0, len(list))}
+	payloads := caller(r).HasPayloads()
 	for _, c := range list {
-		out.Changes = append(out.Changes, changeViewOf(c, false))
+		out.Changes = append(out.Changes, changeViewOf(c, false, payloads))
 	}
 	s.ok(w, http.StatusOK, out)
 }
@@ -48,7 +49,7 @@ func (s *server) getChange(w http.ResponseWriter, r *http.Request) {
 		s.changeError(w, r, err)
 		return
 	}
-	s.ok(w, http.StatusOK, changeView(c))
+	s.ok(w, http.StatusOK, changeView(c, caller(r).HasPayloads()))
 }
 
 func (s *server) approveChange(w http.ResponseWriter, r *http.Request) {
@@ -72,7 +73,7 @@ func (s *server) approveChange(w http.ResponseWriter, r *http.Request) {
 		s.changeError(w, r, err)
 		return
 	}
-	s.ok(w, http.StatusOK, changeView(c))
+	s.ok(w, http.StatusOK, changeView(c, caller(r).HasPayloads()))
 }
 
 // decisionNeedsSession is why a decision by a token is refused.
@@ -128,7 +129,7 @@ func (s *server) rejectChange(w http.ResponseWriter, r *http.Request) {
 		s.changeError(w, r, err)
 		return
 	}
-	s.ok(w, http.StatusOK, changeView(c))
+	s.ok(w, http.StatusOK, changeView(c, caller(r).HasPayloads()))
 }
 
 // changeError answers for an error of the change requests.
@@ -137,6 +138,8 @@ func (s *server) changeError(w http.ResponseWriter, r *http.Request, err error) 
 	switch {
 	case errors.As(err, &conflict):
 		s.problemWith(w, http.StatusConflict, conflict.Title, conflict.Detail, "", nil)
+	case errors.Is(err, changereq.ErrNeedsPayloads):
+		auth.Forbidden(w, auth.PayloadsDetail+": the replay sets or removes headers, which the approver sees", "")
 	case errors.Is(err, changereq.ErrNotFound):
 		s.problem(w, http.StatusNotFound, "there is no change request "+strconv.Quote(r.PathValue("changeId")))
 	default:

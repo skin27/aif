@@ -1,0 +1,9 @@
+# Trace demo: one order, which fails at approve because it is not approved.
+# Trace mode shows its path; the failed step's input has no header approved;
+# a replay of the failed state with approved=yes completes it.
+flow trace-orders(name: "Approve an order") {
+  timer:orders(period: 500, repeatCount: 1) as in
+    -> setheader(name: "orderId", value: "order-${body}") as key
+    -> simplevalidator(expression: "${header.approved} == 'yes'") as approve
+    -> setheader(name: "status", language: "constant", value: "approved") as archive
+}

@@ -98,6 +98,22 @@ func TestParseServe(t *testing.T) {
 		{name: "an issuer that is not a URL", args: []string{"--oidc-issuer", "id.example", "--oidc-client-id", "c", "--public-url", "https://aif.example"}, wantErr: "--oidc-issuer"},
 		{name: "a role mapping without an issuer", args: []string{"--oidc-role", "viewer=staff"}, wantErr: "--oidc-role needs --oidc-issuer"},
 		{name: "a role mapping of no role", args: []string{"--oidc-role", "owner=staff"}, wantErr: "bad arguments"},
+		// Slice 5: access to payloads, from a group of the roles claim.
+		{name: "a payload group from the flag", args: []string{"--oidc-issuer", "https://id.example", "--oidc-client-id", "c",
+			"--public-url", "https://aif.example", "--oidc-payload-group", "payload-readers"},
+			check: func(t *testing.T, o options) {
+				if o.oidcPayloadGroup != "payload-readers" {
+					t.Errorf("payload group = %q", o.oidcPayloadGroup)
+				}
+			}},
+		{name: "a payload group from the environment", env: map[string]string{"AIF_OIDC_ISSUER": "https://id.example", "AIF_OIDC_CLIENT_ID": "c",
+			"AIF_PUBLIC_URL": "https://aif.example", "AIF_OIDC_PAYLOAD_GROUP": "readers"},
+			check: func(t *testing.T, o options) {
+				if o.oidcPayloadGroup != "readers" {
+					t.Errorf("payload group = %q", o.oidcPayloadGroup)
+				}
+			}},
+		{name: "a payload group without an issuer", args: []string{"--oidc-payload-group", "readers"}, wantErr: "--oidc-payload-group needs --oidc-issuer"},
 		{name: "IPv6 loopback", args: []string{"--addr", "[::1]:8080"}},
 		{name: "a remote address", args: []string{"--addr", "0.0.0.0:8080"}, wantErr: "not a loopback address"},
 		{name: "every interface", args: []string{"--addr", ":8080"}, wantErr: "not a loopback address"},

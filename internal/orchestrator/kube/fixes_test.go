@@ -53,7 +53,8 @@ func TestStartupReadsWhatExistsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := newFixture(t, Config{}, secret, RenderNetworkPolicy(ns, s), RenderEgressPolicy(ns, s.IntegrationID, s.Version, nil))
+	tokens := RenderTokenSecret(ns, s.IntegrationID, orchestrator.NewTokens())
+	f := newFixture(t, Config{}, secret, tokens, RenderNetworkPolicy(ns, s), RenderEgressPolicy(ns, s.IntegrationID, s.Version, nil))
 	f.apply(s)
 	if n := f.actions("create", "secrets") + f.actions("get", "networkpolicies") + f.actions("create", "networkpolicies"); n != 0 {
 		t.Errorf("%d requests for what exists already", n)

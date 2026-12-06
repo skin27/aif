@@ -88,6 +88,9 @@ type OIDC struct {
 	RolesClaim string
 	// Groups maps a role to the groups that give it.
 	Groups map[Role][]string
+	// PayloadGroup is the group of the roles claim that gives access to
+	// payloads; "" gives it to nobody.
+	PayloadGroup string
 }
 
 // Service authenticates requests and keeps sessions and tokens.
@@ -187,7 +190,7 @@ func (s *Service) Authenticate(r *http.Request) Identity {
 		return s.byToken(r.Context(), values)
 	}
 	if s.mode == ModeOpen {
-		return Identity{User: Local, Role: Admin, Via: ViaOpen}
+		return Identity{User: Local, Role: Admin, Via: ViaOpen, Payloads: true}
 	}
 	c, err := r.Cookie(SessionCookie)
 	if err != nil || c.Value == "" {
@@ -278,7 +281,7 @@ func (s *Service) bySession(ctx context.Context, value string) Identity {
 		return Identity{}
 	}
 	user, _ := s.user(ctx, a.UserID)
-	return Identity{User: user, Role: Role(a.Role), Via: ViaSession, SessionKey: key, ExpiresAt: a.ExpiresAt}
+	return Identity{User: user, Role: Role(a.Role), Via: ViaSession, SessionKey: key, ExpiresAt: a.ExpiresAt, Payloads: a.Payloads}
 }
 
 // Watch returns a channel that is closed when the session or the token of

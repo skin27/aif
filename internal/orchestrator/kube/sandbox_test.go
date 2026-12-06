@@ -128,7 +128,7 @@ func TestGrantsLearnedLater(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if hash, _ := secretGrants(secret); hash != GrantsHash(s.Grants) {
+	if key, _ := secretGrants(secret); key != ConfigKey(s.Grants, s.Tracing) {
 		t.Errorf("service.json = %s", secret.Data["service.json"])
 	}
 	if after := f.deployment("orders").Spec.Template.Annotations[GrantsAnnotation]; after == before || after != GrantsHash(s.Grants) {
@@ -151,7 +151,7 @@ func TestEgressAfterARestartMidRollout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := newFixture(t, Config{}, s1, s2, runningPod("orders", "aif-orders-a", 1, "10.0.0.7", t0, 0))
+	f := newFixture(t, Config{}, s1, s2, RenderTokenSecret(ns, "orders", orchestrator.NewTokens()), runningPod("orders", "aif-orders-a", 1, "10.0.0.7", t0, 0))
 	f.instances("orders", func(in []orchestrator.Instance) bool { return len(in) == 1 })
 	f.apply(v2)
 	np, err := f.client.NetworkingV1().NetworkPolicies(ns).Get(context.Background(), EgressPolicyName("orders"), metav1.GetOptions{})
