@@ -530,8 +530,10 @@ export interface components {
          * @example 3
          */
         Revision: string;
-        /** @description The value of a step option. Options are scalars. */
+        /** @description A scalar value of an option: what the catalog describes and what an edit sets. */
         Scalar: string | number | boolean;
+        /** @description The value of an option as written in a document: any JSON value. Almost always a Scalar. A few steps take a list or an object (such as `forwardHeaders` written as a list, or a `rules` list); the catalog describes those options as strings, and DIF accepts both forms. A client shows a list or an object as JSON text and does not edit it through a form in this slice; it can still be changed in the source. */
+        OptionValue: unknown;
         /** @description One problem the validation found. `flow`, `step` and `option` say where in the structure, when the problem is there; `line`, `col` and `length` say where in the source the diagnostic was made from (for an edited draft: in its printed source), when known. */
         Diagnostic: {
             /** @enum {string} */
@@ -581,9 +583,9 @@ export interface components {
             catalogKind?: string;
             /** @description The URI as written, such as `queue:review` or `setbody`. */
             uri: string;
-            /** @description The options as written in the document; values are scalars. */
+            /** @description The options as written in the document. Almost always scalars; a few steps take a list or an object (see OptionValue). */
             options: {
-                [key: string]: components["schemas"]["Scalar"];
+                [key: string]: components["schemas"]["OptionValue"];
             };
             /** @description Outbound links, in the order of the document. */
             links: components["schemas"]["StepLink"][];
@@ -599,7 +601,7 @@ export interface components {
             entry: boolean;
             /** @description The flow's options as written (`concurrency`, `history`, ...). */
             options?: {
-                [key: string]: components["schemas"]["Scalar"];
+                [key: string]: components["schemas"]["OptionValue"];
             };
             /** @description Every step of the flow, error handlers and their routes included, in the order of the document. */
             steps: components["schemas"]["StepNode"][];

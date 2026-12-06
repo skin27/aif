@@ -4,7 +4,9 @@
 
 	// One option of a step. A value is committed with Enter or by leaving the
 	// field (a long text: by leaving it, or Ctrl+Enter); an empty field and
-	// "Reset to default" remove the option, so that its default applies.
+	// "Reset to default" remove the option, so that its default applies. A
+	// list or an object is shown as JSON text, read-only: it is changed in the
+	// source.
 	interface Props {
 		field: Field;
 		flow: string;
@@ -22,6 +24,7 @@
 	const id = $derived(`option-${flow}-${step}-${field.name}`.replace(/[^A-Za-z0-9_-]/g, '_'));
 	const shown = $derived(display(field.value));
 	const set = $derived(field.value !== undefined);
+	const structured = $derived(field.json !== undefined);
 	const label = $derived(field.spec?.title ?? field.name);
 	const invalid = $derived(field.diagnostics.some((d) => d.severity === 'error'));
 	/** The switch shows the value set, or else the default. */
@@ -64,7 +67,7 @@
 	}
 
 	const describedBy = $derived(
-		[field.spec?.description ? `${id}-help` : '', field.diagnostics.length ? `${id}-diagnostics` : '', error ? `${id}-error` : '']
+		[structured ? `${id}-structured` : '', field.spec?.description ? `${id}-help` : '', field.diagnostics.length ? `${id}-diagnostics` : '', error ? `${id}-error` : '']
 			.filter(Boolean)
 			.join(' ') || undefined
 	);
@@ -79,7 +82,22 @@
 		{#if label !== field.name}<code class="name">{field.name}</code>{/if}
 	</div>
 
-	{#if field.input === 'switch'}
+	{#if field.input === 'json'}
+		<textarea
+			bind:this={element}
+			{id}
+			class="input json"
+			rows={Math.min(8, (field.json ?? '').split('\n').length)}
+			value={field.json}
+			readonly
+			aria-describedby={describedBy}
+			aria-invalid={invalid || undefined}
+			data-testid="option-json"
+		></textarea>
+		<p class="help" id="{id}-structured" data-testid="option-structured">
+			A list or an object: shown as JSON and read-only here. Change it in the source of the integration.
+		</p>
+	{:else if field.input === 'switch'}
 		<button
 			bind:this={element}
 			{id}

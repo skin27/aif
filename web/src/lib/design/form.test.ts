@@ -94,6 +94,32 @@ describe('the form of a step', () => {
 		expect(field(form, 'showBody').diagnostics).toEqual([]);
 	});
 
+	it('shows a list or an object as JSON text, read-only, and keeps scalars editable', () => {
+		const currencies = {
+			...tick,
+			id: 'currencies',
+			function: 'setheader',
+			catalogKind: 'action',
+			options: { name: 'currencies', value: ['EUR', 'USD'], extra: { a: 1 }, none: null }
+		} as unknown as StepNode;
+		const form = stepForm(currencies, catalogStepOf(CATALOG.setheader, currencies));
+
+		const value = field(form, 'value');
+		expect(value).toMatchObject({ input: 'json', json: '[\n  "EUR",\n  "USD"\n]' });
+		expect(value.value).toBeUndefined();
+		// Set, so it comes first.
+		expect(form.primary.map((f) => f.name)).toContain('value');
+		expect(field(form, 'extra')).toMatchObject({ input: 'json', json: '{\n  "a": 1\n}' });
+		expect(field(form, 'none')).toMatchObject({ input: 'json', json: 'null' });
+		expect(field(form, 'name')).toMatchObject({ input: 'text', value: 'currencies' });
+
+		// The form sends nothing for it, not even a reset.
+		expect(fieldChange('main', 'currencies', value, 'x')).toEqual({ error: expect.stringContaining('source') });
+		expect(resetChange('main', 'currencies', value)).toEqual({ error: expect.stringContaining('source') });
+		expect(fieldChange('main', 'currencies', field(form, 'name'), 'rates')).toMatchObject({ edit: { value: 'rates' } });
+		expect(display(['a'])).toBe('[\n  "a"\n]');
+	});
+
 	it('shows every option of a step without a catalog entry as a plain key and value', () => {
 		const form = stepForm(retry, undefined);
 

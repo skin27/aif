@@ -307,6 +307,24 @@ test.describe('the sidebar', () => {
 		await expect(option(page, 'showBody').getByRole('switch')).toHaveAttribute('aria-checked', 'false');
 	});
 
+	test('Config of a step with a list option: the list as JSON, read-only; the other options editable', async ({ page }) => {
+		await open(page, '/i/pricing/f/main?step=currencies');
+
+		const value = option(page, 'value');
+		const json = value.getByTestId('option-json');
+		await expect(json).toHaveValue('[\n  "EUR",\n  "USD"\n]');
+		await expect(json).toHaveAttribute('readonly', '');
+		await expect(value.getByTestId('option-structured')).toContainText('Change it in the source');
+		await expect(value.getByTestId('reset')).toHaveCount(0);
+
+		const name = option(page, 'name').getByRole('textbox');
+		await name.fill('rates');
+		await name.press('Enter');
+		await expect(draftBar(page).getByTestId('change-count')).toHaveText('1 change');
+		await expect(draftBar(page).getByTestId('validity')).toContainText('Valid');
+		await expect(json).toHaveValue('[\n  "EUR",\n  "USD"\n]');
+	});
+
 	test('Config of an error handler: its options as plain keys and values', async ({ page }) => {
 		await open(page, '/i/orders/f/intake?step=retry');
 

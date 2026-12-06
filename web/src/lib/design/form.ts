@@ -1,16 +1,23 @@
 // The Config form of a step, generated from its catalog entry, and what a
 // changed field sends: pure functions, tested without a browser.
+//
+// An option is almost always a scalar. A few steps write one as a list or an
+// object (OptionValue of the contract): such a value is shown as JSON text
+// and is read-only here; it is changed in the source.
 
 import type { CatalogEntry, CatalogStep, Diagnostic, Edit, OptionSpec, Scalar, StepNode } from '../api/types.ts';
 
-export type InputKind = 'select' | 'switch' | 'number' | 'text' | 'textarea';
+/** `json`: a list or an object, shown as JSON text, read-only. */
+export type InputKind = 'select' | 'switch' | 'number' | 'text' | 'textarea' | 'json';
 
 export interface Field {
 	name: string;
 	/** What the catalog says of the option; absent for an option it does not list. */
 	spec?: OptionSpec;
-	/** The value the step sets; absent when it sets none (the default applies). */
+	/** The value the step sets, when it is a scalar; absent when it sets none (the default applies). */
 	value?: Scalar;
+	/** A value the step sets that is a list, an object or null, as JSON text. Such a field is read-only. */
+	json?: string;
 	input: InputKind;
 	required: boolean;
 	/** The default, as a hint. */
@@ -34,6 +41,11 @@ export function catalogStepOf(entry: CatalogEntry | undefined, step: StepNode): 
 	return entry.steps.find((candidate) => candidate.kind === step.catalogKind);
 }
 
+/** Whether an option value is a scalar, the kind of value a form edits. */
+export function isScalar(value: unknown): value is Scalar {
+	return typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value));
+}
+
 const LONG_NAMES = /expression|script|query|template|body|xpath|jsonpath|sql/i;
 
 /** Long values, such as expressions, get a field of several lines. */
@@ -55,10 +67,22 @@ function inputOf(spec: OptionSpec | undefined, name: string, value: Scalar | und
 	}
 }
 
-/** A value as it reads in a field. */
-export function display(value: Scalar | undefined): string {
+/** A value as it reads in a field; a list or an object as JSON text. */
+export function display(value: unknown): string {
 	if (value === undefined) return '';
-	return typeof value === 'string' ? value : String(value);
+	if (isScalar(value)) return typeof value === 'string' ? value : String(value);
+	return JSON.stringify(value, null, 2);
+}
+
+/** Sets the value of a field: a scalar as it is, anything else as read-only JSON text. */
+function setValue(field: Field, value: unknown): void {
+	if (value === undefined) return;
+	if (isScalar(value)) {
+		field.value = value;
+	} else {
+		field.json = display(value);
+		field.input = 'json';
+	}
 }
 
 /** The fields of a step's form. Without a catalog step, every option it sets is a plain key and value. */
@@ -76,15 +100,15 @@ export function stepForm(
 	const listed = new Set<string>();
 	for (const spec of catalog?.options ?? []) {
 		listed.add(spec.name);
-		const value = has(spec.name) ? step.options[spec.name] : undefined;
+		const value: unknown = has(spec.name) ? step.options[spec.name] : undefined;
 		const field: Field = {
 			name: spec.name,
 			spec,
-			input: inputOf(spec, spec.name, value),
+			input: inputOf(spec, spec.name, isScalar(value) ? value : undefined),
 			required: spec.required === true,
 			diagnostics: own(spec.name)
 		};
-		if (value !== undefined) field.value = value;
+		setValue(field, value);
 		if (spec.default !== undefined) field.hint = display(spec.default);
 		if (field.required || value !== undefined) primary.push(field);
 		else more.push(field);
@@ -93,19 +117,22 @@ export function stepForm(
 	const unlisted = Object.keys(step.options)
 		.filter((name) => !listed.has(name))
 		.map((name): Field => {
-			const value = step.options[name];
+			const value: unknown = step.options[name];
 			const field: Field = {
 				name,
-				input: inputOf(undefined, name, value),
+				input: inputOf(undefined, name, isScalar(value) ? value : undefined),
 				required: false,
 				diagnostics: own(name)
 			};
-			if (value !== undefined) field.value = value;
+			setValue(field, value);
 			return field;
 		});
 
 	return { primary, more, unlisted };
 }
+
+/** Why a list or an object is not changed through the form. */
+export const READ_ONLY = 'A list or an object is changed in the source of the integration, not here.';
 
 export type FieldChange = { edit: Edit } | { error: string } | { unchanged: true };
 
@@ -117,6 +144,7 @@ export type FieldChange = { edit: Edit } | { error: string } | { unchanged: true
  */
 export function fieldChange(flow: string, step: string, field: Field, raw: string | boolean): FieldChange {
 	const target = { flow, step, option: field.name };
+	if (field.json !== undefined) return { error: READ_ONLY };
 
 	if (typeof raw === 'boolean') {
 		if (field.value === raw) return { unchanged: true };
@@ -136,6 +164,7 @@ export function fieldChange(flow: string, step: string, field: Field, raw: strin
 
 /** "Reset to default": the option goes, and its default applies. */
 export function resetChange(flow: string, step: string, field: Field): FieldChange {
+	if (field.json !== undefined) return { error: READ_ONLY };
 	if (field.value === undefined) return { unchanged: true };
 	return { edit: { op: 'removeOption', flow, step, option: field.name } };
 }

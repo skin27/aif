@@ -38,7 +38,17 @@ export function parseOptions(inner) {
 		skip();
 		let value;
 		const c = inner[i];
-		if (QUOTES.has(c)) {
+		if (c === '[' || c === '{') {
+			// A list or an object, written as JSON.
+			const end = matchingBracket(inner, i);
+			if (end < 0) throw new Error(`a list or an object of ${key} is not closed`);
+			try {
+				value = JSON.parse(inner.slice(i, end + 1));
+			} catch {
+				throw new Error(`the value of ${key} cannot be read`);
+			}
+			i = end + 1;
+		} else if (QUOTES.has(c)) {
 			let j = i + 1;
 			let text = '';
 			while (j < inner.length && inner[j] !== c) {
@@ -72,8 +82,36 @@ export function parseOptions(inner) {
 	return options;
 }
 
-/** A value as DIL writes it. */
+/** The index of the bracket that closes the one at `start`, outside strings; -1 when none. */
+function matchingBracket(text, start) {
+	let depth = 0;
+	let quote;
+	for (let i = start; i < text.length; i++) {
+		const c = text[i];
+		if (quote) {
+			if (c === '\\') i++;
+			else if (c === quote) quote = undefined;
+			continue;
+		}
+		if (c === '"') quote = c;
+		else if (c === '[' || c === '{') depth++;
+		else if (c === ']' || c === '}') {
+			depth--;
+			if (depth === 0) return i;
+		}
+	}
+	return -1;
+}
+
+/** Whether two option values are the same, lists and objects by their JSON. */
+export function sameValue(a, b) {
+	if (Object.is(a, b)) return true;
+	return typeof a === 'object' && typeof b === 'object' && JSON.stringify(a) === JSON.stringify(b);
+}
+
+/** A value as DIL writes it; a list or an object as JSON. */
 export function printValue(value) {
+	if (typeof value === 'object' && value !== null) return JSON.stringify(value);
 	if (typeof value !== 'string') return String(value);
 	if (value.includes('"') && !value.includes("'") && !value.includes('\n')) return `'${value}'`;
 	return JSON.stringify(value);
@@ -261,7 +299,7 @@ export function canonicalOf(graph, baseCanonical) {
 
 function sameOptions(a, b) {
 	const keys = Object.keys(a);
-	return keys.length === Object.keys(b).length && keys.every((key) => Object.is(a[key], b[key]));
+	return keys.length === Object.keys(b).length && keys.every((key) => sameValue(a[key], b[key]));
 }
 
 /**
@@ -289,7 +327,10 @@ export function validate(graph, text, catalog, checkedAt) {
 			for (const [key, value] of Object.entries(step.options)) {
 				const option = spec.options.find((candidate) => candidate.name === key);
 				let problem;
+				// The catalog describes a list or an object as a string, and DIF takes both forms.
+				const structured = typeof value === 'object' && value !== null;
 				if (!option) problem = { code: 'unknown-option', message: `${step.function}: unknown option ${key}` };
+				else if (structured && option.type === 'string') problem = undefined;
 				else if (option.type === 'integer' && !Number.isInteger(value))
 					problem = { code: 'invalid-option', message: `${step.function}: option ${key} must be a whole number` };
 				else if (option.type === 'number' && typeof value !== 'number')
@@ -342,7 +383,7 @@ export function changesOf(from, to) {
 				continue;
 			}
 			const keys = [...new Set([...Object.keys(was.options), ...Object.keys(step.options)])]
-				.filter((key) => !Object.is(was.options[key], step.options[key]))
+				.filter((key) => !sameValue(was.options[key], step.options[key]))
 				.sort();
 			const other = was.uri !== step.uri || was.kind !== step.kind || !sameLinks(was.links, step.links);
 			if (keys.length > 0 || other) {
@@ -400,11 +441,25 @@ export function lineDiff(fromText, toText) {
 	};
 }
 
-/** The one-flow program the mock gives the integrations of slice 1. */
-export function simpleProgram(id, name, period) {
+/**
+ * The one-flow program the mock gives the integrations of slice 1. With
+ * `structured`, a step between the two sets an option to a list, as a few
+ * real documents do: `setheader(name: "currencies", value: ["EUR", "USD"])`.
+ */
+export function simpleProgram(id, name, period, structured = false) {
+	const between = {
+		id: 'currencies',
+		kind: 'action',
+		function: 'setheader',
+		catalogKind: 'action',
+		uri: 'setheader',
+		options: { name: 'currencies', value: ['EUR', 'USD'] },
+		links: [{ target: 'show', kind: 'next' }]
+	};
 	const canonical = [
 		`flow main(name: ${printValue(name)}) {`,
 		`  timer:${id}(period: ${period}) as tick`,
+		...(structured ? [`    -> setheader(${printOptions(between.options)}) as currencies`] : []),
 		'    -> log(showBody: true) as show',
 		'}',
 		''
@@ -424,8 +479,9 @@ export function simpleProgram(id, name, period) {
 						catalogKind: 'source',
 						uri: `timer:${id}`,
 						options: { period },
-						links: [{ target: 'show', kind: 'next' }]
+						links: [{ target: structured ? 'currencies' : 'show', kind: 'next' }]
 					},
+					...(structured ? [between] : []),
 					{
 						id: 'show',
 						kind: 'sink',

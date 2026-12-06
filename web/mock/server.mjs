@@ -114,7 +114,7 @@ function hash(text) {
 const SEED = [
 	{ id: 'ticker', name: 'Ticker', state: 'running', version: 1, rate: 1, steady: true, failShare: 0, busy: 0, processed: 1_284, failed: 0 },
 	{ id: 'orders', name: 'Orders intake', program: 'orders', state: 'running', version: 1, rate: 38, failShare: 0.004, busy: 12, processed: 1_284_530, failed: 4_912 },
-	{ id: 'pricing', name: 'Pricing feed', state: 'running', version: 2, rate: 0.4, failShare: 0, busy: 1, processed: 8_412, failed: 3 },
+	{ id: 'pricing', name: 'Pricing feed', structured: true, state: 'running', version: 2, rate: 0.4, failShare: 0, busy: 1, processed: 8_412, failed: 3 },
 	{ id: 'invoices', name: 'Invoice export', state: 'stopped', version: 3, rate: 6, failShare: 0.01, busy: 4, processed: 48_210, failed: 127 },
 	{
 		id: 'ledger-sync',
@@ -227,7 +227,7 @@ export function createMock(options = {}) {
 			if (spec.program === 'orders') {
 				versions.push({ number, createdAt, author: 'human', source: ORDERS.source, canonical: ORDERS.canonical, graph: structuredClone(ORDERS.graph) });
 			} else {
-				const program = simpleProgram(spec.id, spec.name ?? spec.id, 1000 * number);
+				const program = simpleProgram(spec.id, spec.name ?? spec.id, 1000 * number, spec.structured === true);
 				versions.push({
 					number,
 					createdAt,

@@ -734,6 +734,28 @@ describe('slice 2: the mock answers with the shapes of the contract', () => {
 		expect((await call('DELETE', '/api/integrations/orders/notes?step=tick')).status).toBe(400);
 	});
 
+	it('an option written as a list is kept as a list through edits of other options, and is valid', async () => {
+		await call('POST', '/__mock/reset');
+		const version = await call('GET', '/api/integrations/pricing/versions/2');
+		expect(check(version.body, 'VersionDetail')).toEqual([]);
+		const step = (version.body as Draft & { graph: NonNullable<Draft['graph']> }).graph.flows[0]?.steps.find((s) => s.id === 'currencies');
+		expect(step?.options).toEqual({ name: 'currencies', value: ['EUR', 'USD'] });
+
+		const edited = await call('POST', '/api/integrations/pricing/draft/edits', {
+			edits: [{ op: 'setOption', flow: 'main', step: 'currencies', option: 'name', value: 'rates' }]
+		});
+		expect(check(edited.body, 'Draft')).toEqual([]);
+		const draft = edited.body as Draft;
+		expect(draft.validation.valid).toBe(true);
+		expect(draft.graph?.flows[0]?.steps.find((s) => s.id === 'currencies')?.options).toEqual({ name: 'rates', value: ['EUR', 'USD'] });
+		expect(draft.source).toContain('setheader(name: "rates", value: ["EUR","USD"]) as currencies');
+		expect(draft.changes?.steps).toEqual([{ flow: 'main', step: 'currencies', change: 'changed', options: ['name'] }]);
+
+		// The source as text keeps it too.
+		const put = await call('PUT', '/api/integrations/pricing/draft', { source: draft.source.replace('["EUR","USD"]', '["EUR", "GBP"]') });
+		expect((put.body as Draft).graph?.flows[0]?.steps.find((s) => s.id === 'currencies')?.options.value).toEqual(['EUR', 'GBP']);
+	});
+
 	it('the catalog: the list, an entry, and 404 for a step it does not have', async () => {
 		const list = await call('GET', '/api/catalog');
 		expect(list.status).toBe(200);
