@@ -34,12 +34,13 @@ export const MOST_BODY_BYTES = 4 * 1024 * 1024;
 export const REPLAY_WAIT_MS = 30_000;
 /**
  * Whether a name is the message's id or its metadata, which a correction
- * neither sets nor removes: `Message-Id`, and DIF's own keys (`dif.` or
- * `dif-` first).
+ * neither sets nor removes: `Message-Id`, `body` (replaced on its own), and
+ * DIF's metadata (keys that start with `metadata.`, as DIF's
+ * `message.IsMetadata` says).
  */
 export function isMetadata(name: string): boolean {
 	const lower = name.trim().toLowerCase();
-	return lower === 'message-id' || lower.startsWith('dif.') || lower.startsWith('dif-');
+	return lower === 'message-id' || lower === 'body' || lower.startsWith('metadata.');
 }
 
 export interface ReplayErrors {

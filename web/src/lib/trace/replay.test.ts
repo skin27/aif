@@ -113,8 +113,10 @@ describe('a replay', () => {
 		expect(replay.errors.headers.get(again)).toBe('X-Customer is removed above and set here: keep one of the two.');
 		replay.setHeader(again, { name: 'Message-Id', value: 'x' });
 		expect(replay.errors.headers.get(again)).toContain("the message's id or metadata");
-		replay.setHeader(again, { name: 'dif.route', value: 'x' });
+		replay.setHeader(again, { name: 'metadata.route', value: 'x' });
 		expect(replay.errors.headers.get(again)).toContain("the message's id or metadata");
+		replay.setHeader(again, { name: 'dif.route', value: 'x' });
+		expect(replay.errors.headers.get(again)).toBeUndefined();
 		expect(await replay.dryRun()).toBe(false);
 		expect(calls).toHaveLength(0);
 		replay.setHeader(again, { name: 'X-Fixed', value: 'x' });
