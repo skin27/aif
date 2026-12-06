@@ -7,6 +7,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { parseDocument } from 'yaml';
 import { readContract } from '../scripts/contract.mjs';
+import { SseDecoder } from '../src/lib/assistant/sse.ts';
 import { createMock } from './server.mjs';
 
 type Schema = {
@@ -145,7 +146,7 @@ let mock: ReturnType<typeof createMock>;
 let base: string;
 
 beforeAll(async () => {
-	mock = createMock({ tickMs: 20, deltaMs: 60, transitionMs: 40 });
+	mock = createMock({ tickMs: 20, deltaMs: 60, transitionMs: 40, turnDelayMs: 1 });
 	base = (await mock.listen()).url;
 });
 
@@ -204,8 +205,16 @@ async function events(enough: (seen: { event: string; data: unknown }[]) => bool
 describe('the contract', () => {
 	it('is the one this test knows', () => {
 		expect(Object.keys(contract.paths).sort()).toEqual([
+			'/api/assistant',
 			'/api/catalog',
 			'/api/catalog/{name}',
+			'/api/changes',
+			'/api/changes/{changeId}',
+			'/api/changes/{changeId}/approve',
+			'/api/changes/{changeId}/reject',
+			'/api/chat/sessions',
+			'/api/chat/sessions/{sessionId}',
+			'/api/chat/sessions/{sessionId}/messages',
 			'/api/events',
 			'/api/health',
 			'/api/integrations',
@@ -825,5 +834,333 @@ describe('slice 2: the mock answers with the shapes of the contract', () => {
 		const missing = await call('GET', '/api/catalog/nosuch');
 		expect(missing.status).toBe(404);
 		expect(check(missing.body, 'Problem')).toEqual([]);
+	});
+});
+
+// --- slice 3: the assistant, conversations, change requests -------------------
+
+type Seen = { event: string; data: Record<string, unknown> };
+
+/** Sends a message and reads the whole turn. */
+async function turn(sessionId: string, text: string, context?: object) {
+	const response = await fetch(`${base}/api/chat/sessions/${sessionId}/messages`, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify(context ? { text, context } : { text }),
+		signal: AbortSignal.timeout(5000)
+	});
+	const type = response.headers.get('content-type') ?? '';
+	if (!type.includes('text/event-stream')) {
+		return { status: response.status, type, body: (await response.json()) as unknown, events: [] as Seen[], dropped: false };
+	}
+	const decoder = new SseDecoder();
+	const events: Seen[] = [];
+	let dropped = false;
+	try {
+		for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
+			for (const event of decoder.push(chunk)) events.push({ event: event.event, data: JSON.parse(event.data) as Record<string, unknown> });
+		}
+		for (const event of decoder.end()) events.push({ event: event.event, data: JSON.parse(event.data) as Record<string, unknown> });
+	} catch {
+		dropped = true;
+	}
+	return { status: response.status, type, body: undefined, events, dropped };
+}
+
+/** The checks of an event of a turn. */
+function checkEvent(seen: Seen): string[] {
+	return check(seen.data, 'ChatEvent');
+}
+
+async function newSession(): Promise<string> {
+	const created = await call('POST', '/api/chat/sessions');
+	expect(created.status).toBe(201);
+	expect(check(created.body, 'ChatSession')).toEqual([]);
+	return (created.body as { id: string }).id;
+}
+
+describe('slice 3: the mock answers with the shapes of the contract', () => {
+	it('GET /api/assistant: available, and not with a reason when told so', async () => {
+		await call('POST', '/__mock/reset');
+		const yes = await call('GET', '/api/assistant');
+		expect(yes.status).toBe(200);
+		expect(check(yes.body, 'AssistantStatus')).toEqual([]);
+		expect(yes.body).toMatchObject({ available: true });
+
+		await call('POST', '/__mock/assistant', { available: false, reason: 'No credentials.' });
+		const no = await call('GET', '/api/assistant');
+		expect(check(no.body, 'AssistantStatus')).toEqual([]);
+		expect(no.body).toEqual({ available: false, reason: 'No credentials.' });
+
+		const refused = await turn(await newSession(), 'hello');
+		expect(refused.status).toBe(503);
+		expect(check(refused.body, 'Problem')).toEqual([]);
+		await call('POST', '/__mock/reset');
+	});
+
+	it('conversations: create, list newest first, read, delete, and 404', async () => {
+		await call('POST', '/__mock/reset');
+		const first = await newSession();
+		const second = await newSession();
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		await turn(first, 'hello there');
+
+		const list = await call('GET', '/api/chat/sessions');
+		expect(list.status).toBe(200);
+		expect(check(list.body, 'ChatSessionList')).toEqual([]);
+		expect((list.body as { sessions: { id: string; title: string }[] }).sessions.map((session) => session.id)).toEqual([first, second]);
+
+		const detail = await call('GET', `/api/chat/sessions/${first}`);
+		expect(check(detail.body, 'ChatSessionDetail')).toEqual([]);
+		expect(detail.body).toMatchObject({ title: 'hello there', running: false });
+		expect((detail.body as { messages: { role: string }[] }).messages.map((message) => message.role)).toEqual(['user', 'assistant']);
+
+		expect((await call('DELETE', `/api/chat/sessions/${second}`)).status).toBe(204);
+		for (const [method, route] of [
+			['GET', `/api/chat/sessions/${second}`],
+			['DELETE', `/api/chat/sessions/${second}`],
+			['GET', '/api/changes/nope'],
+			['POST', '/api/changes/nope/approve']
+		] as const) {
+			const missing = await call(method, route, method === 'POST' ? { payloadHash: 'x' } : undefined);
+			expect(missing.status, route).toBe(404);
+			expect(check(missing.body, 'Problem'), route).toEqual([]);
+		}
+	});
+
+	it('a turn: turn.start first, one turn.end last, every event a ChatEvent; the context is kept', async () => {
+		await call('POST', '/__mock/reset');
+		const id = await newSession();
+		const answer = await turn(id, 'what is failing', { route: '/', filter: { states: ['failed'] } });
+
+		expect(answer.status).toBe(200);
+		expect(answer.type).toContain('text/event-stream');
+		expect(answer.events[0]?.event).toBe('turn.start');
+		expect(answer.events.at(-1)?.event).toBe('turn.end');
+		expect(answer.events.filter((event) => event.event === 'turn.end')).toHaveLength(1);
+		for (const event of answer.events) expect(checkEvent(event), event.event).toEqual([]);
+
+		const names = answer.events.map((event) => event.event);
+		expect(names).toContain('text.delta');
+		expect(answer.events.find((event) => event.event === 'ui.directive')?.data.directive).toEqual({
+			action: 'filterTiles',
+			filter: { states: ['failed'] }
+		});
+		expect(answer.events.find((event) => event.event === 'tool.start')?.data.tool).not.toHaveProperty('ok');
+		expect(answer.events.find((event) => event.event === 'turn.end')?.data).toMatchObject({ stopReason: 'end' });
+
+		const detail = (await call('GET', `/api/chat/sessions/${id}`)).body as { messages: { role: string; text: string; context?: unknown }[] };
+		expect(check(detail, 'ChatSessionDetail')).toEqual([]);
+		expect(detail.messages[0]?.context).toEqual({ route: '/', filter: { states: ['failed'] } });
+		const text = answer.events.filter((event) => event.event === 'text.delta').map((event) => event.data.text).join('');
+		expect(detail.messages[1]?.text).toBe(text);
+		expect(text).toContain('EDI inbound');
+	});
+
+	it('open orders intake: a directive open; fail: a failed tool call and stopReason error', async () => {
+		await call('POST', '/__mock/reset');
+		const id = await newSession();
+		const open = await turn(id, 'open orders intake');
+		expect(open.events.find((event) => event.event === 'ui.directive')?.data.directive).toEqual({
+			action: 'open',
+			integration: 'orders',
+			flow: 'intake'
+		});
+
+		const fail = await turn(id, 'fail');
+		for (const event of fail.events) expect(checkEvent(event), event.event).toEqual([]);
+		expect(fail.events.find((event) => event.event === 'tool.end')?.data.tool).toMatchObject({ ok: false, error: expect.any(String) });
+		expect(fail.events.at(-1)?.data).toMatchObject({ stopReason: 'error', error: expect.any(String) });
+		// The error text is stored with the message, so that it shows after a reload.
+		const stored = (await call('GET', `/api/chat/sessions/${id}`)).body as { messages: { stopReason?: string; error?: string }[] };
+		expect(check(stored, 'ChatSessionDetail')).toEqual([]);
+		expect(stored.messages.at(-1)).toMatchObject({ stopReason: 'error', error: fail.events.at(-1)?.data.error });
+	});
+
+	it('400 for an empty message; 409 while a turn runs', async () => {
+		await call('POST', '/__mock/reset');
+		const id = await newSession();
+		const empty = await turn(id, '');
+		expect(empty.status).toBe(400);
+		expect(check(empty.body, 'Problem')).toEqual([]);
+
+		const [one, two] = await Promise.all([
+			turn(id, 'what is failing'),
+			new Promise((resolve) => setTimeout(resolve, 2)).then(() => turn(id, 'again'))
+		]);
+		expect(one.status).toBe(200);
+		expect(two.status).toBe(409);
+		expect(check(two.body, 'Problem')).toEqual([]);
+	});
+
+	it('deploy orders v2: none before version 2 exists; then a change request with a full review, on the turn and on /api/events', async () => {
+		await call('POST', '/__mock/reset');
+		const id = await newSession();
+		const before = await turn(id, 'deploy orders v2');
+		expect(before.events.some((event) => event.event === 'change.created')).toBe(false);
+
+		await call('POST', '/__mock/integrations/orders/version', { message: 'v2' });
+		const fleetEvents = events((seen) => seen.some((event) => event.event === 'change.updated'));
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		const proposal = await turn(id, 'deploy orders v2');
+		for (const event of proposal.events) expect(checkEvent(event), event.event).toEqual([]);
+		const created = proposal.events.find((event) => event.event === 'change.created')?.data.change as Record<string, unknown> & {
+			id: string;
+			review: {
+				diff?: { added: number };
+				tests: { failed: number; results: { passed: boolean; failures?: string[] }[] };
+				capabilitiesAdded: unknown[];
+			};
+		};
+		expect(check(created, 'ChangeRequest')).toEqual([]);
+		expect(created).toMatchObject({ kind: 'deploy', version: 2, status: 'pending', sessionId: id });
+		expect(created.review.diff?.added).toBeGreaterThan(0);
+		expect(created.review.tests.failed).toBe(1);
+		expect(created.review.tests.results.filter((result) => !result.passed)[0]?.failures).toHaveLength(1);
+		expect(created.review.capabilitiesAdded).toHaveLength(1);
+		const toolEnd = proposal.events.filter((event) => event.event === 'tool.end').at(-1)?.data.tool;
+		expect(toolEnd).toMatchObject({ tier: 'mutate', changeId: created.id });
+
+		// The event and the list leave the diff out; the change request itself carries it.
+		const updated = (await fleetEvents).seen.find((event) => event.event === 'change.updated');
+		expect(check(updated?.data, 'ChangeRequest')).toEqual([]);
+		expect((updated?.data as { review: object }).review).not.toHaveProperty('diff');
+
+		const pending = await call('GET', '/api/changes?status=pending');
+		expect(check(pending.body, 'ChangeRequestList')).toEqual([]);
+		const listed = (pending.body as { changes: { id: string; review: object }[] }).changes;
+		expect(listed.map((change) => change.id)).toEqual([created.id]);
+		expect(listed[0]?.review).not.toHaveProperty('diff');
+		const whole = (await call('GET', `/api/changes/${created.id}`)).body as { review: { diff: { lines: { op: string }[]; added: number } } };
+		expect(check(whole, 'ChangeRequest')).toEqual([]);
+		// Bounded: the changed lines and their context, not every line of both texts.
+		const lines = whole.review.diff.lines;
+		expect(lines.filter((line) => line.op !== 'equal').length).toBeGreaterThan(0);
+		expect(lines.length).toBeLessThanOrEqual(lines.filter((line) => line.op !== 'equal').length * 7);
+	});
+
+	it('start ticker: a play review with the deployed version, its validation and capabilities', async () => {
+		await call('POST', '/__mock/reset');
+		await call('POST', '/__mock/integrations/ticker/state', { state: 'stopped' });
+		const id = await newSession();
+		const proposal = await turn(id, 'start ticker');
+		const change = proposal.events.find((event) => event.event === 'change.created')?.data.change as {
+			kind: string;
+			review: { toVersion?: number; validation?: object; capabilities: unknown[] };
+		};
+		expect(check(change, 'ChangeRequest')).toEqual([]);
+		expect(change.kind).toBe('play');
+		expect(change.review.toVersion).toBe(1);
+		expect(change.review.validation).toBeDefined();
+		expect(change.review.capabilities.length).toBeGreaterThan(0);
+	});
+
+	it('chat.updated: a conversation made, a turn starting and ending, a conversation deleted', async () => {
+		await call('POST', '/__mock/reset');
+		const seen = events((all) => all.filter((event) => event.event === 'chat.updated').length >= 4, 4000);
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		const id = await newSession();
+		await turn(id, 'hello');
+		await call('DELETE', `/api/chat/sessions/${id}`);
+		const updates = (await seen).seen.filter((event) => event.event === 'chat.updated').map((event) => event.data as Record<string, unknown>);
+
+		for (const update of updates) expect(check(update, 'ChatSession')).toEqual([]);
+		expect(updates.map((update) => [update.id, update.running, update.deleted ?? false])).toEqual([
+			[id, false, false],
+			[id, true, false],
+			[id, false, false],
+			[id, false, true]
+		]);
+	});
+
+	it('a reject reason longer than 500 characters is refused with 400', async () => {
+		await call('POST', '/__mock/reset');
+		const id = await newSession();
+		const stop = await turn(id, 'stop ticker');
+		const change = stop.events.find((event) => event.event === 'change.created')?.data.change as { id: string };
+		const refused = await call('POST', `/api/changes/${change.id}/reject`, { reason: 'x'.repeat(501) });
+		expect(refused.status).toBe(400);
+		expect(check(refused.body, 'Problem')).toEqual([]);
+		expect((await call('POST', `/api/changes/${change.id}/reject`, { reason: 'x'.repeat(500) })).status).toBe(200);
+	});
+
+	it('approve: a wrong hash is 409; the right one executes, tells /api/events and the conversation; a second approval is 409', async () => {
+		await call('POST', '/__mock/reset');
+		await call('POST', '/__mock/integrations/orders/version', {});
+		const id = await newSession();
+		const proposal = await turn(id, 'deploy orders v2');
+		const change = proposal.events.find((event) => event.event === 'change.created')?.data.change as { id: string; payloadHash: string };
+
+		const wrong = await call('POST', `/api/changes/${change.id}/approve`, { payloadHash: 'not it' });
+		expect(wrong.status).toBe(409);
+		expect(check(wrong.body, 'Problem')).toEqual([]);
+
+		const fleetEvents = events((seen) => seen.some((event) => event.event === 'change.updated'));
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		const approved = await call('POST', `/api/changes/${change.id}/approve`, { payloadHash: change.payloadHash });
+		expect(approved.status).toBe(200);
+		expect(check(approved.body, 'ChangeRequest')).toEqual([]);
+		expect(approved.body).toMatchObject({ status: 'executed', outcome: expect.any(String), decidedAt: expect.any(String) });
+		expect((await fleetEvents).seen.find((event) => event.event === 'change.updated')?.data).toMatchObject({
+			id: change.id,
+			status: 'executed'
+		});
+		expect((await call('GET', '/api/integrations/orders')).body).toMatchObject({ version: 2 });
+
+		const detail = (await call('GET', `/api/chat/sessions/${id}`)).body as { messages: { role: string; text: string }[] };
+		expect(check(detail, 'ChatSessionDetail')).toEqual([]);
+		expect(detail.messages.at(-1)).toMatchObject({ role: 'note' });
+
+		const again = await call('POST', `/api/changes/${change.id}/approve`, { payloadHash: change.payloadHash });
+		expect(again.status).toBe(409);
+		expect(check(again.body, 'Problem')).toEqual([]);
+	});
+
+	it('a stale approval is refused with 409 and the request becomes stale; reject takes a reason', async () => {
+		await call('POST', '/__mock/reset');
+		const id = await newSession();
+		const stop = await turn(id, 'stop ticker');
+		const change = stop.events.find((event) => event.event === 'change.created')?.data.change as { id: string; payloadHash: string };
+		expect(check(change, 'ChangeRequest')).toEqual([]);
+
+		await call('POST', '/__mock/changes/stale-next');
+		const stale = await call('POST', `/api/changes/${change.id}/approve`, { payloadHash: change.payloadHash });
+		expect(stale.status).toBe(409);
+		expect(check(stale.body, 'Problem')).toEqual([]);
+		expect((await call('GET', `/api/changes/${change.id}`)).body).toMatchObject({ status: 'stale' });
+
+		const second = await turn(id, 'stop ticker');
+		const other = second.events.find((event) => event.event === 'change.created')?.data.change as { id: string };
+		const rejected = await call('POST', `/api/changes/${other.id}/reject`, { reason: 'Not during the demo' });
+		expect(rejected.status).toBe(200);
+		expect(check(rejected.body, 'ChangeRequest')).toEqual([]);
+		expect(rejected.body).toMatchObject({ status: 'rejected' });
+		expect((await call('GET', '/api/integrations/ticker')).body).toMatchObject({ desiredState: 'running' });
+		const detail = (await call('GET', `/api/chat/sessions/${id}`)).body as { messages: { role: string; text: string }[] };
+		expect(detail.messages.at(-1)?.text).toContain('Not during the demo');
+		expect((await call('POST', `/api/changes/${other.id}/reject`, {})).status).toBe(409);
+
+		const all = await call('GET', '/api/changes');
+		expect(check(all.body, 'ChangeRequestList')).toEqual([]);
+		expect((await call('GET', '/api/changes?status=pending')).body).toEqual({ changes: [] });
+	});
+
+	it('a dropped stream: the turn goes on and is stored whole', async () => {
+		await call('POST', '/__mock/reset');
+		const id = await newSession();
+		await call('POST', '/__mock/chat/drop-next', { after: 3 });
+		const dropped = await turn(id, 'what is failing');
+		expect(dropped.events.some((event) => event.event === 'turn.end')).toBe(false);
+		expect(dropped.events.length).toBeLessThanOrEqual(3);
+
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		const detail = (await call('GET', `/api/chat/sessions/${id}`)).body as {
+			running: boolean;
+			messages: { role: string; text: string; stopReason?: string }[];
+		};
+		expect(check(detail, 'ChatSessionDetail')).toEqual([]);
+		expect(detail.running).toBe(false);
+		expect(detail.messages.at(-1)).toMatchObject({ role: 'assistant', stopReason: 'end' });
+		expect(detail.messages.at(-1)?.text).toContain('EDI inbound');
 	});
 });

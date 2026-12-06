@@ -52,3 +52,27 @@ export type CatalogList = Schemas['CatalogList'];
 export type CatalogEntry = Schemas['CatalogEntry'];
 export type CatalogStep = Schemas['CatalogStep'];
 export type OptionSpec = Schemas['OptionSpec'];
+
+// Slice 3
+export type AssistantStatus = Schemas['AssistantStatus'];
+export type ChatSession = Schemas['ChatSession'];
+export type ChatSessionList = Schemas['ChatSessionList'];
+export type ChatSessionDetail = Schemas['ChatSessionDetail'];
+export type ChatMessage = Schemas['ChatMessage'];
+export type ChatContext = Schemas['ChatContext'];
+export type ChatEvent = Schemas['ChatEvent'];
+export type SendChatMessage = Schemas['SendChatMessage'];
+export type StopReason = Schemas['StopReason'];
+export type TileFilter = Schemas['TileFilter'];
+export type ToolCall = Schemas['ToolCall'];
+export type ToolTier = Schemas['ToolTier'];
+export type UiDirective = Schemas['UiDirective'];
+export type Usage = Schemas['Usage'];
+export type ChangeKind = Schemas['ChangeKind'];
+export type ChangeStatus = Schemas['ChangeStatus'];
+export type ChangeRequest = Schemas['ChangeRequest'];
+export type ChangeRequestList = Schemas['ChangeRequestList'];
+export type ChangeReview = Schemas['ChangeReview'];
+export type Capability = Schemas['Capability'];
+export type TestReport = Schemas['TestReport'];
+export type TestResult = Schemas['TestResult'];

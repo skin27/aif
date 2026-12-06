@@ -602,8 +602,13 @@ test.describe('the keyboard', () => {
 			'Stopping 0',
 			'Running 3',
 			'Stopped 1',
+			'Waiting for approval: 0 change requests',
 			// Before the tiles: with hundreds of them, the dock is still one Tab away.
 			'Assistant',
+			'New conversation',
+			'Conversations',
+			'Conversation',
+			'Message the assistant',
 			// The name opens the integration.
 			'EDI inbound',
 			'Stop EDI inbound',
@@ -639,16 +644,16 @@ test.describe('the keyboard', () => {
 		await expect(button).toBeFocused();
 	});
 
-	test('the dock opens and closes from the keyboard and pretends no conversation', async ({ page }) => {
+	test('the dock opens and closes from the keyboard, beside the grid', async ({ page }) => {
 		await openFleet(page);
 		const dock = page.getByRole('complementary', { name: 'Assistant' });
-		const toggle = dock.getByRole('button', { name: 'Assistant' });
+		const toggle = dock.getByRole('button', { name: 'Assistant', exact: true });
 		const input = dock.getByRole('textbox', { name: 'Message the assistant' });
 
 		// Wide enough: it starts open, beside the grid.
 		await expect(toggle).toHaveAttribute('aria-expanded', 'true');
-		await expect(dock).toContainText('The assistant arrives in a later slice.');
-		await expect(input).toBeDisabled();
+		await expect(input).toBeEnabled();
+		// Nothing to send yet.
 		await expect(dock.getByRole('button', { name: 'Send' })).toBeDisabled();
 		const gridBox = await page.getByTestId('grid').boundingBox();
 		const dockBox = await dock.boundingBox();

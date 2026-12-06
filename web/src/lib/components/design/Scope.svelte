@@ -3,11 +3,12 @@
 	import { beforeNavigate, goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { viewOf } from '#lib/design/view.ts';
-	import { getApi, getFleet, setDesign } from '#lib/stores/context.ts';
+	import { getApi, getFleet, getUi, setDesign } from '#lib/stores/context.ts';
 	import { DesignState } from '#lib/stores/design.svelte.ts';
 	import { DraftStore } from '#lib/stores/draft.svelte.ts';
 	import { IntegrationStore } from '#lib/stores/integration.svelte.ts';
 	import { NotesStore } from '#lib/stores/notes.svelte.ts';
+	import ChatDock from '../ChatDock.svelte';
 	import DesignHeader from './DesignHeader.svelte';
 	import DraftBar from './DraftBar.svelte';
 	import Sidebar from './Sidebar.svelte';
@@ -22,6 +23,7 @@
 
 	const api = getApi();
 	const fleet = getFleet();
+	const ui = getUi();
 
 	// The id never changes for this component: another id is another Scope.
 	const integration = untrack(() => new IntegrationStore(id, api));
@@ -49,6 +51,14 @@
 			design.close();
 			integration.close();
 			draft.close();
+		};
+	});
+
+	// The assistant's directives do not move a user away from unapplied text.
+	$effect(() => {
+		ui.unsavedWork = design.sourceDirty;
+		return () => {
+			ui.unsavedWork = false;
 		};
 	});
 
@@ -89,28 +99,49 @@
 <div class="shell">
 	<DesignHeader {name} />
 
-	{#if missing}
-		<main class="missing" data-testid="missing">
-			<h1>No integration “{id}”</h1>
-			<p>The Factory has no integration with this id.</p>
-			<p><a class="btn" href="/">Back to the Factory</a></p>
-		</main>
-	{:else}
-		<DraftBar />
-		<div class="work">
-			<main class="canvas" aria-label="Canvas">
-				{@render children()}
-			</main>
-			<Sidebar />
+	<div class="body">
+		<div class="content">
+			{#if missing}
+				<main class="missing" data-testid="missing">
+					<h1>No integration “{id}”</h1>
+					<p>The Factory has no integration with this id.</p>
+					<p><a class="btn" href="/">Back to the Factory</a></p>
+				</main>
+			{:else}
+				<DraftBar />
+				<div class="work">
+					<main class="canvas" aria-label="Canvas">
+						{@render children()}
+					</main>
+					<Sidebar />
+				</div>
+			{/if}
 		</div>
-	{/if}
+		<!-- The same assistant as on the main view, after the sidebar. -->
+		<ChatDock />
+	</div>
 </div>
 
 <style>
 	.shell {
 		display: grid;
-		grid-template-rows: auto auto minmax(0, 1fr);
+		grid-template-rows: auto minmax(0, 1fr);
 		height: 100dvh;
+	}
+
+	.body {
+		position: relative;
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		grid-template-rows: minmax(0, 1fr);
+		min-height: 0;
+	}
+
+	.content {
+		display: grid;
+		grid-template-rows: auto minmax(0, 1fr);
+		min-width: 0;
+		min-height: 0;
 	}
 
 	.work {

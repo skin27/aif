@@ -1,12 +1,25 @@
 <script lang="ts">
 	import '../app.css';
 	import { onMount, type Snippet } from 'svelte';
-	import { afterNavigate } from '$app/navigation';
+	import { afterNavigate, goto } from '$app/navigation';
 	import { createApi } from '#lib/api/client.ts';
+	import { chatContext } from '#lib/assistant/context.ts';
+	import { applyDirective, navigates } from '#lib/assistant/directive.ts';
 	import { LayoutCache, workerEngine } from '#lib/design/layout.ts';
 	import { addressBar } from '#lib/stores/address-bar.ts';
+	import { AssistantStore } from '#lib/stores/assistant.svelte.ts';
 	import { CatalogStore } from '#lib/stores/catalog.svelte.ts';
-	import { setApi, setCatalog, setFleet, setLayouts, setStats, setUi } from '#lib/stores/context.ts';
+	import { ChangesStore } from '#lib/stores/changes.svelte.ts';
+	import {
+		setApi,
+		setAssistant,
+		setCatalog,
+		setChanges,
+		setFleet,
+		setLayouts,
+		setStats,
+		setUi
+	} from '#lib/stores/context.ts';
 	import { FleetStore } from '#lib/stores/fleet.svelte.ts';
 	import { StatsStore } from '#lib/stores/stats.svelte.ts';
 	import { UiStore } from '#lib/stores/ui.svelte.ts';
@@ -20,10 +33,42 @@
 	setStats(new StatsStore({ api, hidden: () => document.hidden }));
 	setCatalog(new CatalogStore(api));
 	setLayouts(new LayoutCache(workerEngine()));
+	const changes = setChanges(new ChangesStore(api));
+	const assistant = setAssistant(
+		new AssistantStore({
+			api,
+			changes,
+			// The dock starts open where there is room for it beside the tiles.
+			open: window.matchMedia('(min-width: 75rem)').matches,
+			context: () => chatContext(window.location, ui),
+			where: () => window.location.pathname,
+			// A modal dialog is open, or leaving would ask about unsaved work: the
+			// directive is offered as a button instead.
+			held: (directive) =>
+				document.querySelector('dialog[open]') !== null ||
+				(ui.unsavedWork && navigates(directive, window.location.pathname)),
+			directive: (directive) =>
+				applyDirective(directive, {
+					ui,
+					where: () => window.location.pathname,
+					navigate: (href) => goto(href)
+				})
+		})
+	);
 
 	onMount(() => {
+		// Before the stream opens, so that no event is missed; every snapshot
+		// (a reconnect) reads again what may have been missed.
+		const stopChanges = changes.connect(fleet);
+		const stopChats = assistant.connect(fleet);
 		fleet.connect();
-		return () => fleet.disconnect();
+		void changes.load();
+		void assistant.load();
+		return () => {
+			stopChanges();
+			stopChats();
+			fleet.disconnect();
+		};
 	});
 
 	// Back, forward and links change the URL from outside the store; the

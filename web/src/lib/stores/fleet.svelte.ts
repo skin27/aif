@@ -11,6 +11,10 @@
 //
 // It also owns what hangs on a tile between a click and the stream's answer:
 // the pending Play or Stop, and the problem of a call that failed.
+//
+// The stream carries more than the fleet (`change.updated` since slice 3).
+// The store owns the stream, not those events: another store subscribes to
+// them, and to `fleet.snapshot` to know when it may have missed some.
 
 import { ApiError, type Api } from '../api/client.ts';
 import type {
@@ -121,6 +125,8 @@ export class FleetStore {
 	#retryTimer?: ReturnType<typeof setTimeout>;
 	#watchdog?: ReturnType<typeof setTimeout>;
 	#confirmTimers = new Map<string, ReturnType<typeof setTimeout>>();
+	readonly #subscribers = new Map<string, Set<(data: object) => void>>();
+	readonly #attached = new WeakMap<FleetEventSource, Set<string>>();
 
 	constructor(options: FleetStoreOptions = {}) {
 		this.#url = options.url ?? '/api/events';
@@ -175,6 +181,25 @@ export class FleetStore {
 
 	stop(id: string): Promise<void> {
 		return this.#command(id, 'stop');
+	}
+
+	/**
+	 * Calls `handler` with the data (parsed JSON) of every event `type` of the
+	 * stream, on this connection and every later one. Answers a function that
+	 * stops it. Subscribing to `fleet.snapshot` tells of every (re)connection,
+	 * after the store took the snapshot in.
+	 */
+	subscribe(type: string, handler: (data: object) => void): () => void {
+		let handlers = this.#subscribers.get(type);
+		if (!handlers) {
+			handlers = new Set();
+			this.#subscribers.set(type, handlers);
+		}
+		handlers.add(handler);
+		if (this.#source) this.#attach(this.#source, type);
+		return () => {
+			handlers.delete(handler);
+		};
 	}
 
 	/** Takes the problem of an integration away, as the user asked. */
@@ -240,6 +265,24 @@ export class FleetStore {
 			// is silence too, and after 40 seconds of it the store starts over.
 			if (source.readyState !== CLOSED) return;
 			this.#reopenLater(source);
+		});
+
+		for (const type of this.#subscribers.keys()) this.#attach(source, type);
+	}
+
+	/** Passes the events `type` of `source` to their subscribers, once per source. */
+	#attach(source: FleetEventSource, type: string): void {
+		const attached = this.#attached.get(source) ?? new Set<string>();
+		if (attached.has(type)) return;
+		attached.add(type);
+		this.#attached.set(source, attached);
+		source.addEventListener(type, (event) => {
+			if (this.#source !== source) return;
+			// Any event says the stream is alive (the store's own listener said so for its own).
+			if (type !== 'fleet.snapshot' && type !== 'fleet.delta' && type !== 'ping') this.#watch(source);
+			const data = parse<object>(event);
+			if (!data) return;
+			for (const handler of this.#subscribers.get(type) ?? []) handler(data);
 		});
 	}
 

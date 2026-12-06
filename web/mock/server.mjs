@@ -35,6 +35,9 @@
 //                                              `deploy` or `save`
 //   POST   /__mock/integrations/{id}/version   {"message":"..."} saves a version as if
 //                                              someone else did (a draft becomes stale)
+//
+// Slice 3: the assistant, conversations and change requests, with a scripted
+// assistant and its own hooks: see assistant.mjs.
 
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -43,6 +46,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import process from 'node:process';
+import { createAssistant } from './assistant.mjs';
 import {
 	canonicalOf,
 	changesOf,
@@ -149,10 +153,10 @@ const SEED = [
 ];
 
 /**
- * @param {{ tickMs?: number, deltaMs?: number, pingMs?: number, transitionMs?: number, staticDir?: string }} [options]
+ * @param {{ tickMs?: number, deltaMs?: number, pingMs?: number, transitionMs?: number, turnDelayMs?: number, staticDir?: string }} [options]
  *   How often the fleet moves, how often a delta goes out, after how much
- *   silence a ping goes out, how long Play and Stop take, and where the built
- *   app is.
+ *   silence a ping goes out, how long Play and Stop take, the pause between
+ *   the events of an assistant's turn, and where the built app is.
  */
 export function createMock(options = {}) {
 	const tickMs = options.tickMs ?? 250;
@@ -317,6 +321,7 @@ export function createMock(options = {}) {
 			dirty.add(spec.id);
 		}
 		streamUp = true;
+		assistant.reset();
 	}
 
 	function summary(item) {
@@ -500,6 +505,11 @@ export function createMock(options = {}) {
 		send(response, 'fleet.snapshot', { at: iso(), integrations: sorted().map(summary) });
 	}
 
+	/** Sends an event to every open stream of /api/events. */
+	function broadcast(event, data) {
+		for (const stream of streams) send(stream, event, data);
+	}
+
 	function dropStreams() {
 		for (const stream of streams) stream.destroy();
 		streams.clear();
@@ -600,6 +610,9 @@ export function createMock(options = {}) {
 			const entry = parts.length === 2 ? CATALOG[parts[1]] : undefined;
 			if (!entry) return problem(response, 404, 'No such step', `The catalog has no step "${parts[1]}".`);
 			return json(response, 200, entry);
+		}
+		if (resource === 'assistant' || resource === 'chat' || resource === 'changes') {
+			return assistant.route(request, response, url, parts, method);
 		}
 		if (resource !== 'integrations') return problem(response, 404, 'Not found', `No route for ${url.pathname}.`);
 
@@ -963,6 +976,8 @@ export function createMock(options = {}) {
 			return problem(response, 400, 'Invalid request', error.message);
 		}
 
+		const handled = assistant.hook(response, parts, method, body);
+		if (handled !== undefined) return handled;
 		if (parts[0] === 'reset' && method === 'POST') {
 			reset();
 			return json(response, 200, { ok: true });
@@ -1067,6 +1082,24 @@ export function createMock(options = {}) {
 		});
 	});
 
+	const assistant = createAssistant({
+		fleet,
+		iso,
+		json,
+		problem,
+		broadcast,
+		readJson,
+		versionOf,
+		deployedOf,
+		lineDiff,
+		changesOf,
+		deploy,
+		play,
+		stop,
+		pingMs,
+		turnDelayMs: options.turnDelayMs
+	});
+
 	reset();
 	dirty.clear();
 	removed.clear();
@@ -1085,6 +1118,7 @@ export function createMock(options = {}) {
 			});
 		},
 		close() {
+			assistant.close();
 			for (const timer of timers) clearInterval(timer);
 			for (const item of fleet.values()) clearTimeout(item.timer);
 			dropStreams();
