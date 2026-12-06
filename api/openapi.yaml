@@ -202,6 +202,14 @@ paths:
                 $ref: "#/components/schemas/VersionDetail"
         "404":
           $ref: "#/components/responses/Problem"
+        "503":
+          description: >
+            The version's canonical forms are not derived yet (a version made
+            before slice 2) and the workbench cannot derive them now.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
 
   /api/integrations/{id}/draft:
     parameters:
@@ -220,7 +228,15 @@ paths:
               schema:
                 $ref: "#/components/schemas/Draft"
         "404":
-          description: The integration does not exist, or has no draft.
+          description: >
+            The integration does not exist, or has no draft (then with
+            `code: no-draft`).
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: The draft's base version is not derived yet and the workbench cannot derive it now.
           content:
             application/problem+json:
               schema:
@@ -419,6 +435,12 @@ paths:
           $ref: "#/components/responses/Problem"
         "404":
           description: The integration, a version, or the draft does not exist.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: A version's canonical forms are not derived yet and the workbench cannot derive them now.
           content:
             application/problem+json:
               schema:
@@ -667,10 +689,14 @@ components:
           format: int64
           description: >
             Messages processed to the end, also those an error route handled.
-            Cumulative; never goes down. For an integration: the sum over its
-            entry flows only (see FlowSummary.entry), so that a message that
-            crosses several flows counts once; when the deployed version has
-            no entry flow, the sum over all its flows.
+            Cumulative; never goes down. For an integration: for each version
+            that ran, what that version's entry flows counted while it ran
+            (all its flows when it has no entry flow), summed over the
+            versions, so that a message that crosses several flows counts
+            once. After a deploy that changes which flows are entry flows,
+            this can differ from the sum of the flows marked `entry` in the
+            detail, which are those of the deployed version. The per-minute
+            buckets of `/stats` follow the same rule, minute by minute.
         failed:
           type: integer
           format: int64
@@ -847,7 +873,7 @@ components:
         source:
           type: string
           description: >
-            One DIL document: DIL text, JSON, YAML or XML. At most 4 MiB.
+            One DIL document: DIL text, JSON, YAML or XML. At most 1 MiB.
 
     StatsBucket:
       type: object
@@ -1281,7 +1307,7 @@ components:
             Default, the latest version. Ignored when a draft exists.
         source:
           type: string
-          description: One DIL document, DIL text, JSON, YAML or XML. At most 4 MiB.
+          description: One DIL document, DIL text, JSON, YAML or XML. At most 1 MiB. Larger is refused with 413.
 
     SetOption:
       type: object
