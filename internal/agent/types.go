@@ -123,6 +123,7 @@ type ChatMessage struct {
 	Context    *Context
 	ToolCalls  []ToolCall
 	StopReason string
+	Error      string // for an assistant message whose turn ended in an error
 }
 
 // SessionDetail is a conversation with its messages.

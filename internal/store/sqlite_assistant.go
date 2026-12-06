@@ -79,12 +79,12 @@ func (s *SQLite) DeleteSession(ctx context.Context, id string) error {
 	return nil
 }
 
-const messageColumns = `id, role, created_at, text, context, tool_calls, stop_reason, delivered`
+const messageColumns = `id, role, created_at, text, context, tool_calls, stop_reason, error, delivered`
 
 func scanMessage(row interface{ Scan(...any) error }) (ChatMessage, error) {
 	var m ChatMessage
 	var created int64
-	if err := row.Scan(&m.ID, &m.Role, &created, &m.Text, &m.Context, &m.ToolCalls, &m.StopReason, &m.Delivered); err != nil {
+	if err := row.Scan(&m.ID, &m.Role, &created, &m.Text, &m.Context, &m.ToolCalls, &m.StopReason, &m.Error, &m.Delivered); err != nil {
 		return ChatMessage{}, err
 	}
 	m.CreatedAt = fromMillis(created)
@@ -186,8 +186,8 @@ func touchSession(ctx context.Context, tx *sql.Tx, id string, at time.Time, toke
 
 func insertMessage(ctx context.Context, tx *sql.Tx, sessionID string, m ChatMessage) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO chat_message (session_id, seq, `+messageColumns+`)
-		VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM chat_message WHERE session_id = ?), ?, ?, ?, ?, ?, ?, ?, ?)`,
-		sessionID, sessionID, m.ID, m.Role, toMillis(m.CreatedAt), m.Text, m.Context, m.ToolCalls, m.StopReason, m.Delivered)
+		VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM chat_message WHERE session_id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		sessionID, sessionID, m.ID, m.Role, toMillis(m.CreatedAt), m.Text, m.Context, m.ToolCalls, m.StopReason, m.Error, m.Delivered)
 	return err
 }
 

@@ -60,6 +60,8 @@ type Options struct {
 	Checker      agent.Checker
 	// Publisher is told of change requests besides the rig's Published.
 	Publisher changes.Publisher
+	// Sessions is told of changes of conversations.
+	Sessions agent.SessionPublisher
 	// Model, when set, is the model instead of the script, and Workbench
 	// the workbench instead of the fake one: the live evaluations use both.
 	Model     agent.Model
@@ -149,13 +151,14 @@ func (r *Rig) open() {
 	}
 	a, err := agent.New(agent.Config{
 		Store: db, Model: model, Checker: r.Opts.Checker, ModelName: name,
-		Fleet: r.Monitors, Design: ds, Runtimes: r.Runtimes, Changes: chg,
+		Fleet: r.Monitors, Design: ds, Runtimes: r.Runtimes, Changes: chg, Sessions: r.Opts.Sessions,
 		Budget: r.Opts.Budget, MaxToolCalls: r.Opts.MaxToolCalls, Logger: discard,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	r.Agent = a
+	chg.SetNoted(a.SessionChanged)
 }
 
 func (r *Rig) close() {
@@ -367,13 +370,19 @@ func (f *Runtimes) Errors(_ context.Context, url, flow string, last int) ([]rt.E
 type Published struct {
 	mu   sync.Mutex
 	list []changes.Change
+	// Seen, when set, is called with every change as it is published.
+	Seen func(c changes.Change)
 }
 
 // PublishChange implements changes.Publisher.
 func (p *Published) PublishChange(c changes.Change) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	seen := p.Seen
 	p.list = append(p.list, c)
+	p.mu.Unlock()
+	if seen != nil {
+		seen(c)
+	}
 }
 
 // List returns what was published.

@@ -15,7 +15,7 @@ CREATE INDEX chat_session_updated ON chat_session (updated_at);
 -- assistant (its text and tool calls), and what the Factory told it (notes).
 -- context and tool_calls are JSON, '' when there are none. A note is
 -- delivered once the assistant has received it, as part of the next message
--- of the user.
+-- of the user. error is, for a turn that ended in an error, what failed.
 CREATE TABLE chat_message (
     session_id  TEXT NOT NULL REFERENCES chat_session (id) ON DELETE CASCADE,
     seq         INTEGER NOT NULL,
@@ -26,6 +26,7 @@ CREATE TABLE chat_message (
     context     TEXT NOT NULL DEFAULT '',
     tool_calls  TEXT NOT NULL DEFAULT '',
     stop_reason TEXT NOT NULL DEFAULT '',
+    error       TEXT NOT NULL DEFAULT '',
     delivered   INTEGER NOT NULL DEFAULT 1,
     PRIMARY KEY (session_id, seq)
 );

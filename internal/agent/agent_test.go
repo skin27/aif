@@ -333,7 +333,18 @@ func TestApprovalExecutesAndTheNoteReachesTheNextTurn(t *testing.T) {
 	r := agentrig.New(t, agentrig.Options{})
 	s, c := proposeV2(t, r)
 	before := transcript(t, r, s)
+	// The note is in the conversation before the decision is published.
+	noted := false
+	r.Hub.Seen = func(ch changes.Change) {
+		if ch.Status == "executed" {
+			notes, _ := r.DB.PendingNotes(context.Background(), s)
+			noted = len(notes) == 1
+		}
+	}
 	done, err := r.Changes.Approve(context.Background(), c.ID, c.PayloadHash)
+	if !noted {
+		t.Error("the decision was published before its note was stored")
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -687,7 +698,7 @@ func TestAnAPIErrorMidStream(t *testing.T) {
 		t.Errorf("turn.end = %+v", end)
 	}
 	msgs := messages(t, r, s)
-	if a := msgs[1]; a.Text != "Checking." || len(a.ToolCalls) != 1 || a.StopReason != "error" {
+	if a := msgs[1]; a.Text != "Checking." || len(a.ToolCalls) != 1 || a.StopReason != "error" || a.Error != "the Claude API failed (overloaded_error)" {
 		t.Errorf("assistant = %+v", a)
 	}
 	tr := transcript(t, r, s)

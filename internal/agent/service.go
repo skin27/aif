@@ -46,6 +46,8 @@ type Config struct {
 	Design   Design
 	Runtimes Runtimes
 	Changes  Changes
+	// Sessions is told whenever a conversation changes; may be nil.
+	Sessions SessionPublisher
 
 	// Budget is the most tokens a conversation may use. Default 2,000,000.
 	Budget int64
@@ -55,6 +57,12 @@ type Config struct {
 	ToolTimeout time.Duration
 	Logger      *slog.Logger     // default slog.Default()
 	Now         func() time.Time // default time.Now
+}
+
+// SessionPublisher is told of every change of a conversation: created,
+// deleted, a turn that starts or ends, a message. Publish must not block.
+type SessionPublisher interface {
+	PublishSession(s Session, deleted bool)
 }
 
 // Service is the assistant: its conversations and the turns that run.
@@ -196,7 +204,32 @@ func (s *Service) CreateSession(ctx context.Context) (Session, error) {
 	if err := s.cfg.Store.CreateSession(ctx, sess); err != nil {
 		return Session{}, err
 	}
-	return s.sessionOf(sess), nil
+	out := s.sessionOf(sess)
+	s.publish(out, false)
+	return out, nil
+}
+
+func (s *Service) publish(sess Session, deleted bool) {
+	if s.cfg.Sessions != nil {
+		s.cfg.Sessions.PublishSession(sess, deleted)
+	}
+}
+
+// SessionChanged tells who follows the conversations that one changed, such
+// as when the Factory added a note to it. A conversation that does not exist
+// is no error.
+func (s *Service) SessionChanged(ctx context.Context, id string) {
+	if s.cfg.Sessions == nil {
+		return
+	}
+	sess, err := s.cfg.Store.Session(context.WithoutCancel(ctx), id)
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			s.log.Warn("a changed conversation was not read", "session", id, "error", err)
+		}
+		return
+	}
+	s.publish(s.sessionOf(sess), false)
 }
 
 func (s *Service) storedSession(ctx context.Context, id string) (store.Session, error) {
@@ -219,7 +252,7 @@ func (s *Service) Session(ctx context.Context, id string) (SessionDetail, error)
 	}
 	out := SessionDetail{Session: s.sessionOf(sess), Messages: make([]ChatMessage, 0, len(msgs))}
 	for _, m := range msgs {
-		cm := ChatMessage{ID: m.ID, Role: m.Role, CreatedAt: m.CreatedAt, Text: m.Text, StopReason: m.StopReason}
+		cm := ChatMessage{ID: m.ID, Role: m.Role, CreatedAt: m.CreatedAt, Text: m.Text, StopReason: m.StopReason, Error: m.Error}
 		if m.Context != "" {
 			var c Context
 			if err := json.Unmarshal([]byte(m.Context), &c); err == nil {
@@ -242,9 +275,18 @@ func (s *Service) Session(ctx context.Context, id string) (SessionDetail, error)
 // DeleteSession deletes a conversation and its messages, or returns
 // ErrNotFound. Its change requests stay.
 func (s *Service) DeleteSession(ctx context.Context, id string) error {
-	err := s.cfg.Store.DeleteSession(ctx, id)
+	sess, err := s.storedSession(ctx, id)
+	if err != nil {
+		return err
+	}
+	err = s.cfg.Store.DeleteSession(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
 		return ErrNotFound
+	}
+	if err == nil {
+		out := s.sessionOf(sess)
+		out.Running = false
+		s.publish(out, true)
 	}
 	return err
 }
@@ -277,19 +319,25 @@ func (s *Service) Send(ctx context.Context, sessionID, text string, page *Contex
 	s.running[sessionID] = t
 	s.wg.Add(1)
 	s.mu.Unlock()
-	release := func() {
+	release := func(changed bool) {
 		s.mu.Lock()
 		delete(s.running, sessionID)
 		s.mu.Unlock()
+		if changed {
+			// The turn ended: the conversation has the assistant's message.
+			s.SessionChanged(context.Background(), sessionID)
+		}
 		s.wg.Done()
 	}
 	history, err := s.prepare(ctx, sessionID, text, page, sess.Title == "")
 	if err != nil {
-		release()
+		release(false)
 		return nil, err
 	}
+	// The turn starts: the conversation has the user's message and runs.
+	s.SessionChanged(ctx, sessionID)
 	go func() {
-		defer release()
+		defer release(true)
 		s.run(t, sess, history)
 	}()
 	return t, nil
@@ -587,7 +635,7 @@ func (s *Service) run(t *Turn, sess store.Session, history []Message) {
 	}
 	at := s.now()
 	if err := s.cfg.Store.AppendMessage(context.WithoutCancel(ctx), sess.ID, store.ChatMessage{
-		ID: t.MessageID, Role: store.RoleAssistant, CreatedAt: at, Text: text.String(), ToolCalls: toolJSON, StopReason: stop, Delivered: true,
+		ID: t.MessageID, Role: store.RoleAssistant, CreatedAt: at, Text: text.String(), ToolCalls: toolJSON, StopReason: stop, Error: errText, Delivered: true,
 	}); err != nil {
 		log.Error("the assistant's message was not stored", "error", err)
 	}

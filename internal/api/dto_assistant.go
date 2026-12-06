@@ -23,6 +23,7 @@ type chatSession struct {
 	Running     bool   `json:"running"`
 	TokensUsed  int64  `json:"tokensUsed"`
 	TokenBudget int64  `json:"tokenBudget"`
+	Deleted     bool   `json:"deleted,omitempty"` // only in chat.updated
 }
 
 type chatSessionList struct {
@@ -61,6 +62,7 @@ type chatMessage struct {
 	Context    *chatContext `json:"context,omitempty"`
 	ToolCalls  []toolCall   `json:"toolCalls,omitempty"`
 	StopReason string       `json:"stopReason,omitempty"`
+	Error      string       `json:"error,omitempty"`
 }
 
 type chatSessionDetail struct {
@@ -194,7 +196,7 @@ func contextView(c *agent.Context) *chatContext {
 }
 
 func messageView(m agent.ChatMessage) chatMessage {
-	out := chatMessage{ID: m.ID, Role: m.Role, CreatedAt: utc(m.CreatedAt), Text: m.Text, Context: contextView(m.Context), StopReason: m.StopReason}
+	out := chatMessage{ID: m.ID, Role: m.Role, CreatedAt: utc(m.CreatedAt), Text: m.Text, Context: contextView(m.Context), StopReason: m.StopReason, Error: m.Error}
 	for _, tc := range m.ToolCalls {
 		out.ToolCalls = append(out.ToolCalls, toolCallView(tc))
 	}

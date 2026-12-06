@@ -164,12 +164,13 @@ func serve(ctx context.Context, opts options, stderr io.Writer) (err error) {
 	}
 	assistant, err := agent.New(agent.Config{
 		Store: db, Model: model, Checker: checker, ModelName: opts.agentModel,
-		Fleet: fl, Design: ds, Runtimes: client, Changes: chg,
+		Fleet: fl, Design: ds, Runtimes: client, Changes: chg, Sessions: hub,
 		Budget: opts.agentBudget, Logger: log,
 	})
 	if err != nil {
 		return err
 	}
+	chg.SetNoted(assistant.SessionChanged)
 	// Turns that still run when the Factory stops are ended, and what they
 	// produced is kept; this runs again below in the orderly stop, before HTTP.
 	defer func() {

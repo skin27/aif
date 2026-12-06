@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/skin27/aif/internal/agent"
 	changereq "github.com/skin27/aif/internal/changes"
 	"github.com/skin27/aif/internal/fleet"
 )
@@ -48,8 +49,9 @@ type client struct {
 }
 
 var (
-	_ fleet.Sink          = (*Hub)(nil)
-	_ changereq.Publisher = (*Hub)(nil)
+	_ fleet.Sink             = (*Hub)(nil)
+	_ changereq.Publisher    = (*Hub)(nil)
+	_ agent.SessionPublisher = (*Hub)(nil)
 )
 
 // NewHub returns a Hub. Run must be started for deltas to flow.
@@ -152,9 +154,23 @@ func (h *Hub) flush() {
 // PublishChange implements changereq.Publisher: a change.updated event goes to
 // every open stream at once. It never blocks.
 func (h *Hub) PublishChange(c changereq.Change) {
-	frame, err := eventFrame("change.updated", changeView(c))
+	h.broadcast("change.updated", changeView(c))
+}
+
+// PublishSession implements agent.SessionPublisher: a chat.updated event
+// goes to every open stream at once. It never blocks.
+func (h *Hub) PublishSession(s agent.Session, deleted bool) {
+	view := sessionView(s)
+	view.Deleted = deleted
+	h.broadcast("chat.updated", view)
+}
+
+// broadcast sends an event to every open stream at once; a client too slow
+// to take it is disconnected.
+func (h *Hub) broadcast(event string, data any) {
+	frame, err := eventFrame(event, data)
 	if err != nil {
-		h.cfg.Logger.Error("change event not encoded", "error", err)
+		h.cfg.Logger.Error("event not encoded", "event", event, "error", err)
 		return
 	}
 	h.mu.Lock()

@@ -117,9 +117,12 @@ type Config struct {
 	Store     store.Assistant
 	Fleet     Fleet
 	Design    Design
-	Publisher Publisher        // may be nil
-	Logger    *slog.Logger     // default slog.Default()
-	Now       func() time.Time // default time.Now
+	Publisher Publisher // may be nil
+	// Noted, when set, is called once a decision's note is in the
+	// conversation that proposed the change, before the change is published.
+	Noted  func(ctx context.Context, sessionID string)
+	Logger *slog.Logger     // default slog.Default()
+	Now    func() time.Time // default time.Now
 }
 
 // Service keeps the change requests. Decisions are taken one at a time.
@@ -147,6 +150,10 @@ func New(cfg Config) (*Service, error) {
 // SetPublisher sets who is told of change requests, before the service is
 // used.
 func (s *Service) SetPublisher(p Publisher) { s.cfg.Publisher = p }
+
+// SetNoted sets what is called when a note is added to a conversation,
+// before the service is used.
+func (s *Service) SetNoted(f func(ctx context.Context, sessionID string)) { s.cfg.Noted = f }
 
 func (s *Service) now() time.Time { return s.cfg.Now().UTC().Truncate(time.Millisecond) }
 
@@ -494,7 +501,13 @@ func (s *Service) decide(ctx context.Context, c Change, status, outcome string) 
 			ID: noteID(), Role: store.RoleNote, CreatedAt: at,
 			Text: fmt.Sprintf("Change request %s (%s) is %s. %s", c.ID, c.Title, status, outcome),
 		}
-		if err := s.cfg.Store.AppendMessage(ctx, c.SessionID, note); err != nil && !errors.Is(err, store.ErrNotFound) {
+		err := s.cfg.Store.AppendMessage(ctx, c.SessionID, note)
+		switch {
+		case err == nil:
+			if s.cfg.Noted != nil {
+				s.cfg.Noted(ctx, c.SessionID)
+			}
+		case !errors.Is(err, store.ErrNotFound):
 			s.log.Error("the conversation was not told of a decision", "change", c.ID, "error", err)
 		}
 	}

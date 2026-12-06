@@ -36,6 +36,7 @@ type ChatMessage struct {
 	Context    string
 	ToolCalls  string
 	StopReason string
+	Error      string // for an assistant message whose turn failed
 	// Delivered says whether the assistant received a note; true for the
 	// other roles.
 	Delivered bool

@@ -29,6 +29,7 @@ func newAssistantEnv(t *testing.T, opts agentrig.Options) *assistantEnv {
 	t.Helper()
 	hub := NewHub(HubConfig{Logger: discard, Interval: 10 * time.Millisecond})
 	opts.Publisher = hub
+	opts.Sessions = hub
 	rig := agentrig.New(t, opts)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -438,5 +439,112 @@ func TestRejectTakesNoBody(t *testing.T) {
 	}
 	if d := env.rig.Detail("orders"); d.Desired != "running" {
 		t.Error("a rejected stop stopped orders")
+	}
+}
+
+// events follows /api/events and gives its chat.updated and change.updated
+// events, in order.
+func (e *assistantEnv) events(t *testing.T) <-chan sseEvent {
+	t.Helper()
+	srv := httptest.NewServer(e.h)
+	t.Cleanup(srv.Close)
+	ctx, cancel := context.WithCancel(context.Background())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make(chan sseEvent, 100)
+	done := make(chan struct{})
+	t.Cleanup(func() { cancel(); <-done })
+	go func() {
+		defer close(done)
+		defer resp.Body.Close()
+		scanner := bufio.NewScanner(resp.Body)
+		scanner.Buffer(make([]byte, 64<<10), 4<<20)
+		name := ""
+		for scanner.Scan() {
+			line := scanner.Text()
+			if strings.HasPrefix(line, "event: ") {
+				name = strings.TrimPrefix(line, "event: ")
+			} else if strings.HasPrefix(line, "data: ") && (name == "chat.updated" || name == "change.updated") {
+				var m map[string]any
+				_ = json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &m)
+				out <- sseEvent{name, m}
+			}
+		}
+	}()
+	return out
+}
+
+func nextEvent(t *testing.T, events <-chan sseEvent, name string) map[string]any {
+	t.Helper()
+	select {
+	case e := <-events:
+		if e.name != name {
+			t.Fatalf("event %s %v, want %s", e.name, e.data, name)
+		}
+		return e.data
+	case <-time.After(5 * time.Second):
+		t.Fatalf("no %s", name)
+		return nil
+	}
+}
+
+func TestChatUpdatedFollowsTheConversations(t *testing.T) {
+	env := newAssistantEnv(t, agentrig.Options{})
+	events := env.events(t)
+	env.rig.SeedOrders(true)
+	env.rig.Script.Add(
+		agenttest.Step{Tools: []agenttest.ToolUse{{Name: "propose_stop", Input: map[string]any{"integration": "orders", "rationale": "quiet"}}}},
+		agenttest.Step{Text: "Proposed."},
+		agenttest.Step{Text: "Half", Error: "the Claude API failed (overloaded_error)"},
+	)
+	id := env.session(t)
+	created := nextEvent(t, events, "chat.updated")
+	wantKeys(t, "chat.updated", created, "id", "title", "createdAt", "updatedAt", "running", "tokensUsed", "tokenBudget")
+	if created["id"] != id || created["running"] != false {
+		t.Errorf("created = %v", created)
+	}
+
+	do(t, env.h, http.MethodPost, "/api/chat/sessions/"+id+"/messages", `{"text":"stop orders"}`)
+	if started := nextEvent(t, events, "chat.updated"); started["running"] != true || started["title"] != "stop orders" {
+		t.Errorf("started = %v", started)
+	}
+	nextEvent(t, events, "change.updated")
+	if ended := nextEvent(t, events, "chat.updated"); ended["running"] != false || ended["tokensUsed"] == float64(0) {
+		t.Errorf("ended = %v", ended)
+	}
+
+	list := wantJSON(t, do(t, env.h, http.MethodGet, "/api/changes", ""), http.StatusOK)
+	c := list["changes"].([]any)[0].(map[string]any)
+	wantJSON(t, do(t, env.h, http.MethodPost, "/api/changes/"+c["id"].(string)+"/reject", ""), http.StatusOK)
+	// The note is in the conversation before the decision is sent.
+	nextEvent(t, events, "chat.updated")
+	if decided := nextEvent(t, events, "change.updated"); decided["status"] != "rejected" {
+		t.Errorf("decided = %v", decided)
+	}
+
+	// A turn that fails keeps what failed.
+	do(t, env.h, http.MethodPost, "/api/chat/sessions/"+id+"/messages", `{"text":"again"}`)
+	nextEvent(t, events, "chat.updated")
+	nextEvent(t, events, "chat.updated")
+	detail := wantJSON(t, do(t, env.h, http.MethodGet, "/api/chat/sessions/"+id, ""), http.StatusOK)
+	msgs := detail["messages"].([]any)
+	failed := msgs[len(msgs)-1].(map[string]any)
+	wantKeys(t, "failed message", failed, "id", "role", "createdAt", "text", "stopReason", "error")
+	if failed["error"] != "the Claude API failed (overloaded_error)" || failed["stopReason"] != "error" {
+		t.Errorf("failed = %v", failed)
+	}
+	if note := msgs[2].(map[string]any); note["role"] != "note" {
+		t.Errorf("note = %v", note)
+	}
+
+	wantStatus(t, do(t, env.h, http.MethodDelete, "/api/chat/sessions/"+id, ""), http.StatusNoContent)
+	if deleted := nextEvent(t, events, "chat.updated"); deleted["deleted"] != true || deleted["id"] != id {
+		t.Errorf("deleted = %v", deleted)
 	}
 }
