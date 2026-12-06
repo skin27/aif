@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: AIF Factory API
-  version: 0.4.0
+  version: 0.6.0
   description: >
     The contract between the Factory backend and its web UI. Slice 1: the
     fleet of integrations, Play and Stop, live counts. Slice 2: versions, a
@@ -12,6 +12,11 @@ info:
     scale proposals of the assistant. Slice 3: the assistant, its conversations
     (each turn streamed as events), and change requests, the only way the
     assistant can change what runs: it proposes, a human approves or rejects.
+    Slice 6: users, roles and personal access tokens; the Factory's own MCP
+    endpoint; runtimes in DIF's sandbox with exactly the grants of their
+    version; autoscaling; and the sentinel, a scheduled run of the assistant
+    that triages. Slice 5 (trace mode and replay) is not in this contract
+    yet.
 
     Every operation on DIL (validate, convert, describe, catalog) is done by
     the workbench, a DIF runtime without flows that the Factory runs. When it
@@ -20,15 +25,156 @@ info:
     Conventions. Times are RFC 3339 in UTC. Durations are milliseconds.
     Field names are lowerCamelCase. Counts are cumulative since the
     integration was created: they survive a restart of a runtime and of the
-    Factory. An error answer is a Problem. Every answer carries
-    `Cache-Control: no-store`.
+    Factory. An error answer is a Problem (on `/mcp`, the JSON-RPC errors of
+    MCP are the exception). Every answer carries `Cache-Control: no-store`.
+
+
+    **Authentication.** The Factory runs in one of two modes, which
+    `GET /api/session` reports.
+
+    - `open`: no OpenID Connect issuer is configured, and the Factory
+    listens on a loopback address without `--allow-remote`. Nobody signs in:
+    a request without credentials is the user `local` with every role, as
+    before slice 6. A request that carries a personal access token is that
+    token's, with its roles.
+
+    - `oidc`: an OpenID Connect issuer is configured (`--oidc-issuer`, with
+    `--oidc-client-id`, `--public-url`, the URL browsers reach the Factory
+    at, and the client's secret, when it has one, in `AIF_OIDC_CLIENT_SECRET`
+    or `AIF_OIDC_CLIENT_SECRET_FILE`). It is required with `--allow-remote`:
+    the Factory refuses to start with remote access and no authentication.
+    A browser signs in through `/auth/login` and then holds a session; a
+    script sends a personal access token.
+
+    The session is the cookie `aif_session`: HttpOnly, SameSite=Lax, Path=/,
+    and Secure when `--public-url` is https. It holds the opaque id of a
+    session the Factory keeps (sessions survive a restart of the Factory).
+    A session ends at `POST /auth/logout`, or 12 hours after the sign-in;
+    it is not extended, and the Factory does not refresh it with the issuer.
+    Its roles are those of the sign-in. When a request carries an
+    `Authorization` header, that header alone counts and the cookie is
+    ignored. A request that changes something must still pass the guard of
+    slice 1 against cross-origin requests.
+
+    An operation answers 401 with `code: unauthenticated` when, in `oidc`
+    mode, the request carries no valid session and no valid token, and in
+    either mode when it carries a bearer token that is unknown, expired or
+    deleted. Every 401 carries `WWW-Authenticate: Bearer realm="aif"`, with
+    `error="invalid_token"` when a token was sent. Credentials are checked
+    before anything else, so a 401 says nothing about whether what was asked
+    for exists. An operation answers 403 with `code: forbidden` when the
+    caller lacks the role it needs (`detail` names that role, such as "needs
+    the role operator") or when a rule other than a role refuses it (`detail`
+    says which, such as "only its owner can write to a conversation"). A 403
+    without a `code` is still the guard of slice 1 (a Host that is not
+    loopback without `--allow-remote`, or a cross-origin request that
+    changes something); a client that follows the contract never sees one.
+    What belongs to another user (a conversation, a token) is 404 to anyone
+    but an admin.
+
+
+    **Roles.** `viewer`, `operator`, `approver`, `admin`, cumulative: each
+    includes those before it. A user's roles come from a claim of the
+    issuer's ID token (`--oidc-roles-claim`, default `groups`), mapped to
+    roles by configuration (`--oidc-role role=group`, repeatable): a user
+    has a role when the claim holds a group mapped to it or to a role after
+    it. A user whose claim maps to no role may sign in, has no role, and can
+    read `/api/session` and nothing else. A list of roles in an answer is
+    always complete and in that order: an approver has `[viewer, operator,
+    approver]`.
+
+    Each operation names the least role it needs in the extension
+    `x-aif-role`: `none` (no credentials needed), `viewer`, `operator`,
+    `approver` or `admin`. Where a rule of ownership applies as well, its
+    summary says so. In short: a viewer reads everything (every GET, and
+    `/api/events`) except other users' conversations and tokens; an operator
+    also creates integrations, plays, stops and scales them, sets their
+    scaling, edits drafts, saves and deploys versions, writes notes, talks
+    with the assistant in conversations of their own, rejects (withdraws)
+    the change requests proposed in those conversations, and runs the
+    sentinel now; an approver also approves and rejects any change request;
+    an admin also reads other users' conversations (never writes to them),
+    lists and deletes other users' tokens, and sets the sentinel's schedule.
+
+    Change requests are approved by approvers only. An approver may approve
+    a change that was proposed in their own conversation: the human in the
+    loop is the person, and the assistant is not a user. An approver may
+    reject any change request; an operator may reject one that was proposed
+    in a conversation of their own (`requestedBy.kind: assistant`, with
+    themselves as `requestedBy.user`), which withdraws it: rejecting
+    executes nothing. A decision needs a signed-in session (or `open` mode
+    without a token): a request authenticated by a token is refused with
+    403, so that an agent that holds a token cannot approve what it
+    proposed.
+
+
+    **Personal access tokens.** For scripts and for the MCP endpoint. A user
+    makes one with `POST /api/tokens`; its value is in that answer only, and
+    the Factory keeps only a hash of it. Sent as `Authorization: Bearer
+    <token>`, a token acts as its user with its own roles, bounded by the
+    roles the user had at their last sign-in: a user who loses a role loses
+    it on their tokens when they next sign in, and an admin deletes the
+    tokens of someone who left. A token expires after the days it was made
+    for (at most 365). In `open` mode tokens belong to the user `local`.
+
+
+    **The MCP endpoint.** `POST /mcp` serves the assistant's tools to agents
+    outside the UI, over Streamable HTTP in the stateless revision
+    2026-07-28, as DIF serves its own endpoint. It is authorized with a
+    personal access token only, in both modes. Its tools are the assistant's
+    tools, with the same names, tiers and answers: `read` tools need a
+    viewer's token, `draft` and `mutate` tools an operator's; the `ui` tools
+    are not offered. A tool the token's roles do not allow is not listed,
+    and calling it is refused as an unknown tool. A `mutate` tool executes
+    nothing: it creates a change request with `requestedBy.kind: mcp` and
+    the token's user, which an approver decides in the UI. No agent (the
+    endpoint's tools, the assistant in a conversation, the sentinel) ever
+    replaces or deletes a note whose `author` is `human`: such a call is a
+    tool error that says so, and the note stays.
+
+
+    **Sandboxed runtimes.** Every runtime of an integration runs with DIF's
+    sandbox (`--sandbox`), granted exactly the capabilities in the manifest
+    of the version it runs: the `capabilities` that a change request's
+    review shows, one grant per kind and target. `IntegrationDetail.grants`
+    lists them. A version that needs a capability the sandbox cannot grant
+    on its own terms (a target known only per message, which DIF shows with
+    its placeholders, such as `${host}:443`, or as `*`: the only grant that
+    covers it covers every target of its kind) is refused by deploy and by
+    Play with 422 and `code: ungrantable`. `VersionDetail` and a valid
+    `Draft` list their `capabilities` and those that are `ungrantable`, so
+    that a client can warn before.
+
+    What this guarantees: a runtime connects, listens, reads and writes
+    files, and reads environment variables only as its version declared
+    when it was deployed, which is what the review of its change request
+    showed. A step that tries anything else when it runs (a redirect to
+    another host, a file name from a header that leads out of its
+    directory) fails with a capability error, down its flow's error route,
+    and is not retried. So a prompt injection cannot make a deployed flow
+    reach a host nobody approved.
+
+    What it does not guarantee: it is DIF's model of declared capabilities,
+    not an operating-system sandbox, and holds as far as the steps do what
+    they declare. Host names are enforced by DIF, not by the network: a
+    granted name says nothing about where DNS points it. In Kubernetes,
+    where the cluster enforces NetworkPolicies, the pod's egress policy also
+    limits connections to the ports of its `net.connect` grants (and DNS),
+    on any address; with the process orchestrator nothing but DIF limits the
+    network. What the Factory configures for the runtime itself (its monitor
+    listener, its channel directory) is not a grant and is not checked.
 servers:
   - url: /
+security:
+  - session: []
+  - bearer: []
 paths:
   /api/health:
     get:
       operationId: getHealth
-      summary: Whether the Factory is up.
+      x-aif-role: none
+      summary: Whether the Factory is up. Needs no credentials.
+      security: []
       responses:
         "200":
           description: The Factory answers.
@@ -37,9 +183,31 @@ paths:
               schema:
                 $ref: "#/components/schemas/Health"
 
+  /api/session:
+    get:
+      operationId: getSession
+      x-aif-role: none
+      summary: >
+        Who the request is from: the Factory's mode, whether the request is
+        authenticated, its user and its roles. It needs no credentials and
+        never answers 401. Without a valid session or token (an invalid token
+        included) it answers `authenticated: false`, without a user and with
+        no roles; the web UI then offers `/auth/login`. In `open` mode a
+        request without a token is the user `local` with every role. With a
+        token, the roles are the token's.
+      security: []
+      responses:
+        "200":
+          description: The session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionInfo"
+
   /api/integrations:
     get:
       operationId: listIntegrations
+      x-aif-role: viewer
       summary: Every integration, sorted by name.
       responses:
         "200":
@@ -48,14 +216,22 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/IntegrationList"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
     post:
       operationId: createIntegration
+      x-aif-role: operator
       summary: >
         Creates an integration with version 1 from a DIL document. It is
         created stopped. The document is validated first: one that does not
         pass is refused with 422 and its diagnostics. A runtime can still
         refuse a valid document when it starts (a port in use, a system it
         cannot reach); the integration then reads `failed` with the reason.
+        A document that needs a capability the sandbox cannot grant is still
+        created, so that it can be fixed in a draft; Play refuses it (422,
+        `code: ungrantable`) until a version that can be granted is deployed.
       requestBody:
         required: true
         content:
@@ -71,6 +247,10 @@ paths:
                 $ref: "#/components/schemas/IntegrationDetail"
         "400":
           $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "409":
           description: An integration with that id exists.
           content:
@@ -89,6 +269,7 @@ paths:
       - $ref: "#/components/parameters/IntegrationId"
     get:
       operationId: getIntegration
+      x-aif-role: viewer
       summary: One integration with its flows and runtime instances.
       responses:
         "200":
@@ -97,6 +278,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/IntegrationDetail"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/Problem"
 
@@ -105,10 +290,16 @@ paths:
       - $ref: "#/components/parameters/IntegrationId"
     post:
       operationId: playIntegration
+      x-aif-role: operator
       summary: >
         Sets the desired state to running. Answers at once with the state as
         it is then, usually `starting`; what follows arrives on /api/events.
-        Play on an integration that already runs changes nothing.
+        Play on an integration that already runs changes nothing. Play of an
+        integration whose deployed version needs a capability the sandbox
+        cannot grant is refused with 422 and `code: ungrantable` (a version
+        made by create, or deployed before slice 6; after an upgrade to
+        slice 6 a runtime of such a version is not started again, and its
+        integration reads `failed` with the reason).
       responses:
         "202":
           description: Accepted.
@@ -116,14 +307,21 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/IntegrationSummary"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/Problem"
+        "422":
+          $ref: "#/components/responses/Ungrantable"
 
   /api/integrations/{id}/stop:
     parameters:
       - $ref: "#/components/parameters/IntegrationId"
     post:
       operationId: stopIntegration
+      x-aif-role: operator
       summary: >
         Sets the desired state to stopped. The runtime drains and exits; the
         counts stay. Stop on a stopped integration changes nothing.
@@ -134,6 +332,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/IntegrationSummary"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/Problem"
 
@@ -142,6 +344,7 @@ paths:
       - $ref: "#/components/parameters/IntegrationId"
     post:
       operationId: scaleIntegration
+      x-aif-role: operator
       summary: >
         Sets how many instances of the integration should run. While it runs,
         instances are added or removed now; while it is stopped, the number
@@ -149,7 +352,11 @@ paths:
         `scaling` bounds (400 with `code: out-of-bounds` otherwise); a
         `singleton` integration cannot run more than one (409 with `code:
         singleton`, whose `detail` names the source that makes it one).
-        Scaling to the number it already has changes nothing.
+        Scaling to the number it already has changes no instance. A scale by
+        a person while autoscaling is on turns autoscaling off, also when the
+        number is the one it has, so that the number stays: the answer's
+        `scaling.autoscale` then has `enabled: false` and `disabled`, with
+        `cause: scale` and the user.
       requestBody:
         required: true
         content:
@@ -165,6 +372,10 @@ paths:
                 $ref: "#/components/schemas/IntegrationSummary"
         "400":
           $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/Problem"
         "409":
@@ -179,11 +390,15 @@ paths:
       - $ref: "#/components/parameters/IntegrationId"
     put:
       operationId: setScaling
+      x-aif-role: operator
       summary: >
-        Sets the bounds within which the integration may be scaled. For a
-        `singleton`, `maxReplicas` above 1 is refused (409, `code:
-        singleton`). When the replicas it should run fall outside the new
-        bounds, they are brought within them.
+        Sets the bounds within which the integration may be scaled and, when
+        `autoscale` is given, its autoscaling (all of it; absent, autoscaling
+        stays as it is). For a `singleton`, `maxReplicas` above 1 and
+        `autoscale.enabled: true` are refused (409, `code: singleton`). When
+        the replicas it should run fall outside the new bounds, they are
+        brought within them; that does not turn autoscaling off. Enabling
+        autoscaling clears `autoscale.disabled`.
       requestBody:
         required: true
         content:
@@ -199,6 +414,10 @@ paths:
                 $ref: "#/components/schemas/IntegrationSummary"
         "400":
           $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/Problem"
         "409":
@@ -229,6 +448,7 @@ paths:
           default: 60
     get:
       operationId: getIntegrationStats
+      x-aif-role: viewer
       summary: >
         Per minute, what the integration processed. One bucket for every
         minute of the range, oldest first, also for minutes in which nothing
@@ -242,6 +462,10 @@ paths:
                 $ref: "#/components/schemas/StatsSeries"
         "400":
           $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/Problem"
 
@@ -250,6 +474,7 @@ paths:
       - $ref: "#/components/parameters/IntegrationId"
     get:
       operationId: listVersions
+      x-aif-role: viewer
       summary: Every version of the integration, newest first.
       responses:
         "200":
@@ -258,6 +483,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/VersionList"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/Problem"
 
@@ -267,6 +496,7 @@ paths:
       - $ref: "#/components/parameters/VersionNumber"
     get:
       operationId: getVersion
+      x-aif-role: viewer
       summary: One version with its source and its graph.
       responses:
         "200":
@@ -275,6 +505,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/VersionDetail"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/Problem"
         "503":
@@ -291,6 +525,7 @@ paths:
       - $ref: "#/components/parameters/IntegrationId"
     get:
       operationId: getDraft
+      x-aif-role: viewer
       summary: >
         The draft of the integration. There is at most one; it is kept until
         it is saved as a version or discarded, also across restarts of the
@@ -302,6 +537,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Draft"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           description: >
             The integration does not exist, or has no draft (then with
@@ -318,6 +557,7 @@ paths:
                 $ref: "#/components/schemas/Problem"
     put:
       operationId: putDraft
+      x-aif-role: operator
       summary: >
         Replaces the source of the draft (creating the draft when there is
         none) and validates it. A source that does not pass is still kept as
@@ -338,6 +578,10 @@ paths:
                 $ref: "#/components/schemas/Draft"
         "400":
           $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/Problem"
         "413":
@@ -346,10 +590,15 @@ paths:
           $ref: "#/components/responses/Problem"
     delete:
       operationId: discardDraft
+      x-aif-role: operator
       summary: Discards the draft. Discarding when there is none changes nothing.
       responses:
         "204":
           description: Discarded.
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/Problem"
 
@@ -358,6 +607,7 @@ paths:
       - $ref: "#/components/parameters/IntegrationId"
     post:
       operationId: editDraft
+      x-aif-role: operator
       summary: >
         Applies edits to the draft, in order, and validates the result. When
         there is no draft, one is first made from `baseVersion` (default: the
@@ -383,6 +633,10 @@ paths:
                 $ref: "#/components/schemas/Draft"
         "400":
           $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/Problem"
         "409":
@@ -403,6 +657,7 @@ paths:
       - $ref: "#/components/parameters/IntegrationId"
     post:
       operationId: saveDraft
+      x-aif-role: operator
       summary: >
         Saves the draft as the next version and discards the draft. The
         draft is validated again first. Saving does not deploy.
@@ -419,6 +674,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/VersionDetail"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           description: The integration does not exist, or has no draft.
           content:
@@ -444,6 +703,7 @@ paths:
       - $ref: "#/components/parameters/IntegrationId"
     post:
       operationId: deployVersion
+      x-aif-role: operator
       summary: >
         Makes a version the deployed one. It is validated again first. When
         the integration runs, its instances are replaced as its `scaling`
@@ -454,6 +714,11 @@ paths:
         it again (`rollout.phase: reverted`, with the reason). When it is
         stopped, only the deployed version changes. Deploying the version
         that is deployed changes nothing. Counts are kept across versions.
+        The new version's instances run with exactly the grants of its
+        capabilities; a version that needs a capability the sandbox cannot
+        grant is refused with 422 and `code: ungrantable`, and nothing
+        changes. A deploy that makes the integration a singleton turns its
+        autoscaling off (`scaling.autoscale.disabled.cause: singleton`).
       requestBody:
         required: true
         content:
@@ -469,6 +734,10 @@ paths:
                 $ref: "#/components/schemas/IntegrationSummary"
         "400":
           $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           description: The integration or the version does not exist.
           content:
@@ -476,7 +745,14 @@ paths:
               schema:
                 $ref: "#/components/schemas/Problem"
         "422":
-          $ref: "#/components/responses/Invalid"
+          description: >
+            The version does not pass validation (`code: invalid-document`,
+            with `diagnostics`), or it needs a capability the sandbox cannot
+            grant (`code: ungrantable`, with `capabilities`).
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
         "503":
           $ref: "#/components/responses/Problem"
 
@@ -497,6 +773,7 @@ paths:
           $ref: "#/components/schemas/Revision"
     get:
       operationId: getDiff
+      x-aif-role: viewer
       summary: >
         The difference between two revisions: a line diff of their canonical
         DIL text (so that formatting and comments do not show as changes),
@@ -510,6 +787,10 @@ paths:
                 $ref: "#/components/schemas/Diff"
         "400":
           $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           description: The integration, a version, or the draft does not exist.
           content:
@@ -528,6 +809,7 @@ paths:
       - $ref: "#/components/parameters/IntegrationId"
     get:
       operationId: listNotes
+      x-aif-role: viewer
       summary: Every note of the integration, of the integration itself, its flows and its steps.
       responses:
         "200":
@@ -536,15 +818,25 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/NoteList"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/Problem"
     put:
       operationId: putNote
+      x-aif-role: operator
       summary: >
         Sets the note of a target: the integration (no flow, no step), a flow
         (a flow, no step) or a step (both). A target has at most one note.
         Notes belong to the integration, not to a version: a note on a flow
         or step that a later version does not have stays, and is listed.
+        The note is stored with `author: human` and `by` the caller's name.
+        A person may replace any note, a person's or an agent's. An agent
+        may not: the assistant's, the sentinel's and the MCP endpoint's
+        `set_note` never replaces a note whose `author` is `human`; such a
+        call is a tool error for the agent, and the note stays.
       requestBody:
         required: true
         content:
@@ -560,11 +852,20 @@ paths:
                 $ref: "#/components/schemas/Note"
         "400":
           $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/Problem"
     delete:
       operationId: deleteNote
-      summary: Deletes the note of a target. Deleting a note that does not exist changes nothing.
+      x-aif-role: operator
+      summary: >
+        Deletes the note of a target. Deleting a note that does not exist
+        changes nothing. A person may delete any note; no agent (the
+        assistant, the sentinel, the MCP endpoint) ever deletes a note whose
+        `author` is `human`.
       parameters:
         - name: flow
           in: query
@@ -580,12 +881,17 @@ paths:
           description: Deleted.
         "400":
           $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/Problem"
 
   /api/catalog:
     get:
       operationId: listCatalog
+      x-aif-role: viewer
       summary: >
         Every step the runtimes of this Factory offer, one entry per name and
         kind, sorted by name then kind.
@@ -596,6 +902,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/CatalogList"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "503":
           $ref: "#/components/responses/Problem"
 
@@ -609,6 +919,7 @@ paths:
           type: string
     get:
       operationId: getCatalogEntry
+      x-aif-role: viewer
       summary: A step with every kind it has, each with its options.
       responses:
         "200":
@@ -617,6 +928,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/CatalogEntry"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/Problem"
         "503":
@@ -625,6 +940,7 @@ paths:
   /api/assistant:
     get:
       operationId: getAssistant
+      x-aif-role: viewer
       summary: >
         Whether the assistant can answer, and with which model. It cannot
         when the Factory has no credentials for the model's API; `reason`
@@ -636,11 +952,29 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AssistantStatus"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
 
   /api/chat/sessions:
     get:
       operationId: listChatSessions
-      summary: The conversations, newest first, without their messages. At most 100.
+      x-aif-role: viewer
+      summary: >
+        Conversations, newest first, without their messages. At most 100.
+        With `kind: user` (the default), conversations with people: without
+        `user`, the caller's own; an admin may ask for another user's or for
+        everyone's. With `kind: sentinel`, the sentinel's runs, which every
+        viewer may read; `user` is then ignored.
+      parameters:
+        - name: kind
+          in: query
+          schema:
+            type: string
+            enum: [user, sentinel]
+            default: user
+        - $ref: "#/components/parameters/UserFilter"
       responses:
         "200":
           description: The conversations.
@@ -648,9 +982,14 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ChatSessionList"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
     post:
       operationId: createChatSession
-      summary: Starts a conversation with no messages.
+      x-aif-role: operator
+      summary: Starts a conversation with no messages, owned by the caller.
       responses:
         "201":
           description: Created.
@@ -658,13 +997,21 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ChatSession"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
 
   /api/chat/sessions/{sessionId}:
     parameters:
       - $ref: "#/components/parameters/SessionId"
     get:
       operationId: getChatSession
-      summary: A conversation with every message.
+      x-aif-role: viewer
+      summary: >
+        A conversation with every message. One's own, a sentinel run (any
+        viewer), or, for an admin, anyone's. Another user's conversation is
+        404 to anyone but an admin.
       responses:
         "200":
           description: The conversation.
@@ -672,16 +1019,28 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ChatSessionDetail"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/Problem"
     delete:
       operationId: deleteChatSession
+      x-aif-role: operator
       summary: >
         Deletes a conversation and its messages. Its change requests stay
-        (they are part of the audit), with `sessionId` kept as it was.
+        (they are part of the audit), with `sessionId` kept as it was. Only
+        its owner deletes a conversation; an admin also deletes sentinel
+        runs. An admin asking to delete another user's conversation gets 403
+        `forbidden`; anyone else gets 404.
       responses:
         "204":
           description: Deleted.
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/Problem"
 
@@ -690,13 +1049,19 @@ paths:
       - $ref: "#/components/parameters/SessionId"
     post:
       operationId: sendChatMessage
+      x-aif-role: operator
       summary: >
         Sends a message of the user and answers the assistant's turn as a
         stream of server-sent events (read it with `fetch`, not
         `EventSource`, since this is a POST). The turn runs on the Factory:
         a client that disconnects does not stop it, and what it says is
         kept in the conversation either way. One turn at a time per
-        conversation.
+        conversation. Only the owner writes to a conversation: an admin
+        sending to another user's conversation, or anyone sending to a
+        sentinel run, gets 403 `forbidden`; another user's conversation is
+        404 to anyone but an admin. The assistant's tools act as the owner:
+        a note it writes has `by` the owner's name, and a change it proposes
+        has `requestedBy` `{kind: assistant, user: <the owner>}`.
       description: >
         Events, each with a ChatEvent as data, in this order: one
         `turn.start`; then any number of `text.delta`, `tool.start`,
@@ -719,6 +1084,10 @@ paths:
                 type: string
         "400":
           $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/Problem"
         "409":
@@ -743,6 +1112,7 @@ paths:
   /api/changes:
     get:
       operationId: listChangeRequests
+      x-aif-role: viewer
       summary: Change requests, newest first. At most 200.
       parameters:
         - name: status
@@ -760,12 +1130,17 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ChangeRequestList"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
 
   /api/changes/{changeId}:
     parameters:
       - $ref: "#/components/parameters/ChangeId"
     get:
       operationId: getChangeRequest
+      x-aif-role: viewer
       summary: One change request, with everything a human needs to decide.
       responses:
         "200":
@@ -774,6 +1149,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ChangeRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/Problem"
 
@@ -782,6 +1161,7 @@ paths:
       - $ref: "#/components/parameters/ChangeId"
     post:
       operationId: approveChangeRequest
+      x-aif-role: approver
       summary: >
         Approves a pending change request and executes it. `payloadHash` must
         be the hash of the change as the human saw it: when the change no
@@ -789,7 +1169,12 @@ paths:
         that executing it would do something else than what was shown), the
         approval is refused with 409 and the request becomes `stale`.
         Executing a deploy, play or stop does what the REST call of that
-        name does. The outcome is told to the assistant in its conversation.
+        name does. The outcome is told to the assistant in its conversation
+        (for `requestedBy.kind: mcp` there is none: the client reads the
+        change request). Only an approver decides, and only with a session:
+        a request authenticated by a token gets 403 `forbidden`. An approver
+        may approve a change proposed in their own conversation. The
+        approver is recorded as `decidedBy`.
       requestBody:
         required: true
         content:
@@ -803,6 +1188,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ChangeRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/Problem"
         "409":
@@ -817,7 +1206,18 @@ paths:
       - $ref: "#/components/parameters/ChangeId"
     post:
       operationId: rejectChangeRequest
-      summary: Rejects a pending change request. Nothing is executed. The assistant is told.
+      x-aif-role: operator
+      summary: >
+        Rejects a pending change request. Nothing is executed. The assistant
+        is told, in the conversation that proposed it. An approver may
+        reject any change request. An operator may reject only one proposed
+        in a conversation of their own (`requestedBy.kind: assistant` and
+        `requestedBy.user` is the caller), which withdraws it; any other
+        change request gets 403 `forbidden`, whose `detail` names the role
+        approver. Hence `x-aif-role: operator`, the least role that can
+        reject anything. As for approval, a request authenticated by a token
+        gets 403 `forbidden`. Whoever rejected it is recorded as
+        `decidedBy`.
       requestBody:
         content:
           application/json:
@@ -830,6 +1230,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ChangeRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/Problem"
         "409":
@@ -842,6 +1246,7 @@ paths:
   /api/events:
     get:
       operationId: streamEvents
+      x-aif-role: viewer
       summary: The live state of the fleet, as server-sent events.
       description: >
         A `text/event-stream`. The first event of every connection is
@@ -870,7 +1275,17 @@ paths:
         whenever a conversation is created, deleted (then with `deleted:
         true`), starts or ends a turn, or gets a message, so that a page
         showing it from another tab, or after its turn's stream dropped,
-        knows to read it again.
+        knows to read it again. A stream gets it only for the conversations
+        its user may read: their own and the sentinel's runs, and for an
+        admin every conversation.
+
+        Event `sentinel.updated`: data is a SentinelStatus, whenever a run of
+        the sentinel starts or ends, or its settings change.
+
+
+        The stream is the user's who opened it: it is closed when its
+        session ends (logout, or 12 hours after the sign-in) or its token is
+        deleted or expires, and the reconnect then gets 401.
       responses:
         "200":
           description: The stream.
@@ -878,6 +1293,399 @@ paths:
             text/event-stream:
               schema:
                 type: string
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/tokens:
+    get:
+      operationId: listTokens
+      x-aif-role: viewer
+      summary: >
+        Personal access tokens, without their values, newest first. Without
+        `user`, the caller's own; an admin may ask for another user's or
+        for everyone's. A token is listed until 30 days after it expired,
+        then forgotten.
+      parameters:
+        - $ref: "#/components/parameters/UserFilter"
+      responses:
+        "200":
+          description: The tokens.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenList"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: createToken
+      x-aif-role: viewer
+      summary: >
+        Makes a personal access token of the caller. Its `roles` must be
+        roles the caller has (403 `forbidden`, with `field: roles`,
+        otherwise); they are completed with the roles they include. The
+        answer carries the token's value, once: the Factory keeps only a hash
+        of it and never shows it again. Needs a session (or `open` mode
+        without a token): a request authenticated by a token gets 403
+        `forbidden`, so that a token cannot make tokens that outlive it. A
+        user has at most 50 tokens, expired ones that are still listed
+        included (409 beyond).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateToken"
+      responses:
+        "201":
+          description: Created. The only answer that carries the token's value.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreatedToken"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: The caller has 50 tokens already.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+
+  /api/tokens/{tokenId}:
+    parameters:
+      - $ref: "#/components/parameters/TokenId"
+    delete:
+      operationId: deleteToken
+      x-aif-role: viewer
+      summary: >
+        Deletes a token at once: a request that carries it gets 401 from then
+        on, and a stream on `/api/events` opened with it is closed. One's own
+        token; an admin may delete anyone's. Another user's token is 404 to
+        anyone but an admin. A token may delete itself.
+      responses:
+        "204":
+          description: Deleted.
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/Problem"
+
+  /api/sentinel:
+    get:
+      operationId: getSentinel
+      x-aif-role: viewer
+      summary: >
+        The sentinel: a scheduled run of the assistant that triages the
+        fleet. Whether it is on, how often it runs, when it ran last and
+        will run next, and what its last run did.
+      description: >
+        A run first finds, without the model, the integrations that need a
+        look. Failing: state `failed`. Degraded: state `degraded`. Backed up:
+        in each of the last 5 minutes, the most messages in flight at once
+        per ready instance was above a threshold (twice the autoscale target
+        when autoscaling is on, 100 otherwise). When there are none, the run
+        ends there, with `result: idle`, without a conversation and without
+        calling the model.
+
+        Otherwise the run is a conversation of its own (`kind: sentinel`,
+        owned by no user, readable by every viewer, deleted after 7 days
+        with its messages; its change requests and notes stay). It starts
+        with a `note` message from the Factory that lists what it found,
+        followed by one turn of the assistant, with the conversation's token
+        budget of 200,000 tokens. The sentinel has the `read` tools,
+        `set_note` and the `mutate` tools; no `ui` tool, and no other
+        `draft` tool, so that it never touches a person's draft. Its notes
+        have `author: ai` and `by: sentinel`, and it writes a note only on a
+        target that has none or has one of the sentinel's, never over a
+        person's. Its change requests have `requestedBy.kind: sentinel`, and
+        it does not propose a change of a kind that an integration already
+        has pending. It never approves or rejects anything.
+
+        Without credentials for the model, or when the model's API cannot be
+        reached, a run ends with `result: unavailable` and the integrations
+        it found.
+      responses:
+        "200":
+          description: The sentinel.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SentinelStatus"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    put:
+      operationId: setSentinel
+      x-aif-role: admin
+      summary: >
+        Turns the sentinel on or off and sets how often it runs. Turning it
+        on, or changing the interval, schedules the next run one interval
+        from now; turning it off cancels the next run, not one that is
+        running. Kept across restarts of the Factory. Off by default, every
+        15 minutes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SentinelSettings"
+      responses:
+        "200":
+          description: The sentinel as it is now.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SentinelStatus"
+        "400":
+          $ref: "#/components/responses/Problem"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /api/sentinel/run:
+    post:
+      operationId: runSentinel
+      x-aif-role: operator
+      summary: >
+        Starts a run of the sentinel now, also when it is off; the schedule
+        does not change. Answers at once; the run's end arrives as
+        `sentinel.updated`. When a run is running already, nothing more
+        starts and the answer says `running: true`. Without credentials for
+        the model it is refused with 503 and no run is made.
+      responses:
+        "202":
+          description: Accepted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SentinelStatus"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          description: The assistant cannot answer (no credentials for the model).
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+
+  /auth/login:
+    get:
+      operationId: login
+      x-aif-role: none
+      summary: >
+        Signs a browser in: redirects it to the issuer, for the authorization
+        code flow with PKCE (S256), a `state` and a `nonce`, which the
+        Factory keeps for 10 minutes in a cookie of its own (`aif_login`,
+        HttpOnly, SameSite=Lax). A page navigates here; it does not fetch
+        it. In `open` mode it answers 404.
+      security: []
+      parameters:
+        - name: redirect
+          in: query
+          description: >
+            Where the browser goes after signing in: a path of this app,
+            starting with one `/` (not `//`, no scheme, no host, no
+            backslash), with its query if any. Anything else is ignored, and
+            `/` is used. Default `/`.
+          schema:
+            type: string
+            maxLength: 2000
+            example: /i/orders
+      responses:
+        "302":
+          description: To the issuer's authorization endpoint.
+          headers:
+            Location:
+              schema:
+                type: string
+        "404":
+          $ref: "#/components/responses/Problem"
+
+  /auth/callback:
+    get:
+      operationId: loginCallback
+      x-aif-role: none
+      summary: >
+        Where the issuer sends the browser back (`<public URL>/auth/callback`
+        is the redirect URI to register with it). The Factory exchanges the
+        code, verifies the ID token and its `nonce`, maps its claim to roles,
+        starts a session (`Set-Cookie: aif_session`) and redirects to the
+        path `/auth/login` was given. When the sign-in fails it redirects to
+        `/?authError=<word>` without a session. `denied`: the issuer refused
+        or the user cancelled. `expired`: the sign-in took longer than 10
+        minutes, or its `state` does not match. `failed`: the issuer's
+        answer could not be had or verified. In `open` mode it answers 404.
+      security: []
+      parameters:
+        - name: code
+          in: query
+          schema:
+            type: string
+        - name: state
+          in: query
+          schema:
+            type: string
+        - name: error
+          in: query
+          description: Set by the issuer when it refused.
+          schema:
+            type: string
+      responses:
+        "302":
+          description: >
+            To the path of the sign-in, with a session; or to
+            `/?authError=<word>`, without one.
+          headers:
+            Location:
+              schema:
+                type: string
+            Set-Cookie:
+              description: The session cookie, when the sign-in succeeded.
+              schema:
+                type: string
+        "404":
+          $ref: "#/components/responses/Problem"
+
+  /auth/logout:
+    post:
+      operationId: logout
+      x-aif-role: none
+      summary: >
+        Ends the session: the Factory forgets it, so the cookie no longer
+        counts anywhere, clears the cookie, and closes the session's streams
+        on `/api/events`. It does not sign the user out at the issuer.
+        Without a session (in `open` mode, or with a token) it changes
+        nothing. Always 204.
+      security: []
+      responses:
+        "204":
+          description: Signed out.
+          headers:
+            Set-Cookie:
+              description: Clears `aif_session`.
+              schema:
+                type: string
+
+  /mcp:
+    post:
+      operationId: mcp
+      x-aif-role: viewer
+      summary: >
+        The Factory's MCP endpoint: the assistant's tools, for agents outside
+        the UI. One JSON-RPC message per request, answered as one JSON
+        response.
+      description: >
+        Streamable HTTP, in the stateless revision 2026-07-28, as DIF serves
+        it (DIF's `docs/mcp.md`). Each request is answered on its own,
+        without a session. The request carries its revision and client
+        capabilities in `params._meta`
+        (`io.modelcontextprotocol/protocolVersion`,
+        `io.modelcontextprotocol/clientCapabilities`) and the headers
+        `MCP-Protocol-Version`, `Mcp-Method` and, for `tools/call`,
+        `Mcp-Name`, which must match the body (400 with JSON-RPC error
+        -32020 otherwise; a revision the Factory does not serve, 400 with
+        -32022 and the supported list). `server/discover` describes the
+        server (name `aif`, the Factory's version); a result carries
+        `resultType: complete`. As DIF does, `initialize` of the handshake
+        revisions (2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05) is also
+        answered, without minting a session: an `Mcp-Session-Id` is never
+        sent and one that arrives is ignored.
+
+        The transport: `Content-Type: application/json` (415 otherwise); a
+        batch is refused (400); a notification gets 202 without a body; any
+        other method than POST gets 405 with `Allow: POST`. The token is
+        checked before the body is read (401 with `WWW-Authenticate`). A
+        request with an `Origin` header is refused with 403: no browser
+        origin is allowed, and there are no CORS headers. A body is capped
+        as a REST body is (413 above). At most 8 requests are served at
+        once (503 with `Retry-After: 1` above that). A client that
+        disconnects cancels its call. Not served: SSE responses and the GET
+        stream, sessions, resources, prompts, progress, and OAuth (a client sends
+        the token as a header).
+
+        `tools/list` lists the tools the token's roles allow: the assistant's
+        `read` tools (a viewer), and its `draft` and `mutate` tools (an
+        operator), never its `ui` tools. Each has the name, input schema and
+        description it has for the assistant, a title, DIF's four
+        annotations, and its tier in `_meta` as `aif.dev/tier`. A call
+        answers what the assistant's tool answers, as `structuredContent`
+        and as the same JSON in text; strings from runtimes and documents
+        stay marked `{"untrusted": ...}`. A failing tool is a result with
+        `isError: true` and a message. A tool that does not exist, or that
+        the token's roles do not allow, is the JSON-RPC error -32602
+        `unknown tool: <name>`, the same for both. A `draft` tool acts as
+        the token's user (a note has `author: ai` and `by` the user's name).
+        A `mutate` tool executes nothing: it creates a change request with
+        `requestedBy` `{kind: mcp, user: <the token's user>}` and no
+        `sessionId`, and answers its id; the client follows it with
+        `GET /api/changes/{changeId}` and the same token. Every call is
+        audited with the user and the token's id, never the arguments.
+      security:
+        - bearer: []
+      parameters:
+        - name: MCP-Protocol-Version
+          in: header
+          description: In the stateless revision, `2026-07-28`; absent in the handshake revisions.
+          schema:
+            type: string
+        - name: Mcp-Method
+          in: header
+          description: In the stateless revision, the body's `method`.
+          schema:
+            type: string
+        - name: Mcp-Name
+          in: header
+          description: In the stateless revision, for `tools/call`, the body's `params.name`.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/McpMessage"
+      responses:
+        "200":
+          description: The JSON-RPC response, with a `result` or an `error`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/McpMessage"
+        "202":
+          description: A notification, accepted. No body.
+        "400":
+          description: >
+            The headers do not match the body (-32020), the revision is not
+            served (-32022), or the body is not one JSON-RPC message. A
+            JSON-RPC error response, not a Problem.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/McpMessage"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "413":
+          $ref: "#/components/responses/Problem"
+        "415":
+          $ref: "#/components/responses/Problem"
+        "503":
+          $ref: "#/components/responses/Problem"
 
 components:
   parameters:
@@ -906,6 +1714,49 @@ components:
       schema:
         type: integer
         minimum: 1
+    TokenId:
+      name: tokenId
+      in: path
+      required: true
+      schema:
+        type: string
+    UserFilter:
+      name: user
+      in: query
+      description: >
+        Whose. Absent, the caller's own. A user id, that user's: an admin
+        only, unless it is the caller's own id. `*`, every user's: an admin
+        only. Anyone else asking for another user's, or for everyone's, gets
+        403 `forbidden`. An id no user has gives an empty list.
+      schema:
+        type: string
+        example: "*"
+
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: aif_session
+      description: >
+        The browser's session, set by `/auth/callback`, ended by
+        `/auth/logout`. In `open` mode there is none, and a request without
+        credentials is the user `local` with every role.
+    bearer:
+      type: http
+      scheme: bearer
+      bearerFormat: personal access token
+      description: >
+        A personal access token, from `POST /api/tokens`, as
+        `Authorization: Bearer <token>`. When this header is present, the
+        session cookie is ignored.
+
+  headers:
+    WWW-Authenticate:
+      description: >
+        `Bearer realm="aif"`, with `error="invalid_token"` when the request
+        carried a token that is unknown, expired or deleted.
+      schema:
+        type: string
 
   responses:
     Problem:
@@ -918,6 +1769,37 @@ components:
       description: >
         The document does not pass validation. The Problem carries the
         diagnostics.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    Unauthenticated:
+      description: >
+        No valid session or token (`code: unauthenticated`): in `oidc` mode
+        a request without either, and in both modes a request whose bearer
+        token is unknown, expired or deleted.
+      headers:
+        WWW-Authenticate:
+          $ref: "#/components/headers/WWW-Authenticate"
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    Forbidden:
+      description: >
+        Authenticated, but not allowed (`code: forbidden`). `detail` names
+        the role the operation needs, or the rule that refuses it (only the
+        owner writes to a conversation; a decision or a new token needs a
+        session, not a token). A 403 without a `code` is the guard of slice
+        1, which a client that follows the contract never meets.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    Ungrantable:
+      description: >
+        The version needs a capability the sandbox cannot grant (`code:
+        ungrantable`). `capabilities` lists those, and `detail` names them.
       content:
         application/problem+json:
           schema:
@@ -971,13 +1853,25 @@ components:
             in time (a large document; trying again later may work).
             `singleton`: a 409 because the integration may run only one
             instance. `out-of-bounds`: a 400 because a number of replicas is
-            outside the scaling bounds.
-          enum: [no-draft, stale-base, no-change, invalid-document, workbench-unavailable, workbench-timeout, singleton, out-of-bounds]
+            outside the scaling bounds. `ungrantable`: a 422 because a
+            version needs a capability the sandbox cannot grant (with
+            `capabilities`). `unauthenticated`: every 401, there is no valid
+            session or token. `forbidden`: a 403 because the caller lacks the
+            role the operation needs, or a rule other than a role refuses it;
+            `detail` says which.
+          enum: [no-draft, stale-base, no-change, invalid-document, workbench-unavailable, workbench-timeout, singleton, out-of-bounds, ungrantable, unauthenticated, forbidden]
         diagnostics:
           type: array
           description: Only on a 422 that refuses a document; at most 200.
           items:
             $ref: "#/components/schemas/Diagnostic"
+        capabilities:
+          type: array
+          description: >
+            Only with `code: ungrantable`: the capabilities of the version
+            that the sandbox cannot grant.
+          items:
+            $ref: "#/components/schemas/Capability"
 
     DesiredState:
       type: string
@@ -1184,7 +2078,7 @@ components:
       allOf:
         - $ref: "#/components/schemas/IntegrationSummary"
         - type: object
-          required: [flows, instances, createdAt]
+          required: [flows, instances, createdAt, grants, sandboxed]
           properties:
             flows:
               type: array
@@ -1200,6 +2094,24 @@ components:
             createdAt:
               type: string
               format: date-time
+            grants:
+              type: array
+              description: >
+                What the deployed version's runtimes may touch: the
+                capabilities of its manifest, one per kind and target,
+                without `flow` and `step` (a grant holds for the whole
+                runtime), sorted by kind, then target. Empty when it touches
+                nothing outside its process. During a rollout, the instances
+                of the version being replaced keep that version's grants.
+              items:
+                $ref: "#/components/schemas/Capability"
+            sandboxed:
+              type: boolean
+              enum: [true]
+              description: >
+                Always true: every runtime runs in DIF's sandbox with
+                `grants` and nothing more. A field, so that a client can show
+                it, and a later contract can tell apart a runtime that is not.
 
     IntegrationList:
       type: object
@@ -1519,7 +2431,7 @@ components:
 
     VersionSummary:
       type: object
-      required: [number, createdAt, author, flowCount, sha256, deployed]
+      required: [number, createdAt, author, by, flowCount, sha256, deployed]
       properties:
         number:
           type: integer
@@ -1529,7 +2441,22 @@ components:
           format: date-time
         author:
           type: string
-          description: Who made it. `human` in this slice; later a user or an agent session.
+          description: >
+            What made it. `human`, a person through the API (create, save);
+            `ai`, a tool: the assistant in a conversation, or a client of
+            the MCP endpoint.
+          enum: [human, ai]
+        by:
+          allOf:
+            - $ref: "#/components/schemas/UserRef"
+          description: >
+            On whose behalf it was made, as for notes. For `human`, the user
+            who created or saved it; for `ai`, the owner of the assistant's
+            conversation, or the user of the MCP client's token. Were the
+            sentinel ever to make one (it has no tool that does), it would
+            be `{id: sentinel, name: sentinel}`, as its notes have `by:
+            sentinel`. `local` in `open` mode, and for every version made
+            before slice 6.
         message:
           type: string
           description: What the author said about it, when anything.
@@ -1546,7 +2473,7 @@ components:
       allOf:
         - $ref: "#/components/schemas/VersionSummary"
         - type: object
-          required: [source, canonical, graph]
+          required: [source, canonical, graph, capabilities, ungrantable]
           properties:
             source:
               type: string
@@ -1556,6 +2483,27 @@ components:
               description: The document printed as DIL text by DIF. Diffs compare this.
             graph:
               $ref: "#/components/schemas/Graph"
+            capabilities:
+              type: array
+              description: >
+                The version's manifest, as DIF's validation reports it: per
+                flow and step, what it may touch outside its process. What a
+                deploy grants (deduplicated per kind and target, as
+                `IntegrationDetail.grants`). Derived with the canonical forms
+                and stored; for a version made before slice 6 it is derived
+                when first read, which can answer 503 as the canonical forms
+                can.
+              items:
+                $ref: "#/components/schemas/Capability"
+            ungrantable:
+              type: array
+              description: >
+                Of `capabilities`, those the sandbox cannot grant (a target
+                known only per message); empty when none. When it is not
+                empty, deploy and Play of this version answer 422 with
+                `code: ungrantable`, so a client can say so before either.
+              items:
+                $ref: "#/components/schemas/Capability"
 
     VersionList:
       type: object
@@ -1644,6 +2592,22 @@ components:
           allOf:
             - $ref: "#/components/schemas/Changes"
           description: Against the base version; absent when there is no graph.
+        capabilities:
+          type: array
+          description: >
+            The draft's manifest, as for a version (`VersionDetail.capabilities`).
+            Present when `validation.valid` is true, absent otherwise.
+          items:
+            $ref: "#/components/schemas/Capability"
+        ungrantable:
+          type: array
+          description: >
+            Of `capabilities`, those the sandbox cannot grant; empty when
+            none. Present when `validation.valid` is true, absent otherwise.
+            The draft can still be saved; its version cannot be deployed or
+            played until they are gone.
+          items:
+            $ref: "#/components/schemas/Capability"
         updatedAt:
           type: string
           format: date-time
@@ -1782,7 +2746,7 @@ components:
 
     Note:
       type: object
-      required: [target, markdown, author, updatedAt]
+      required: [target, markdown, author, by, updatedAt]
       properties:
         target:
           $ref: "#/components/schemas/Target"
@@ -1791,7 +2755,18 @@ components:
           description: Markdown as written. A client shows it as text in this slice; it never renders it as HTML without sanitising.
         author:
           type: string
+          description: >
+            `human`, written by a person through the API; `ai`, written by a
+            tool: the assistant in a conversation, a client of the MCP
+            endpoint, or the sentinel.
           enum: [human, ai]
+        by:
+          type: string
+          description: >
+            On whose behalf, for people: the user's name (the owner of the
+            assistant's conversation, the user of the MCP client's token),
+            or `sentinel`. `local` in `open` mode, and for every note
+            written before slice 6. Plain text.
         updatedAt:
           type: string
           format: date-time
@@ -1930,13 +2905,29 @@ components:
 
     ChatSession:
       type: object
-      required: [id, title, createdAt, updatedAt, running, tokensUsed, tokenBudget]
+      required: [id, kind, title, createdAt, updatedAt, running, tokensUsed, tokenBudget]
       properties:
         id:
           type: string
+        kind:
+          type: string
+          description: >
+            `user`: a conversation of its `owner` with the assistant; only
+            the owner writes to it. `sentinel`: a run of the sentinel, owned
+            by no user, readable by every viewer, written to by no one.
+          enum: [user, sentinel]
+        owner:
+          allOf:
+            - $ref: "#/components/schemas/UserRef"
+          description: >
+            Whose conversation it is; absent for a sentinel run.
+            Conversations made before slice 6 belong to `local`.
         title:
           type: string
-          description: The start of the first message of the user, at most 80 characters; empty before it.
+          description: >
+            The start of the first message of the user, at most 80
+            characters; empty before it. For a sentinel run, "Sentinel" and
+            the time it started.
         createdAt:
           type: string
           format: date-time
@@ -2035,7 +3026,8 @@ components:
         A message of the conversation. `user` is what the user sent;
         `assistant` is one turn of the assistant (its text and the tools it
         called); `note` is what the Factory told the conversation by itself,
-        such as the outcome of a change request.
+        such as the outcome of a change request, or, as the first message of
+        a sentinel run, what the sentinel found.
       required: [id, role, createdAt, text]
       properties:
         id:
@@ -2273,7 +3265,7 @@ components:
 
     ChangeRequest:
       type: object
-      required: [id, integration, kind, status, title, payloadHash, review, createdAt]
+      required: [id, integration, kind, status, title, payloadHash, review, requestedBy, createdAt]
       properties:
         id:
           type: string
@@ -2294,7 +3286,10 @@ components:
           description: One line, made by the Factory, such as "Deploy orders v3 (replaces v2)".
         rationale:
           type: string
-          description: Why the assistant proposes it, in its words. Plain text, at most 2000 characters.
+          description: >
+            Why it is proposed, in the words of whoever proposed it (the
+            assistant, the sentinel, or the MCP client). Plain text, at most
+            2000 characters.
         payloadHash:
           type: string
           description: >
@@ -2305,13 +3300,24 @@ components:
           $ref: "#/components/schemas/ChangeReview"
         sessionId:
           type: string
-          description: The conversation that proposed it.
+          description: >
+            The conversation that proposed it: the user's, or the sentinel
+            run's. Absent for `requestedBy.kind: mcp`.
+        requestedBy:
+          $ref: "#/components/schemas/ChangeRequester"
         createdAt:
           type: string
           format: date-time
         decidedAt:
           type: string
           format: date-time
+        decidedBy:
+          allOf:
+            - $ref: "#/components/schemas/UserRef"
+          description: >
+            The approver who approved or rejected it, or whose approval found
+            it `stale`: present on every status but `pending`. `local` for
+            decisions made before slice 6.
         outcome:
           type: string
           description: One line on what happened after the decision. Plain text.
@@ -2351,7 +3357,7 @@ components:
         each fire or poll; `scalable` otherwise. A singleton is replaced on a
         deploy by stopping the old instance before the new one starts; a
         scalable integration is rolled one instance at a time.
-      required: [class, minReplicas, maxReplicas]
+      required: [class, minReplicas, maxReplicas, autoscale]
       properties:
         class:
           type: string
@@ -2367,6 +3373,14 @@ components:
           type: integer
           minimum: 1
           description: Default 1 for a singleton, 5 for a scalable integration.
+        autoscale:
+          $ref: "#/components/schemas/Autoscale"
+        lastAutoscale:
+          allOf:
+            - $ref: "#/components/schemas/AutoscaleStep"
+          description: >
+            The last step the autoscaler took; absent when it never took
+            one. Kept when autoscaling is turned off.
 
     Rollout:
       type: object
@@ -2430,3 +3444,380 @@ components:
           type: integer
           minimum: 1
           maximum: 100
+        autoscale:
+          allOf:
+            - $ref: "#/components/schemas/AutoscaleSettings"
+          description: Optional. When absent, autoscaling stays as it is.
+
+    # ---- Slice 6: users, roles, tokens, the MCP endpoint, autoscaling, the sentinel ----
+
+    Role:
+      type: string
+      description: >
+        What a user may do. Each role includes those before it in this list.
+        `viewer` reads. `operator` changes integrations and talks with the
+        assistant. `approver` decides change requests. `admin` reads other
+        users' conversations, manages other users' tokens, and sets the
+        sentinel's schedule.
+      enum: [viewer, operator, approver, admin]
+
+    Roles:
+      type: array
+      description: >
+        A set of roles, always complete (with every role a listed role
+        includes) and in the order of Role. Empty when there is none.
+      uniqueItems: true
+      items:
+        $ref: "#/components/schemas/Role"
+
+    UserRef:
+      type: object
+      description: A user, as other objects name one.
+      required: [id, name]
+      properties:
+        id:
+          type: string
+          description: >
+            Stable. In `oidc` mode the issuer's `sub` claim; in `open` mode
+            `local`.
+          example: local
+        name:
+          type: string
+          description: >
+            For people. The issuer's `name` claim, else
+            `preferred_username`, else `email`, else the id, as of the
+            user's last sign-in. `local` in `open` mode. Plain text.
+
+    User:
+      allOf:
+        - $ref: "#/components/schemas/UserRef"
+        - type: object
+          properties:
+            email:
+              type: string
+              description: The issuer's `email` claim, when it has one.
+
+    SessionInfo:
+      type: object
+      description: The answer of `GET /api/session`.
+      required: [mode, authenticated, roles]
+      properties:
+        mode:
+          type: string
+          description: >
+            `open`: nobody signs in (loopback only, no issuer). `oidc`: users
+            sign in with the configured OpenID Connect issuer.
+          enum: [open, oidc]
+        authenticated:
+          type: boolean
+          description: >
+            Whether the request is a user's. In `open` mode, true (a request
+            with an invalid token excepted).
+        user:
+          allOf:
+            - $ref: "#/components/schemas/User"
+          description: Absent when not authenticated.
+        roles:
+          allOf:
+            - $ref: "#/components/schemas/Roles"
+          description: >
+            The roles the request has: the session's, or with a token the
+            token's (bounded by its user's). Empty when not authenticated.
+        expiresAt:
+          type: string
+          format: date-time
+          description: >
+            When the session, or the token, ends; absent in `open` mode
+            without a token.
+
+    Token:
+      type: object
+      description: A personal access token, without its value.
+      required: [id, name, user, roles, createdAt, expiresAt]
+      properties:
+        id:
+          type: string
+          description: Names the token in URLs. Not a secret, and not the token.
+        name:
+          type: string
+          description: What its user called it. Plain text.
+        user:
+          $ref: "#/components/schemas/UserRef"
+        roles:
+          $ref: "#/components/schemas/Roles"
+        createdAt:
+          type: string
+          format: date-time
+        expiresAt:
+          type: string
+          format: date-time
+          description: After it, the token gets 401. It may be in the past for a token still listed.
+        lastUsedAt:
+          type: string
+          format: date-time
+          description: When a request last carried it, to the minute; absent when never.
+
+    TokenList:
+      type: object
+      required: [tokens]
+      properties:
+        tokens:
+          type: array
+          items:
+            $ref: "#/components/schemas/Token"
+
+    CreateToken:
+      type: object
+      required: [name, roles, expiresInDays]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        roles:
+          type: array
+          description: >
+            Roles the caller has; the token gets them and every role they
+            include. `[operator]` gives `[viewer, operator]`.
+          minItems: 1
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/Role"
+        expiresInDays:
+          type: integer
+          minimum: 1
+          maximum: 365
+
+    CreatedToken:
+      allOf:
+        - $ref: "#/components/schemas/Token"
+        - type: object
+          required: [token]
+          properties:
+            token:
+              type: string
+              description: >
+                The token's value, shown this once. Opaque: `aif_pat_`
+                followed by at most 64 visible ASCII characters, so that a
+                secret scanner can recognise it. Send it as
+                `Authorization: Bearer <token>`.
+
+    ChangeRequester:
+      type: object
+      description: >
+        Who proposed a change. `assistant`: the assistant, in a conversation
+        of `user`. `sentinel`: a run of the sentinel; no `user`. `mcp`: a
+        client of the MCP endpoint, with a token of `user`. Change requests
+        made before slice 6 read `{kind: assistant, user: local}`.
+      required: [kind]
+      properties:
+        kind:
+          type: string
+          enum: [assistant, sentinel, mcp]
+        user:
+          $ref: "#/components/schemas/UserRef"
+
+    AutoscaleSettings:
+      type: object
+      description: >
+        Autoscaling of a scalable integration, between `minReplicas` and
+        `maxReplicas`, to keep the messages in flight per ready instance
+        near `targetInFlight`. While it is enabled, the integration's state
+        is `running` and no rollout is progressing, the Factory looks every
+        15 seconds at the integration's messages in flight (the mean of its
+        polls over the last 60 seconds) and computes the instances needed:
+        in flight divided by the target, rounded up, within the bounds. When
+        that is more than `replicas.wanted`, it scales up to it at once;
+        when it is fewer, and has been fewer for a whole cooldown, it scales
+        down to it. It takes at most one step per `cooldownSeconds`, counted
+        from the last change of `wanted`, whoever made it. A step sets
+        `wanted` as a scale does, without turning autoscaling off, and is
+        recorded in `lastAutoscale`. A singleton cannot enable it (409 with
+        `code: singleton`).
+      required: [enabled, targetInFlight, cooldownSeconds]
+      properties:
+        enabled:
+          type: boolean
+          description: Default false.
+        targetInFlight:
+          type: integer
+          minimum: 1
+          maximum: 10000
+          description: Messages in flight per ready instance to keep near. Default 10.
+        cooldownSeconds:
+          type: integer
+          minimum: 30
+          maximum: 3600
+          description: The least time between two steps. Default 60.
+
+    Autoscale:
+      allOf:
+        - $ref: "#/components/schemas/AutoscaleSettings"
+        - type: object
+          properties:
+            disabled:
+              allOf:
+                - $ref: "#/components/schemas/AutoscaleDisabled"
+              description: >
+                Present when the Factory turned autoscaling off, rather than
+                a PUT of `/scaling`, until it is enabled again.
+
+    # How a scale by a person says that it turned autoscaling off: a field
+    # of the summary, not a Problem. The scale is accepted, not refused, so a
+    # Problem (an error answer) would misstate it. A flag in the 202 answer
+    # alone would reach only the caller, while every page that follows the
+    # fleet on /api/events must see that autoscaling went off, and why. So
+    # it is part of Scaling, where it stays until autoscaling is enabled
+    # again.
+    AutoscaleDisabled:
+      type: object
+      description: >
+        Why autoscaling is off although nobody set it off. `scale`: a person
+        scaled the integration while it was on (with `POST /scale`, or by
+        approving a change request of kind `scale`), and `by` is that
+        person; the number they chose stays. `singleton`: a deployed version
+        made the integration a singleton.
+      required: [at, cause]
+      properties:
+        at:
+          type: string
+          format: date-time
+        cause:
+          type: string
+          enum: [scale, singleton]
+        by:
+          $ref: "#/components/schemas/UserRef"
+
+    AutoscaleStep:
+      type: object
+      description: A step of the autoscaler.
+      required: [at, from, to, reason]
+      properties:
+        at:
+          type: string
+          format: date-time
+        from:
+          type: integer
+          description: "`replicas.wanted` before the step."
+        to:
+          type: integer
+          description: "`replicas.wanted` after it."
+        reason:
+          type: string
+          description: >
+            One line, made by the Factory, such as "in flight 87 over 3 ready
+            instances, target 10". Plain text.
+
+    SentinelSettings:
+      type: object
+      required: [enabled, intervalMinutes]
+      properties:
+        enabled:
+          type: boolean
+        intervalMinutes:
+          type: integer
+          minimum: 5
+          maximum: 1440
+
+    SentinelStatus:
+      type: object
+      description: The sentinel's settings and what it did last.
+      required: [enabled, intervalMinutes, running]
+      properties:
+        enabled:
+          type: boolean
+          description: Whether it runs on its schedule. Default false.
+        intervalMinutes:
+          type: integer
+          minimum: 5
+          maximum: 1440
+          description: Default 15.
+        running:
+          type: boolean
+          description: Whether a run is running now.
+        lastRunAt:
+          type: string
+          format: date-time
+          description: When the last run started; absent before the first.
+        nextRunAt:
+          type: string
+          format: date-time
+          description: When the next scheduled run starts; absent while it is off.
+        lastOutcome:
+          allOf:
+            - $ref: "#/components/schemas/SentinelOutcome"
+          description: What the last run that ended did; absent before the first.
+        sessionId:
+          type: string
+          description: >
+            The conversation of the latest run that made one (a run that is
+            `idle` or `unavailable` makes none); absent when no run made one,
+            or after it was deleted.
+
+    SentinelOutcome:
+      type: object
+      description: >
+        What a run did. `triaged`: it looked at the integrations it found,
+        with the model. `idle`: it found none, and did not call the model.
+        `unavailable`: it found some, but the assistant cannot answer (no
+        credentials for the model, or its API cannot be reached); `detail`
+        says which. `failed`: the run ended with an error, which `detail`
+        names.
+      required: [result, integrations, notes, changes]
+      properties:
+        result:
+          type: string
+          enum: [triaged, idle, unavailable, failed]
+        detail:
+          type: string
+          description: One line, for `unavailable` and `failed`. Plain text.
+        integrations:
+          type: array
+          description: The integrations it found failing, degraded or backed up.
+          items:
+            $ref: "#/components/schemas/IntegrationId"
+        notes:
+          type: integer
+          description: How many notes it wrote.
+        changes:
+          type: array
+          description: The ids of the change requests it proposed.
+          items:
+            type: string
+
+    McpMessage:
+      type: object
+      description: >
+        One JSON-RPC 2.0 message of MCP: a request (`id`, `method`,
+        `params`), a notification (`method`, `params`, no `id`), or a
+        response (`id` and `result` or `error`). Not modelled further: the
+        methods and their results are MCP's, in the revision 2026-07-28.
+      required: [jsonrpc]
+      properties:
+        jsonrpc:
+          type: string
+          enum: ["2.0"]
+        id:
+          oneOf:
+            - type: string
+            - type: integer
+        method:
+          type: string
+          example: tools/call
+        params:
+          type: object
+          additionalProperties: true
+        result:
+          type: object
+          additionalProperties: true
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: integer
+              example: -32602
+            message:
+              type: string
+            data: {}
+      additionalProperties: true
