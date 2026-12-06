@@ -32,6 +32,8 @@ type problem struct {
 	Field       string       `json:"field,omitempty"`
 	Code        string       `json:"code,omitempty"`
 	Diagnostics []diagnostic `json:"diagnostics,omitempty"`
+	// Capabilities are, with code ungrantable, what cannot be granted.
+	Capabilities []capability `json:"capabilities,omitempty"`
 }
 
 type counters struct {
@@ -78,10 +80,38 @@ type flowSummary struct {
 }
 
 type scaling struct {
-	Class       string `json:"class"`
-	Reason      string `json:"reason,omitempty"`
-	MinReplicas int    `json:"minReplicas"`
-	MaxReplicas int    `json:"maxReplicas"`
+	Class         string         `json:"class"`
+	Reason        string         `json:"reason,omitempty"`
+	MinReplicas   int            `json:"minReplicas"`
+	MaxReplicas   int            `json:"maxReplicas"`
+	Autoscale     autoscale      `json:"autoscale"`
+	LastAutoscale *autoscaleStep `json:"lastAutoscale,omitempty"`
+}
+
+type autoscale struct {
+	Enabled         bool               `json:"enabled"`
+	TargetInFlight  int                `json:"targetInFlight"`
+	CooldownSeconds int                `json:"cooldownSeconds"`
+	Disabled        *autoscaleDisabled `json:"disabled,omitempty"`
+}
+
+type autoscaleDisabled struct {
+	At    utc       `json:"at"`
+	Cause string    `json:"cause"`
+	By    *scaledBy `json:"by,omitempty"`
+}
+
+type autoscaleStep struct {
+	At     utc    `json:"at"`
+	From   int    `json:"from"`
+	To     int    `json:"to"`
+	Reason string `json:"reason"`
+}
+
+// scaledBy is api/openapi.yaml's UserRef, of who turned autoscaling off.
+type scaledBy struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 type rollout struct {
@@ -110,6 +140,8 @@ type integrationDetail struct {
 	Flows     []flowSummary `json:"flows"`
 	Instances []instance    `json:"instances"`
 	CreatedAt utc           `json:"createdAt"`
+	Grants    []capability  `json:"grants"`
+	Sandboxed bool          `json:"sandboxed"`
 }
 
 type integrationList struct {
@@ -174,7 +206,27 @@ func summaryView(s fleet.Summary) integrationSummary {
 }
 
 func scalingView(s fleet.Scaling) scaling {
-	return scaling{Class: s.Class, Reason: s.Reason, MinReplicas: s.Min, MaxReplicas: s.Max}
+	a := s.Autoscale
+	out := scaling{Class: s.Class, Reason: s.Reason, MinReplicas: s.Min, MaxReplicas: s.Max,
+		Autoscale: autoscale{Enabled: a.Enabled, TargetInFlight: a.TargetInFlight, CooldownSeconds: a.CooldownSeconds}}
+	// A review made before slice 6 kept no autoscaling: the defaults.
+	if out.Autoscale.TargetInFlight == 0 {
+		out.Autoscale.TargetInFlight = store.DefaultTargetInFlight
+	}
+	if out.Autoscale.CooldownSeconds == 0 {
+		out.Autoscale.CooldownSeconds = store.DefaultCooldownSeconds
+	}
+	if a.DisabledCause != "" {
+		d := &autoscaleDisabled{At: utc(a.DisabledAt), Cause: a.DisabledCause}
+		if a.DisabledBy.ID != "" {
+			d.By = &scaledBy{ID: a.DisabledBy.ID, Name: a.DisabledBy.Name}
+		}
+		out.Autoscale.Disabled = d
+	}
+	if !a.Last.At.IsZero() {
+		out.LastAutoscale = &autoscaleStep{At: utc(a.Last.At), From: a.Last.From, To: a.Last.To, Reason: a.Last.Reason}
+	}
+	return out
 }
 
 func rolloutView(r fleet.Rollout) *rollout {
@@ -201,6 +253,12 @@ func detailView(d fleet.Detail) integrationDetail {
 		Flows:              make([]flowSummary, 0, len(d.Flows)),
 		Instances:          make([]instance, 0, len(d.Instances)),
 		CreatedAt:          utc(d.CreatedAt),
+		Grants:             make([]capability, 0, len(d.Grants)),
+		// Every runtime runs in DIF's sandbox with its grants.
+		Sandboxed: true,
+	}
+	for _, g := range d.Grants {
+		out.Grants = append(out.Grants, capability{Kind: g.Kind, Target: g.Target})
 	}
 	for _, f := range d.Flows {
 		fl := flowSummary{

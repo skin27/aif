@@ -79,6 +79,7 @@ func (s *Service) deriveNow(ctx context.Context, id string, v *store.Version, co
 	if err := s.cfg.Store.SetDerived(ctx, id, v.Number, a.derived); err != nil {
 		return store.Derived{}, nil, err
 	}
+	s.cfg.Fleet.SetCapabilities(id, v.Number, a.derived.Capabilities)
 	v.Derived = &a.derived
 	v.IsDerived, v.Parsed, v.FlowCount = true, a.derived.Parsed, a.derived.FlowCount
 	return a.derived, a.graph, nil
@@ -131,10 +132,17 @@ func (s *Service) Prime(ctx context.Context) error {
 			if _, _, err := s.derive(ctx, k.id, &v); err != nil {
 				s.log.Warn("scaling class of a version not kept", "integration", k.id, "version", k.version, "error", err)
 			}
+			// Nor its manifest, which grants its runtimes what they may
+			// touch: a version of before slice 6 that runs needs it now.
+			if _, err := s.manifest(ctx, k.id, &v); err != nil {
+				s.log.Warn("manifest of a version not derived; it runs granted nothing until it is, which is tried again", "integration", k.id, "version", k.version, "error", err)
+				s.retryLater(k.id, k.version)
+			}
 			continue
 		}
 		if _, _, err := s.deriveNow(ctx, k.id, &v, counted[k]); err != nil {
-			s.log.Warn("version not derived, it will be when it is needed", "integration", k.id, "version", k.version, "error", err)
+			s.log.Warn("version not derived, it is tried again", "integration", k.id, "version", k.version, "error", err)
+			s.retryLater(k.id, k.version)
 		}
 	}
 	return nil
@@ -200,12 +208,20 @@ func (s *Service) Version(ctx context.Context, id string, number int) (Version, 
 	if err != nil {
 		return Version{}, err
 	}
+	// A version of before slice 6 has its manifest derived now, which can
+	// fail as deriving its canonical forms can.
+	caps, err := s.manifest(ctx, id, &v)
+	if err != nil {
+		return Version{}, err
+	}
 	out := versionOf(v.VersionHead, d.Version)
 	out.FlowCount = derived.FlowCount
 	out.Source, out.Canonical, out.Graph = v.Source, derived.CanonicalText, g
 	if out.Graph == nil {
 		out.Graph = &dil.Graph{Flows: []dil.Flow{}, Links: []dil.FlowLink{}}
 	}
+	out.Capabilities = designCaps(caps)
+	out.Ungrantable = Ungrantable(out.Capabilities)
 	return out, nil
 }
 
@@ -277,6 +293,15 @@ func (s *Service) DeployIf(ctx context.Context, id string, number int, expect *f
 	}
 	// The fleet counts by the entry flows of what it runs.
 	if _, _, err := s.derive(ctx, id, &v); err != nil {
+		return fleet.Summary{}, err
+	}
+	// Its runtimes are granted its manifest; what cannot be granted is not
+	// deployed.
+	caps, err := s.manifest(ctx, id, &v)
+	if err != nil {
+		return fleet.Summary{}, err
+	}
+	if err := refuseUngrantable(id, number, caps); err != nil {
 		return fleet.Summary{}, err
 	}
 	return s.cfg.Fleet.DeployIf(ctx, id, number, expect)

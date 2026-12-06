@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -51,7 +52,17 @@ func TestRolloutDemo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	broken := string(source) + "\nflow api {\n  rest(method: \"post\", path: \"/orders\", address: \"127.0.0.1:0\") as in\n    -> log as done\n}\n"
+	// The listener names its port, one that is free now: port 0, any free
+	// one, is no target the sandbox can grant (DIF refuses a grant of it).
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	broken := string(source) + "\nflow api {\n  rest(method: \"post\", path: \"/orders\", address: \"" + addr + "\") as in\n    -> log as done\n}\n"
 	var d draft
 	f.do(http.MethodPut, "/api/integrations/orders/draft", map[string]any{"source": broken}, http.StatusOK, &d)
 	if !d.Validation.Valid {

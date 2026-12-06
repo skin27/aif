@@ -658,7 +658,9 @@ func (s *Service) Approve(ctx context.Context, id, hash string) (Change, error) 
 	case KindScale:
 		// What a scale assumes is the replicas and the desired state.
 		scaleExpect := fleet.Expect{Desired: expect.Desired, Replicas: row.AssumedReplicas}
-		_, err = s.cfg.Fleet.ScaleIf(ctx, c.Integration, c.Replicas, scaleExpect)
+		// The approver scales: when autoscaling was on, they turned it off.
+		u := auth.Actor(ctx)
+		_, err = s.cfg.Fleet.ScaleIf(fleet.WithActor(ctx, fleet.Actor{ID: u.ID, Name: u.Name}), c.Integration, c.Replicas, scaleExpect)
 		outcome = fmt.Sprintf("Scaled %s from %d to %d instances.", c.Integration, row.AssumedReplicas, c.Replicas)
 	default:
 		err = fmt.Errorf("no kind %q", c.Kind)

@@ -28,6 +28,11 @@ type Derived struct {
 	// class was kept). ScalingReason says, for a singleton, why.
 	Scaling       string
 	ScalingReason string
+	// Capabilities is the manifest of the document, as DIF's validation
+	// reports it, when HasCapabilities: a version derived before slice 6
+	// has none known, and a draft that is not valid has none.
+	Capabilities    []Capability
+	HasCapabilities bool
 }
 
 // The scaling classes of a version.

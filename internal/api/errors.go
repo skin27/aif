@@ -16,7 +16,29 @@ const (
 	codeWorkbenchTimeout     = "workbench-timeout"
 	codeSingleton            = "singleton"
 	codeOutOfBounds          = "out-of-bounds"
+	codeUngrantable          = "ungrantable"
 )
+
+// ungrantable answers 422 with code ungrantable when err is a version that
+// needs what DIF's sandbox cannot grant, with those capabilities, and
+// reports whether it did.
+func (s *server) ungrantable(w http.ResponseWriter, err error) bool {
+	var u *fleet.UngrantableError
+	if !errors.As(err, &u) {
+		return false
+	}
+	caps := make([]capability, 0, len(u.Capabilities))
+	for _, c := range u.Capabilities {
+		caps = append(caps, capability{Flow: c.Flow, Step: c.Step, Kind: c.Kind, Target: c.Target})
+	}
+	s.writeJSON(w, http.StatusUnprocessableEntity, "application/problem+json", problem{
+		Title:  "The version needs a capability the sandbox cannot grant",
+		Status: http.StatusUnprocessableEntity, Code: codeUngrantable, Capabilities: caps,
+		Detail: "version " + strconv.Itoa(u.Version) + " needs " + fleet.UngrantableText(u.Capabilities) +
+			"; deploy a version that names its targets",
+	})
+	return true
+}
 
 // problemWith answers with a Problem whose title is not the status text, or
 // that carries a code or diagnostics.
@@ -52,6 +74,9 @@ func (s *server) designError(w http.ResponseWriter, r *http.Request, err error) 
 		conflict *design.ConflictError
 		refused  *design.RefusedError
 	)
+	if s.ungrantable(w, err) {
+		return
+	}
 	switch {
 	case errors.As(err, &missing):
 		s.problemWith(w, http.StatusNotFound, "", missing.What, missing.Code, nil)

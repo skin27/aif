@@ -3,6 +3,7 @@ package fleet
 import (
 	"time"
 
+	"github.com/skin27/aif/internal/orchestrator"
 	"github.com/skin27/aif/internal/store"
 )
 
@@ -117,6 +118,29 @@ type Scaling struct {
 	Reason string // for a singleton, the flow and step that make it one
 	Min    int
 	Max    int
+	// Autoscale is the autoscaling of the integration.
+	Autoscale Autoscale
+}
+
+// Autoscale is the autoscaling of an integration; see Autoscale and
+// lastAutoscale in api/openapi.yaml. It is comparable. A zero DisabledAt
+// says the Factory did not turn it off, a zero Last.At that the autoscaler
+// never took a step.
+type Autoscale struct {
+	Enabled         bool
+	TargetInFlight  int
+	CooldownSeconds int
+	DisabledAt      time.Time
+	DisabledCause   string // store.AutoscaleOffScale or store.AutoscaleOffSingleton
+	DisabledBy      Actor  // for AutoscaleOffScale
+	Last            AutoscaleStep
+}
+
+// AutoscaleStep is a step of the autoscaler.
+type AutoscaleStep struct {
+	At       time.Time
+	From, To int
+	Reason   string
 }
 
 // The phases of a Rollout.
@@ -170,6 +194,10 @@ type Detail struct {
 	Flows     []Flow     // sorted by id
 	Instances []Instance // sorted by id
 	CreatedAt time.Time
+	// Grants are what the deployed version's runtimes are granted in DIF's
+	// sandbox, sorted by kind, then target; empty when they touch nothing
+	// outside their process, or the version's manifest is not known yet.
+	Grants []orchestrator.Grant
 }
 
 // Sink receives every change of a summary, in the order the changes happen.

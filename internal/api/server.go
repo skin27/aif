@@ -29,7 +29,9 @@ type Fleet interface {
 	Stop(ctx context.Context, id string) (fleet.Summary, error)
 	Stats(ctx context.Context, id, flow string, minutes int) ([]store.Bucket, error)
 	Scale(ctx context.Context, id string, replicas int) (fleet.Summary, error)
-	SetBounds(ctx context.Context, id string, minReplicas, maxReplicas int) (fleet.Summary, error)
+	// ConfigureScaling sets the scaling bounds and, when not nil, the
+	// autoscaling of an integration.
+	ConfigureScaling(ctx context.Context, id string, minReplicas, maxReplicas int, autoscale *fleet.AutoscaleSettings) (fleet.Summary, error)
 }
 
 // Design is what the routes need of the Design mode: everything on DIL
@@ -62,6 +64,8 @@ type Config struct {
 	// routes answer that the assistant is not available.
 	Assistant Assistant
 	Changes   Changes
+	// Sentinel serves /api/sentinel; without it those routes answer 503.
+	Sentinel Sentinel
 	// UI serves every path that is not under /api/, /auth/ or /mcp.
 	UI http.Handler
 	// Auth authenticates requests and keeps sessions and tokens; nil is
@@ -207,6 +211,7 @@ func NewHandler(cfg Config) (http.Handler, error) {
 			}))
 		}
 	}
+	s.sentinelRoutes(api)
 	api.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		s.problem(w, http.StatusNotFound, "the API has no such route")
 	})

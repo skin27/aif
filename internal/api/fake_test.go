@@ -74,6 +74,20 @@ func (f *fakeFleet) SetBounds(_ context.Context, id string, minReplicas, maxRepl
 	return d.Summary, nil
 }
 
+func (f *fakeFleet) ConfigureScaling(ctx context.Context, id string, minReplicas, maxReplicas int, a *fleet.AutoscaleSettings) (fleet.Summary, error) {
+	s, err := f.SetBounds(ctx, id, minReplicas, maxReplicas)
+	if err != nil || a == nil {
+		return s, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.scaled = append(f.scaled, fmt.Sprintf("%s autoscale=%v/%d/%d", id, a.Enabled, a.TargetInFlight, a.CooldownSeconds))
+	d := f.details[id]
+	d.Scaling.Autoscale.Enabled, d.Scaling.Autoscale.TargetInFlight, d.Scaling.Autoscale.CooldownSeconds = a.Enabled, a.TargetInFlight, a.CooldownSeconds
+	f.details[id] = d
+	return d.Summary, nil
+}
+
 func newFakeFleet(details ...fleet.Detail) *fakeFleet {
 	f := &fakeFleet{details: make(map[string]fleet.Detail)}
 	for _, d := range details {

@@ -73,6 +73,9 @@ type Service struct {
 	reg    *registry
 	deps   *deps
 	prompt string // the fingerprint of the system prompt and tools
+	// user is how a turn of a conversation with a person runs, sentinel
+	// how a run of the sentinel does.
+	user, sentinel *profile
 
 	ctx    context.Context // the Factory's lifetime: turns run on it
 	cancel context.CancelFunc
@@ -117,12 +120,19 @@ func New(cfg Config) (*Service, error) {
 		return nil, err
 	}
 	h.Write(specs)
+	prompt := hex.EncodeToString(h.Sum(nil))[:16]
+	sentinel, err := newSentinelProfile(cfg)
+	if err != nil {
+		return nil, err
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Service{
 		cfg: cfg, log: cfg.Logger.With("component", "assistant"), reg: reg,
-		deps:   &deps{fleet: cfg.Fleet, design: cfg.Design, runtimes: cfg.Runtimes, changes: cfg.Changes},
-		prompt: hex.EncodeToString(h.Sum(nil))[:16],
-		ctx:    ctx, cancel: cancel, running: make(map[string]*Turn),
+		deps:     &deps{fleet: cfg.Fleet, design: cfg.Design, runtimes: cfg.Runtimes, changes: cfg.Changes, proposals: &proposals{}},
+		prompt:   prompt,
+		user:     &profile{reg: reg, system: systemPrompt, prompt: prompt, budget: cfg.Budget},
+		sentinel: sentinel,
+		ctx:      ctx, cancel: cancel, running: make(map[string]*Turn),
 	}, nil
 }
 
@@ -183,10 +193,14 @@ func (s *Service) sessionOf(sess store.Session) Session {
 	_, running := s.running[sess.ID]
 	s.mu.Unlock()
 	kind, owner := ownerOf(sess)
-	return Session{
+	out := Session{
 		ID: sess.ID, Title: sess.Title, CreatedAt: sess.CreatedAt, UpdatedAt: sess.UpdatedAt,
 		Running: running, TokensUsed: sess.TokensUsed, TokenBudget: s.cfg.Budget, Kind: kind, Owner: owner,
 	}
+	if kind == store.SessionSentinel {
+		out.TokenBudget = s.sentinel.budget
+	}
+	return out
 }
 
 // Sessions returns the conversations, newest first.
@@ -309,6 +323,10 @@ func (s *Service) Send(ctx context.Context, sessionID, text string, page *Contex
 	if err != nil {
 		return nil, err
 	}
+	if sess.Kind == store.SessionSentinel {
+		// Written to by no one.
+		return nil, ErrSentinelRun
+	}
 	s.mu.Lock()
 	switch {
 	case s.closed:
@@ -344,7 +362,7 @@ func (s *Service) Send(ctx context.Context, sessionID, text string, page *Contex
 	s.SessionChanged(ctx, sessionID)
 	go func() {
 		defer release(true)
-		s.run(t, sess, history)
+		s.run(t, sess, history, s.user)
 	}()
 	return t, nil
 }
@@ -382,12 +400,15 @@ func (s *Service) history(ctx context.Context, sessionID string) ([]Message, err
 }
 
 // entry is a transcript entry of a message.
-func (s *Service) entry(m Message) (store.TranscriptEntry, error) {
+func (s *Service) entry(m Message) (store.TranscriptEntry, error) { return s.entryUnder(m, s.prompt) }
+
+// entryUnder is a transcript entry of a message made under a prompt.
+func (s *Service) entryUnder(m Message, prompt string) (store.TranscriptEntry, error) {
 	raw, err := json.Marshal(m.Content)
 	if err != nil {
 		return store.TranscriptEntry{}, err
 	}
-	return store.TranscriptEntry{Role: m.Role, Content: string(raw), Prompt: s.prompt, CreatedAt: s.now()}, nil
+	return store.TranscriptEntry{Role: m.Role, Content: string(raw), Prompt: prompt, CreatedAt: s.now()}, nil
 }
 
 // closer is the message that ends a turn the model did not end, so that the
@@ -501,9 +522,10 @@ func errorResult(toolUseID string, te *toolError) Block {
 
 // run runs a turn until the model ends it, or it hits a limit, and stores
 // what it produced.
-func (s *Service) run(t *Turn, sess store.Session, history []Message) {
+func (s *Service) run(t *Turn, sess store.Session, history []Message, p *profile) {
 	// The tools act as the owner of the conversation: a note it writes is
-	// by the owner, a change it proposes is proposed for the owner.
+	// by the owner, a change it proposes is proposed for the owner; in a
+	// run of the sentinel, as the sentinel.
 	ctx := auth.WithActor(s.ctx, actorOf(sess))
 	log := s.log.With("session", sess.ID, "message", t.MessageID)
 	t.emit(Event{Kind: EventTurnStart, At: s.now(), MessageID: t.MessageID})
@@ -521,7 +543,7 @@ func (s *Service) run(t *Turn, sess store.Session, history []Message) {
 	persist := func(spent int64, msgs ...Message) bool {
 		entries := make([]store.TranscriptEntry, 0, len(msgs))
 		for _, m := range msgs {
-			e, err := s.entry(m)
+			e, err := s.entryUnder(m, p.prompt)
 			if err != nil {
 				log.Error("transcript entry not encoded", "error", err)
 				return false
@@ -539,7 +561,7 @@ func (s *Service) run(t *Turn, sess store.Session, history []Message) {
 	}
 
 	for {
-		if tokens >= s.cfg.Budget {
+		if tokens >= p.budget {
 			stop = StopBudget
 			break
 		}
@@ -549,7 +571,7 @@ func (s *Service) run(t *Turn, sess store.Session, history []Message) {
 		}
 		before := text.Len()
 		started := false
-		resp, err := s.cfg.Model.Stream(ctx, Request{System: systemPrompt, Tools: s.reg.specs, Messages: history}, func(delta string) {
+		resp, err := s.cfg.Model.Stream(ctx, Request{System: p.system, Tools: p.reg.specs, Messages: history}, func(delta string) {
 			if delta == "" {
 				return
 			}
@@ -605,7 +627,7 @@ func (s *Service) run(t *Turn, sess store.Session, history []Message) {
 		if limitHit {
 			run = uses[:s.cfg.MaxToolCalls-executed]
 		}
-		budgetHit := tokens >= s.cfg.Budget
+		budgetHit := tokens >= p.budget
 		switch {
 		case budgetHit:
 			run = nil
@@ -620,7 +642,7 @@ func (s *Service) run(t *Turn, sess store.Session, history []Message) {
 			}
 			run = nil
 		}
-		turnCalls := s.runTools(ctx, t, sess.ID, run, results)
+		turnCalls := s.runTools(ctx, t, sess.ID, run, results, p)
 		calls = append(calls, turnCalls...)
 		executed += len(run)
 		for i := range uses {
@@ -691,12 +713,12 @@ func (s *Service) invalidate(err error) {
 
 // runTools runs the tool calls at once and puts their results in results, in
 // the order of the calls. It returns the calls as people see them.
-func (s *Service) runTools(ctx context.Context, t *Turn, sessionID string, uses []Block, results []Block) []ToolCall {
+func (s *Service) runTools(ctx context.Context, t *Turn, sessionID string, uses []Block, results []Block, p *profile) []ToolCall {
 	calls := make([]ToolCall, len(uses))
 	var wg sync.WaitGroup
 	for i, u := range uses {
 		wg.Go(func() {
-			calls[i], results[i] = s.runTool(ctx, t, sessionID, u)
+			calls[i], results[i] = s.runTool(ctx, t, sessionID, u, p)
 		})
 	}
 	wg.Wait()
@@ -704,8 +726,8 @@ func (s *Service) runTools(ctx context.Context, t *Turn, sessionID string, uses 
 }
 
 // runTool runs one tool call, with its events and its audit line.
-func (s *Service) runTool(ctx context.Context, t *Turn, sessionID string, u Block) (ToolCall, Block) {
-	tl := s.reg.byName[u.Name]
+func (s *Service) runTool(ctx context.Context, t *Turn, sessionID string, u Block, p *profile) (ToolCall, Block) {
+	tl := p.reg.byName[u.Name]
 	tc := ToolCall{ID: u.ID, Name: u.Name, Tier: TierRead, Summary: "Calling " + u.Name}
 	if tl != nil {
 		tc.Tier = tl.tier
@@ -714,7 +736,7 @@ func (s *Service) runTool(ctx context.Context, t *Turn, sessionID string, u Bloc
 	t.emit(Event{Kind: EventToolStart, At: s.now(), Tool: &start})
 	began := time.Now()
 
-	c := &call{session: sessionID, toolUse: u.ID, input: u.Input, deps: s.deps}
+	c := &call{session: sessionID, toolUse: u.ID, input: u.Input, deps: s.deps, sentinel: p.sentinel}
 	var answer any
 	var err error
 	var result Block

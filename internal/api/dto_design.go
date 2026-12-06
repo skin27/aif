@@ -86,9 +86,11 @@ type versionSummary struct {
 
 type versionDetail struct {
 	versionSummary
-	Source    string `json:"source"`
-	Canonical string `json:"canonical"`
-	Graph     graph  `json:"graph"`
+	Source       string       `json:"source"`
+	Canonical    string       `json:"canonical"`
+	Graph        graph        `json:"graph"`
+	Capabilities []capability `json:"capabilities"`
+	Ungrantable  []capability `json:"ungrantable"`
 }
 
 type versionList struct {
@@ -122,6 +124,9 @@ type draft struct {
 	Graph       *graph     `json:"graph,omitempty"`
 	Changes     *changes   `json:"changes,omitempty"`
 	UpdatedAt   utc        `json:"updatedAt"`
+	// Present, empty or not, when the draft is valid; absent otherwise.
+	Capabilities *[]capability `json:"capabilities,omitempty"`
+	Ungrantable  *[]capability `json:"ungrantable,omitempty"`
 }
 
 type putDraft struct {
@@ -305,11 +310,16 @@ func versionSummaryView(v design.Version) versionSummary {
 }
 
 func versionDetailView(v design.Version) versionDetail {
-	return versionDetail{versionSummary: versionSummaryView(v), Source: v.Source, Canonical: v.Canonical, Graph: graphView(v.Graph)}
+	return versionDetail{versionSummary: versionSummaryView(v), Source: v.Source, Canonical: v.Canonical, Graph: graphView(v.Graph),
+		Capabilities: capabilityViews(v.Capabilities), Ungrantable: capabilityViews(v.Ungrantable)}
 }
 
 func draftView(d design.Draft) draft {
 	out := draft{BaseVersion: d.BaseVersion, Source: d.Source, Validation: validationView(d.Validation), Changes: changesView(d.Changes), UpdatedAt: utc(d.UpdatedAt)}
+	if d.Validation.Valid {
+		caps, ungrantable := capabilityViews(d.Capabilities), capabilityViews(d.Ungrantable)
+		out.Capabilities, out.Ungrantable = &caps, &ungrantable
+	}
 	if d.Graph != nil {
 		g := graphView(d.Graph)
 		out.Graph = &g

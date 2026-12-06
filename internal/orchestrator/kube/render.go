@@ -35,7 +35,18 @@ const (
 	// SpecHashAnnotation on a Deployment is the hash of what the Factory
 	// applied last, so that the same spec is not applied again.
 	SpecHashAnnotation = "aif.dev/spec-hash"
+	// GrantsAnnotation on a pod template is the hash of the permissions
+	// its version's Secret grants (see GrantsHash): pods are replaced when
+	// they change, as the Secret they mount is immutable.
+	GrantsAnnotation = "aif.dev/grants"
 )
+
+// GrantsHash is the hash of the permissions grants render to.
+func GrantsHash(grants []orchestrator.Grant) string {
+	raw, _ := json.Marshal(orchestrator.Permissions(grants)) // a map of strings always marshals
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:8])
+}
 
 // What a runtime pod is made of.
 const (
@@ -56,6 +67,14 @@ const (
 	// The user of DIF's image.
 	runtimeUser = 65532
 )
+
+// runArgs are the arguments of the runtime: its configuration, in DIF's
+// sandbox. --sandbox denies whatever service.json does not grant, also when
+// a configuration has no permissions (a Secret made before the sandbox).
+var runArgs = []string{"run", "--config", configDir + "/service.json", sandboxFlag}
+
+// sandboxFlag is the flag that runs DIF in its sandbox.
+const sandboxFlag = "--sandbox"
 
 // dataLimit bounds the emptyDir at /data: the runtime's working directory,
 // where its history and channel journal go.
@@ -83,11 +102,14 @@ func selector(id string) map[string]string {
 	return map[string]string{LabelIntegration: id, LabelManagedBy: ManagedBy}
 }
 
-// serviceConfig is the runtime's service.json.
+// serviceConfig is the runtime's service.json. Permissions are the grants
+// of DIF's sandbox: exactly the capabilities of the version, never absent
+// (an empty map grants nothing).
 type serviceConfig struct {
-	Files           []string `json:"files"`
-	MonitorAddress  string   `json:"monitorAddress"`
-	ShutdownTimeout string   `json:"shutdownTimeout"`
+	Files           []string            `json:"files"`
+	MonitorAddress  string              `json:"monitorAddress"`
+	ShutdownTimeout string              `json:"shutdownTimeout"`
+	Permissions     map[string][]string `json:"permissions"`
 }
 
 // documentName is the file name of a version's document: its extension
@@ -95,13 +117,15 @@ type serviceConfig struct {
 func documentName(source string) string { return "integration" + orchestrator.Extension(source) }
 
 // RenderSecret renders the immutable Secret of a version: its document and
-// the runtime's service.json.
+// the runtime's service.json, which grants the runtime the version's
+// capabilities in DIF's sandbox and nothing more.
 func RenderSecret(namespace string, spec orchestrator.Spec) (*corev1.Secret, error) {
 	doc := documentName(spec.Source)
 	config, err := json.MarshalIndent(serviceConfig{
 		Files:           []string{configDir + "/" + doc},
 		MonitorAddress:  "0.0.0.0:" + strconv.Itoa(MonitorPort),
 		ShutdownTimeout: shutdownTimeout,
+		Permissions:     orchestrator.Permissions(spec.Grants),
 	}, "", "  ")
 	if err != nil {
 		return nil, fmt.Errorf("render service.json: %w", err)
@@ -148,7 +172,7 @@ func RenderDeployment(namespace, image string, spec orchestrator.Spec) (*appsv1a
 		WithName(containerName).
 		WithImage(image).
 		WithImagePullPolicy(corev1.PullIfNotPresent).
-		WithArgs("run", "--config", configDir+"/service.json").
+		WithArgs(runArgs...).
 		WithPorts(corev1ac.ContainerPort().WithName("monitor").WithContainerPort(MonitorPort).WithProtocol(corev1.ProtocolTCP)).
 		WithStartupProbe(probe("/startupz", 2, 20)).
 		WithReadinessProbe(probe("/readyz", 2, 0)).
@@ -188,6 +212,7 @@ func RenderDeployment(namespace, image string, spec orchestrator.Spec) (*appsv1a
 			WithStrategy(strategy).
 			WithTemplate(corev1ac.PodTemplateSpec().
 				WithLabels(labels(id, version)).
+				WithAnnotations(map[string]string{GrantsAnnotation: GrantsHash(spec.Grants)}).
 				WithSpec(pod)))
 	raw, err := json.Marshal(d)
 	if err != nil {

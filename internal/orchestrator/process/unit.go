@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,7 +39,8 @@ type unit struct {
 type child struct {
 	cmd        *exec.Cmd
 	version    int
-	path       string // the document it runs
+	grants     []orchestrator.Grant // what it was granted
+	path       string               // the document it runs
 	url        string
 	startedAt  time.Time
 	readySince time.Time     // zero until the runtime said it is ready
@@ -136,7 +138,7 @@ func (u *unit) run(ctx context.Context) {
 		spec := u.wanted()
 		run := spec.Replicas > 0 && ctx.Err() == nil
 		switch {
-		case cur != nil && (!run || spec.Version != cur.version):
+		case cur != nil && (!run || spec.Version != cur.version || !slices.Equal(spec.Grants, cur.grants)):
 			u.set(u.instance(cur.version, orchestrator.PhaseStopping, cur, max(starts-1, 0), ""))
 			u.stop(cur)
 			cur = nil
@@ -215,6 +217,13 @@ func (u *unit) start(spec orchestrator.Spec) (*child, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The runtime runs in DIF's sandbox, granted exactly the version's
+	// capabilities: its service.json carries them as permissions, and
+	// --sandbox denies everything else, also should the file lose them.
+	config, err := writeConfig(u.dir, spec.Version, path, spec.Grants)
+	if err != nil {
+		return nil, err
+	}
 	work := filepath.Join(u.dir, "work")
 	if err := os.MkdirAll(work, 0o750); err != nil {
 		return nil, fmt.Errorf("create working directory: %w", err)
@@ -227,7 +236,8 @@ func (u *unit) start(spec orchestrator.Spec) (*child, error) {
 
 	u.sink.beginRun()
 	cmd := exec.Command(cfg.DifBin, "run",
-		"--file", path,
+		"--config", config,
+		"--sandbox",
 		"--monitor-address", addr,
 		"--log-format", "json",
 		"--shutdown-timeout", cfg.StopTimeout.String())
@@ -244,6 +254,7 @@ func (u *unit) start(spec orchestrator.Spec) (*child, error) {
 	c := &child{
 		cmd:       cmd,
 		version:   spec.Version,
+		grants:    slices.Clone(spec.Grants),
 		path:      path,
 		url:       "http://" + addr,
 		startedAt: cfg.Now().UTC(),

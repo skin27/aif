@@ -60,6 +60,9 @@ type Changes interface {
 	// ByToolUse returns the change request a tool call made, or an error
 	// that wraps store.ErrNotFound.
 	ByToolUse(ctx context.Context, sessionID, toolUseID string) (changes.Change, error)
+	// List returns change requests of a status and an integration, newest
+	// first.
+	List(ctx context.Context, status, integration string) ([]changes.Change, error)
 }
 
 // tool is one tool of the assistant.
@@ -78,6 +81,8 @@ type call struct {
 	toolUse string // the id of the tool call
 	input   json.RawMessage
 	deps    *deps
+	// sentinel says that the sentinel calls, in a run of its own.
+	sentinel bool
 
 	// requester is who a mutate tool proposes for; zero in a conversation,
 	// where it is the assistant for the user the context acts for.
@@ -98,10 +103,11 @@ func (c *call) decode(v any) error {
 
 // deps is what the tools call.
 type deps struct {
-	fleet    Fleet
-	design   Design
-	runtimes Runtimes
-	changes  Changes
+	fleet     Fleet
+	design    Design
+	runtimes  Runtimes
+	changes   Changes
+	proposals *proposals // the sentinel's, per integration
 }
 
 // untrusted is text from outside the Factory: a runtime, a document, a note

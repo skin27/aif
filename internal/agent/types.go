@@ -147,6 +147,9 @@ var (
 	ErrBudget = errors.New("the conversation used its token budget")
 	// ErrStopping: the Factory is stopping.
 	ErrStopping = errors.New("the Factory is stopping")
+	// ErrSentinelRun: the conversation is a run of the sentinel, which no
+	// one writes to.
+	ErrSentinelRun = errors.New("a run of the sentinel is written to by no one")
 )
 
 // UnavailableError says that the assistant cannot answer, and why.

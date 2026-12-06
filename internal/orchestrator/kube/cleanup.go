@@ -112,5 +112,12 @@ func (o *Orchestrator) cleanup(ctx context.Context, id string) error {
 		o.mu.Unlock()
 		o.log.Info("secret of an old version deleted", "integration", id, "secret", s.name)
 	}
+	// The ports of a version no pod runs any more are closed.
+	o.mu.Lock()
+	_, applied := o.applied[id]
+	o.mu.Unlock()
+	if applied {
+		return o.ensureEgress(ctx, id)
+	}
 	return nil
 }

@@ -23,6 +23,7 @@ type entry struct {
 	totals    map[flowKey]*store.FlowTotal // every flow ever reported, of every version
 	entries   map[int]counting             // how a version counts, once that is decided
 	scaling   map[int]class                // the scaling class of a version, once it is known
+	caps      map[int]manifest             // the manifest of a version, once it is known
 	instances map[string]*instance         // by instance id
 	rollout   Rollout                      // the last rollout; To is 0 when there is none
 	// restartBase holds, by restartKey, the restarts an instance of the
@@ -43,6 +44,9 @@ type entry struct {
 	unapplied    bool    // the orchestrator did not take the desired state; tried again
 	applyError   string  // why the last apply failed, as logged; "" after a success
 	summary      Summary // as last published
+	// auto is the autoscaling of the integration and what the autoscaler
+	// needs to decide (see autoscale.go).
+	auto autoState
 }
 
 // instance is one run of a runtime instance: what the orchestrator says of
@@ -62,7 +66,9 @@ func newEntry(in store.Integration) *entry {
 		totals:    make(map[flowKey]*store.FlowTotal),
 		entries:   make(map[int]counting),
 		scaling:   make(map[int]class),
+		caps:      make(map[int]manifest),
 		instances: make(map[string]*instance),
+		auto:      autoState{settings: store.DefaultAutoscale()},
 		rollout:   rolloutOf(in.Rollout),
 		// A rollout that progressed when the Factory stopped is judged anew.
 		resumed:     in.Rollout != nil && in.Rollout.Phase == store.RolloutProgressing,
@@ -170,6 +176,7 @@ func (f *Fleet) summarize(e *entry, now time.Time) Summary {
 		HasDraft:      e.in.HasDraft,
 	}
 	s.Scaling = e.scalingOf(e.in.Version)
+	s.Scaling.Autoscale = e.auto.view()
 	s.Replicas = e.replicas()
 	s.Rollout = e.rollout
 	if s.Rollout.Active() {
@@ -276,6 +283,10 @@ func (f *Fleet) detail(e *entry, now time.Time) Detail {
 		Flows:     make([]Flow, 0, len(e.totals)),
 		Instances: f.instanceViews(e, now),
 		CreatedAt: e.in.CreatedAt,
+		Grants:    []orchestrator.Grant{},
+	}
+	if m, ok := e.manifestOf(e.in.Version); ok {
+		d.Grants = slices.Clone(m.grants)
 	}
 	instances := e.sortedInstances()
 	for k := range e.totals {

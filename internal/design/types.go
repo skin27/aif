@@ -46,6 +46,10 @@ type Version struct {
 	Source    string
 	Canonical string
 	Graph     *dil.Graph
+	// Capabilities is the version's manifest, per flow and step, and
+	// Ungrantable those of it the sandbox cannot grant.
+	Capabilities []Capability
+	Ungrantable  []Capability
 }
 
 // Draft is the draft of an integration.
@@ -56,6 +60,10 @@ type Draft struct {
 	Graph       *dil.Graph   // nil when the source does not parse
 	Changes     *dil.Changes // against the base version; nil when there is no graph
 	UpdatedAt   time.Time
+	// Capabilities is the draft's manifest and Ungrantable those of it the
+	// sandbox cannot grant; both nil when the draft is not valid.
+	Capabilities []Capability
+	Ungrantable  []Capability
 }
 
 // Diff is the difference between two revisions.

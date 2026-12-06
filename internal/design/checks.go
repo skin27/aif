@@ -48,9 +48,13 @@ func (s *Service) Check(ctx context.Context, source string) (Validation, []Capab
 		if len(caps) == maxCapabilities {
 			break
 		}
+		if c.Undeclared || c.Kind == "" {
+			// As the store keeps it: see storeCaps.
+			c.Kind, c.Target, c.Dynamic, c.Undeclared = "*", "*", false, true
+		}
 		caps = append(caps, Capability{
 			Flow: runtime.Truncate(c.Flow, maxFieldRunes), Step: runtime.Truncate(c.Step, maxFieldRunes),
-			Kind: runtime.Truncate(c.Kind, maxFieldRunes), Target: runtime.Truncate(c.Target, maxMessageRunes),
+			Kind: runtime.Truncate(c.Kind, maxFieldRunes), Target: runtime.Truncate(c.Target, maxMessageRunes), Dynamic: c.Dynamic, Undeclared: c.Undeclared,
 		})
 	}
 	return validationOf(v, true, s.now()), caps, nil

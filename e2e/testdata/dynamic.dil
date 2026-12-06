@@ -1,0 +1,10 @@
+# Dynamic: an HTTPS call whose host comes from a header, so that DIF knows
+# its target only per message (${header.host}:443). The sandbox cannot
+# grant that on its own terms: the Factory refuses to run it.
+
+flow dynamic {
+  timer:dynamic(period: 60000) as tick
+    -> setheader(name: "host", language: "constant", value: "api.example.com") as pick
+    -> "https://${header.host}/rates"(httpMethod: "GET") as fetch
+    -> log as done
+}

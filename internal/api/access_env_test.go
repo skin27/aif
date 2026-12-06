@@ -16,6 +16,7 @@ import (
 	"github.com/skin27/aif/internal/auth"
 	"github.com/skin27/aif/internal/auth/authtest"
 	"github.com/skin27/aif/internal/mcpserver"
+	"github.com/skin27/aif/internal/sentinel"
 	"github.com/skin27/aif/internal/webui"
 )
 
@@ -84,8 +85,19 @@ func newAccessEnv(t *testing.T) *accessEnv {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = closeUI() })
+	sen, err := sentinel.New(context.Background(), sentinel.Config{Store: rig.DB, Fleet: rig.Fleet, Assistant: rig.Agent, Publisher: hub, Logger: discard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := sen.Close(closeCtx); err != nil {
+			t.Error(err)
+		}
+	})
 	h, err = NewHandler(Config{
-		Fleet: rig.Fleet, Design: rig.Design, Hub: hub, Assistant: rig.Agent, Changes: rig.Changes, UI: ui, Auth: a, MCP: mcp,
+		Fleet: rig.Fleet, Design: rig.Design, Hub: hub, Assistant: rig.Agent, Changes: rig.Changes, Sentinel: sen, UI: ui, Auth: a, MCP: mcp,
 		Version: "test", Logger: discard, PingInterval: 50 * time.Millisecond,
 	})
 	if err != nil {

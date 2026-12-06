@@ -32,7 +32,10 @@ rules:
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["get", "list", "create", "delete"]
-  # One NetworkPolicy per integration: its monitor port from the Factory only.
+  # Two NetworkPolicies per integration: aif-<id>, its monitor port from the
+  # Factory only; and aif-<id>-egress, from its pods to the cluster's DNS and
+  # to the ports of its net.connect grants only. Updated when the versions
+  # that run change, deleted with the integration.
   - apiGroups: ["networking.k8s.io"]
     resources: ["networkpolicies"]
     verbs: ["get", "list", "create", "update", "delete"]
