@@ -22,11 +22,13 @@ You need:
   test. The images are built inside Docker; they need network access to
   Docker Hub, gcr.io, the npm registry and the Go module proxy.
 
-Then, from the repository root:
+Then, from the repository root. Windows PowerShell's default execution
+policy refuses to run scripts, so run them through `-ExecutionPolicy Bypass`
+(which applies to that one run only):
 
 ```powershell
-scripts\cluster-up.ps1      # cluster, images, Factory; forwards http://127.0.0.1:18080
-scripts\cluster-seed.ps1    # the three demo integrations, running
+powershell -ExecutionPolicy Bypass -File scripts\cluster-up.ps1     # cluster, images, Factory; forwards http://127.0.0.1:18080
+powershell -ExecutionPolicy Bypass -File scripts\cluster-seed.ps1   # the three demo integrations, running
 start http://127.0.0.1:18080
 ```
 
@@ -39,6 +41,11 @@ The first `cluster-up` takes several minutes (images and nodes); later runs
 rebuild the images and roll the Factory onto them. To remove everything:
 `scripts/cluster-down` (the cluster, its volumes and every integration in
 it; the images stay in Docker).
+
+The scripts name the context `kind-aif` in every kubectl call, and so do the
+commands below. Note that `kind create cluster` also makes `kind-aif` your
+current kubectl context, and `kind delete cluster` removes it, leaving no
+current context.
 
 ### The acceptance test
 
@@ -71,16 +78,16 @@ restarting forward of `cluster-up`, since it deletes the pod a plain
 | `../Dockerfile` | `aif:dev`: the web UI built with Node, the Factory built as a static Go binary, in distroless static as UID 65532, the UI at `/app/web`. Entrypoint `aif serve`; the manifest gives the options. |
 | `dif/Dockerfile` | `dif:dev`, the DIF runtime, built from the DIF checkout as context. DIF's own Dockerfile does not build at its commit 7a8e705 (the comment in the file says why); this is it with that fixed. `AIF_DIF_DOCKERFILE=../dif/Dockerfile` selects DIF's own once it builds. |
 | `kind/cluster.yaml` | The cluster `aif`: one control plane, two workers, so that the pods of a scaled integration can land on different nodes. |
-| `k8s/` | The Factory, applied with `kubectl apply -k deploy/k8s`. |
+| `k8s/` | The Factory, applied with `kubectl --context kind-aif apply -k deploy/k8s`. |
 | `k8s/namespace.yaml` | The namespace `aif`, with Pod Security Admission at `restricted`: the Factory's pod and every runtime pod must run as non-root, without privilege escalation, with all capabilities dropped. |
-| `k8s/rbac.yaml` | The ServiceAccount `aif-factory` and its Role, in the namespace only: Deployments, pods (read; delete for the acceptance test), the pod proxy, Secrets, NetworkPolicies, events. |
+| `k8s/rbac.yaml` | The ServiceAccount `aif-factory` and its Role, in the namespace only: Deployments, pods (read only), the pod proxy, Secrets, NetworkPolicies, events. |
 | `k8s/pvc.yaml` | 1 GiB for the Factory's SQLite database at `/data`. |
-| `k8s/factory.yaml` | The Factory's Deployment: one replica, `Recreate`; the container `aif` (the kubernetes orchestrator, the runtime image `dif:dev`, the workbench at `http://127.0.0.1:8090/mcp`) and the container `workbench` (DIF, sandboxed, MCP on loopback). Both read the token from the Secret `aif-workbench-token`. |
-| `k8s/service.yaml` | The ClusterIP Service `aif-factory`, port 8080. |
-| `k8s/networkpolicy.yaml` | Ingress to the Factory's pod on 8080 only. The comment says what it covers: the workbench is on loopback anyway. |
+| `k8s/factory.yaml` | The Factory's Deployment: one replica, `Recreate`; the container `aif` (the kubernetes orchestrator, the runtime image `dif:dev`, the workbench at `http://127.0.0.1:8090/mcp`) and the container `workbench` (DIF, sandboxed, MCP on loopback, and without the ServiceAccount's token: an empty directory covers its mount path). Both read the MCP token from the Secret `aif-workbench-token`. |
+| `k8s/service.yaml` | The ClusterIP Service `aif-factory`, port 8080: what the port-forward goes to. |
+| `k8s/networkpolicy.yaml` | No ingress to the Factory's pod from any pod: its API has no authentication yet. A port-forward and the kubelet's probes are not pod traffic and still reach it. |
 | `seed/` | Two of the three demo integrations; the third is `examples/orders.dil`. |
 | `../scripts/cluster-up` | Creates the cluster, builds and loads both images, makes the workbench token, applies `k8s/`, waits for the Factory, starts the forward. |
-| `../scripts/cluster-forward` | The forward to `127.0.0.1:18080`, which starts `kubectl port-forward` again whenever the Factory's pod is replaced. `cluster-up` runs it in the background and keeps its process id in `aif-cluster-forward.pid` in the temporary directory; its log is next to it. |
+| `../scripts/cluster-forward` | The forward to `127.0.0.1:18080`, which starts `kubectl port-forward` again whenever the Factory's pod is replaced. `cluster-up` runs it in the background and keeps its process id in `aif-cluster-forward.pid` in the temporary directory; the forward removes that file when it ends, and the scripts stop a process only when its command line names the forward. Its log is next to it, kept under 1 MiB (the one before is `.1`). |
 | `../scripts/cluster-seed` | Creates and plays the demo integrations through the API. |
 | `../scripts/cluster-down` | Stops the forward, deletes the cluster. |
 | `../e2e/cluster/` | The acceptance test (build tag `cluster`). |
@@ -100,28 +107,32 @@ and finds it again by its labels (`aif.dev/managed-by: aif`).
 
 ## Living with it
 
-- **Logs:** `kubectl -n aif logs deploy/aif-factory -c aif` (or `-c
-  workbench`); a runtime: `kubectl -n aif logs deploy/aif-<id>`. Why a pod
-  does not start: `kubectl -n aif get events --sort-by=.lastTimestamp`.
+- **Logs:** `kubectl --context kind-aif -n aif logs deploy/aif-factory -c
+  aif` (or `-c workbench`); a runtime: `kubectl --context kind-aif -n aif
+  logs deploy/aif-<id>`. Why a pod does not start: `kubectl --context
+  kind-aif -n aif get events --sort-by=.lastTimestamp`.
 - **A new DIF:** `cluster-up` rebuilds and loads `dif:dev`, but runtime pods
   that run keep the image they started with (the tag does not change) until
-  they are replaced: by a deploy, a scale up, or `kubectl -n aif rollout
-  restart deploy/aif-<id>`. The workbench is in the Factory's pod and is
-  restarted with it.
-- **The workbench token** is made once and kept. To change it: `kubectl -n
-  aif delete secret aif-workbench-token`, then `cluster-up` again.
+  they are replaced: by a deploy, a scale up, or `kubectl --context kind-aif
+  -n aif rollout restart deploy/aif-<id>`. The workbench is in the Factory's
+  pod and is restarted with it.
+- **The workbench token** is made once and kept. To change it: `kubectl
+  --context kind-aif -n aif delete secret aif-workbench-token`, then
+  `cluster-up` again.
 - **The assistant** needs credentials for the Claude API. Without them it
   says it is unavailable and the rest works. To give them, make a Secret
-  (`kubectl -n aif create secret generic aif-anthropic --from-file=api-key=<file>`)
-  and uncomment `ANTHROPIC_API_KEY` in `k8s/factory.yaml`.
+  (`kubectl --context kind-aif -n aif create secret generic aif-anthropic
+  --from-file=api-key=<file>`) and uncomment `ANTHROPIC_API_KEY` in
+  `k8s/factory.yaml`.
 - **The forward** stops by itself when the cluster is deleted. Another port:
   `cluster-up -Port 18081` (PowerShell) or `AIF_PORT=18081` (sh).
 
 ## Known limits
 
 - **No Ingress and no TLS.** The Factory is reached through a port-forward
-  only. Its API has no authentication: any pod in the cluster that reaches
-  the Service can use it.
+  only. Its API has no authentication, so its NetworkPolicy admits no pod
+  at all; where policies are not enforced (an older kind), any pod in the
+  cluster that reaches the Service can use it.
 - **No inbound Services for integrations yet.** A listener in an integration
   (`https`, `rest`, `as2`, ...) is reachable only through a port-forward to
   one of its pods.
