@@ -61,7 +61,7 @@ function Send-Api([string]$Method, [string]$Path, $Body) {
 
 try {
     if (-not (Test-Health $Url)) {
-        throw "The Factory does not answer at $Url. Run scripts\cluster-up.ps1 first, or give -Url."
+        throw "The Factory does not answer at $Url. Run scripts\cluster-up.ps1 first (powershell -ExecutionPolicy Bypass -File scripts\cluster-up.ps1), or give -Url."
     }
     foreach ($seed in $seeds) {
         $id = $seed.Id

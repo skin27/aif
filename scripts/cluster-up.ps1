@@ -136,7 +136,8 @@ try {
     }
     Write-Host ''
     Write-Host "AIF is at $url"
-    Write-Host 'Seed the demo integrations with scripts\cluster-seed.ps1; remove it all with scripts\cluster-down.ps1.'
+    Write-Host 'Seed the demo integrations:  powershell -ExecutionPolicy Bypass -File scripts\cluster-seed.ps1'
+    Write-Host 'Remove it all:               powershell -ExecutionPolicy Bypass -File scripts\cluster-down.ps1'
 } catch {
     Write-Host "cluster-up: $($_.Exception.Message)" -ForegroundColor Red
     exit 1

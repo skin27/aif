@@ -44,14 +44,31 @@ cluster_exists() {
 	kind get clusters 2>/dev/null | grep -qx "$CLUSTER_NAME"
 }
 
+# command_line prints the command line of a running process, or nothing.
+command_line() {
+	ps -o args= -p "$1" 2>/dev/null ||
+		tr '\0' ' ' 2>/dev/null <"/proc/$1/cmdline" ||
+		true
+}
+
 # stop_forward stops the port-forward that cluster-up started, if it runs.
-# The forward stops its kubectl when it is told to stop.
+# The forward stops its kubectl when it is told to stop. The PID file can
+# outlive its process (a crash, a reboot) and process ids are reused, so a
+# process is stopped only when its command line names the forward's script;
+# otherwise the file is stale and only removed.
 stop_forward() {
 	if [ -f "$FORWARD_PID_FILE" ]; then
 		old=$(cat "$FORWARD_PID_FILE")
 		case $old in
 		'' | *[!0-9]*) ;;
-		*) kill "$old" 2>/dev/null || true ;;
+		*)
+			args=$(command_line "$old")
+			case $args in
+			*cluster-forward.sh*) kill "$old" 2>/dev/null || true ;;
+			'') ;;
+			*) echo "The PID file $FORWARD_PID_FILE names process $old, which is not the forward; it is left running." ;;
+			esac
+			;;
 		esac
 		rm -f "$FORWARD_PID_FILE"
 	fi

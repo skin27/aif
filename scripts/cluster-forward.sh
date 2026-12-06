@@ -8,7 +8,9 @@
 # forward breaks. This loop starts kubectl again whenever it exits, or when
 # the Factory stops answering through it for three checks in a row. It ends
 # by itself when the kind cluster is gone, and stops its kubectl when it is
-# stopped. It logs to aif-cluster-forward.log in the temporary directory.
+# stopped. When it ends it removes its PID file, if the file still names it.
+# It logs to aif-cluster-forward.log in the temporary directory, kept under
+# 1 MiB: a larger log becomes aif-cluster-forward.log.1.
 #
 # Usage: cluster-forward.sh [port]   (default 18080)
 set -u
@@ -17,9 +19,26 @@ set -u
 port=${1:-18080}
 url="http://127.0.0.1:$port"
 pf=
-trap '[ -n "$pf" ] && kill "$pf" 2>/dev/null; exit 0' INT TERM HUP
+
+# remove_own_pid_file removes the PID file when it still names this process,
+# so that no stale file is left to name a process that reuses the id.
+remove_own_pid_file() {
+	if [ -f "$FORWARD_PID_FILE" ] && [ "$(cat "$FORWARD_PID_FILE" 2>/dev/null)" = "$$" ]; then
+		rm -f "$FORWARD_PID_FILE"
+	fi
+}
+trap '[ -n "$pf" ] && kill "$pf" 2>/dev/null; remove_own_pid_file; exit 0' INT TERM HUP
+trap 'remove_own_pid_file' EXIT
+
+# rotate moves a log of more than 1 MiB to .1, replacing the one before.
+rotate() {
+	if [ -f "$FORWARD_LOG_FILE" ] && [ "$(wc -c <"$FORWARD_LOG_FILE")" -gt 1048576 ]; then
+		mv -f "$FORWARD_LOG_FILE" "$FORWARD_LOG_FILE.1"
+	fi
+}
 
 log() {
+	rotate
 	printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >>"$FORWARD_LOG_FILE"
 }
 

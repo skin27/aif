@@ -20,43 +20,67 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
 
+# Write-ForwardLog appends a line to the log, which is kept under 1 MiB: a
+# larger one becomes .1, replacing the one before.
 function Write-ForwardLog([string]$Line) {
     try {
+        $log = Get-Item $ForwardLogFile -ErrorAction SilentlyContinue
+        if ($log -and $log.Length -gt 1MB) {
+            Move-Item -Force $ForwardLogFile "$ForwardLogFile.1"
+        }
         Add-Content -Path $ForwardLogFile -Value "$(Get-Date -Format o) $Line"
     } catch {
         # A log line is not worth stopping the forward for.
     }
 }
 
+# Remove-OwnPidFile removes the PID file when it still names this process,
+# so that no stale file is left to name a process that reuses the id.
+function Remove-OwnPidFile {
+    try {
+        if ((Test-Path $ForwardPidFile) -and "$(Get-Content -Raw $ForwardPidFile)".Trim() -eq "$PID") {
+            Remove-Item -Force $ForwardPidFile
+        }
+    } catch {
+        # Stop-Forward removes a stale file too.
+    }
+}
+
 $url = "http://127.0.0.1:$Port"
 $kubectl = (Get-Command kubectl).Source
-while (Test-ClusterExists) {
-    Write-ForwardLog "forwarding svc/aif-factory to $url"
-    $arguments = @('--context', $KubeContext, '-n', $Namespace, 'port-forward', 'svc/aif-factory', "$($Port):8080", '--address', '127.0.0.1')
-    $redirect = @{
-        RedirectStandardOutput = "$ForwardLogFile.kubectl.out"
-        RedirectStandardError  = "$ForwardLogFile.kubectl.err"
-    }
-    if ($env:OS -eq 'Windows_NT') {
-        $kc = Start-Process -FilePath $kubectl -ArgumentList $arguments -WindowStyle Hidden -PassThru @redirect
-    } else {
-        $kc = Start-Process -FilePath $kubectl -ArgumentList $arguments -PassThru @redirect
-    }
-    $failures = 0
-    Start-Sleep -Seconds 2
-    while (-not $kc.HasExited) {
-        if (Test-Health $url) {
-            $failures = 0
+try {
+    while (Test-ClusterExists) {
+        Write-ForwardLog "forwarding svc/aif-factory to $url"
+        $arguments = @('--context', $KubeContext, '-n', $Namespace, 'port-forward', 'svc/aif-factory', "$($Port):8080", '--address', '127.0.0.1')
+        $redirect = @{
+            RedirectStandardOutput = "$ForwardLogFile.kubectl.out"
+            RedirectStandardError  = "$ForwardLogFile.kubectl.err"
+        }
+        if ($env:OS -eq 'Windows_NT') {
+            $kc = Start-Process -FilePath $kubectl -ArgumentList $arguments -WindowStyle Hidden -PassThru @redirect
         } else {
-            $failures++
+            $kc = Start-Process -FilePath $kubectl -ArgumentList $arguments -PassThru @redirect
         }
-        if ($failures -ge 3) {
-            Write-ForwardLog 'the Factory does not answer through the forward; starting it again'
-            Stop-Process -Id $kc.Id -Force -ErrorAction SilentlyContinue
-            break
-        }
+        $failures = 0
         Start-Sleep -Seconds 2
+        while (-not $kc.HasExited) {
+            if (Test-Health $url) {
+                $failures = 0
+            } else {
+                $failures++
+            }
+            if ($failures -ge 3) {
+                Write-ForwardLog 'the Factory does not answer through the forward; starting it again'
+                Stop-Process -Id $kc.Id -Force -ErrorAction SilentlyContinue
+                break
+            }
+            Start-Sleep -Seconds 2
+        }
+        Start-Sleep -Seconds 1
     }
-    Start-Sleep -Seconds 1
+    Write-ForwardLog "the kind cluster '$ClusterName' is gone; the forward ends"
+} finally {
+    # Not reached when the process is killed; Stop-Forward removes the file
+    # then.
+    Remove-OwnPidFile
 }
-Write-ForwardLog "the kind cluster '$ClusterName' is gone; the forward ends"

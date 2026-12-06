@@ -85,18 +85,39 @@ function Test-ClusterExists {
     return (Get-NativeOutput { kind get clusters }) -contains $script:ClusterName
 }
 
+# Get-CommandLine returns the command line of a running process, or '' when
+# there is no such process or it cannot be read.
+function Get-CommandLine([int]$Id) {
+    if ($env:OS -eq 'Windows_NT') {
+        $p = Get-CimInstance Win32_Process -Filter "ProcessId=$Id" -ErrorAction SilentlyContinue
+        if ($p -and $p.CommandLine) { return [string]$p.CommandLine }
+        return ''
+    }
+    $p = Get-Process -Id $Id -ErrorAction SilentlyContinue
+    if ($p -and $p.CommandLine) { return [string]$p.CommandLine }
+    return ''
+}
+
 # Stop-Forward stops the port-forward that cluster-up started, if it runs,
-# with the kubectl it started (the whole process tree).
+# with the kubectl it started (the whole process tree). The PID file can
+# outlive its process (a crash, a reboot), and Windows reuses process ids, so
+# a process is stopped only when its command line names the forward's script;
+# otherwise the file is stale and only removed.
 function Stop-Forward {
     if (-not (Test-Path $script:ForwardPidFile)) {
         return
     }
-    $old = (Get-Content -Raw $script:ForwardPidFile).Trim()
-    if ($old -match '^\d+$' -and (Get-Process -Id ([int]$old) -ErrorAction SilentlyContinue)) {
-        if ($env:OS -eq 'Windows_NT') {
-            Test-Native { taskkill /PID $old /T /F } | Out-Null
-        } else {
-            Stop-Process -Id ([int]$old) -Force -ErrorAction SilentlyContinue
+    $old = "$(Get-Content -Raw $script:ForwardPidFile)".Trim()
+    if ($old -match '^\d+$') {
+        $commandLine = Get-CommandLine ([int]$old)
+        if ($commandLine -like '*cluster-forward.ps1*') {
+            if ($env:OS -eq 'Windows_NT') {
+                Test-Native { taskkill /PID $old /T /F } | Out-Null
+            } else {
+                Stop-Process -Id ([int]$old) -Force -ErrorAction SilentlyContinue
+            }
+        } elseif ($commandLine) {
+            Write-Host "The PID file $script:ForwardPidFile names process $old, which is not the forward; it is left running."
         }
     }
     Remove-Item $script:ForwardPidFile -Force -ErrorAction SilentlyContinue
