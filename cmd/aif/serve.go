@@ -13,7 +13,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/skin27/aif/internal/agent"
+	"github.com/skin27/aif/internal/agent/claude"
 	"github.com/skin27/aif/internal/api"
+	"github.com/skin27/aif/internal/changes"
 	"github.com/skin27/aif/internal/design"
 	"github.com/skin27/aif/internal/fleet"
 	"github.com/skin27/aif/internal/orchestrator/process"
@@ -32,7 +35,28 @@ const (
 	// workbenchStartTimeout is how long the workbench may take to serve
 	// before the Factory gives up starting.
 	workbenchStartTimeout = 60 * time.Second
+	// assistantShutdownTimeout is how long running turns get to end.
+	assistantShutdownTimeout = 3 * time.Second
 )
+
+// testModel, when set (by scripted.go, in a binary built with the tag
+// aifscripted), makes the assistant's model of a script instead of the
+// Claude API. A normal build has no way to set it.
+var testModel func(opts options) (agent.Model, error)
+
+// newModel returns the assistant's model and what says whether it can
+// answer: the Claude API, or a script in a test build.
+func newModel(opts options) (agent.Model, agent.Checker, error) {
+	if testModel != nil && opts.agentScript != "" {
+		m, err := testModel(opts)
+		return m, nil, err
+	}
+	m, err := claude.New(claude.Config{Model: opts.agentModel, Effort: opts.agentEffort})
+	if err != nil {
+		return nil, nil, err
+	}
+	return m, m, nil
+}
 
 // serve runs the Factory until ctx is done or something it cannot do
 // without fails. It returns nil after an orderly stop. Whatever it started
@@ -130,10 +154,37 @@ func serve(ctx context.Context, opts options, stderr io.Writer) (err error) {
 	if err := seedFleet(ctx, fl, ds, opts.seeds, log); err != nil {
 		return err
 	}
+	chg, err := changes.New(changes.Config{Store: db, Fleet: fl, Design: ds, Publisher: hub, Logger: log})
+	if err != nil {
+		return err
+	}
+	model, checker, err := newModel(opts)
+	if err != nil {
+		return err
+	}
+	assistant, err := agent.New(agent.Config{
+		Store: db, Model: model, Checker: checker, ModelName: opts.agentModel,
+		Fleet: fl, Design: ds, Runtimes: client, Changes: chg,
+		Budget: opts.agentBudget, Logger: log,
+	})
+	if err != nil {
+		return err
+	}
+	// Turns that still run when the Factory stops are ended, and what they
+	// produced is kept; this runs again below in the orderly stop, before HTTP.
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), assistantShutdownTimeout)
+		defer cancel()
+		if closeErr := assistant.Close(closeCtx); closeErr != nil {
+			log.Warn("assistant turns did not end in time", "error", closeErr)
+		}
+	}()
 	handler, err := api.NewHandler(api.Config{
 		Fleet:       fl,
 		Design:      ds,
 		Hub:         hub,
+		Assistant:   assistant,
+		Changes:     chg,
 		UI:          ui,
 		Version:     version,
 		AllowRemote: opts.allowRemote,
@@ -186,9 +237,15 @@ func serve(ctx context.Context, opts options, stderr io.Writer) (err error) {
 		log.Error("factory stopping after a failure", "error", err)
 	}
 
-	// 1. End the event streams, or the server would wait for them.
+	// 1. End the event streams and the turns of the assistant, whose streams
+	// end with them, or the server would wait for them.
 	stopHub()
 	hubDone.Wait()
+	closeCtx, cancelClose := context.WithTimeout(context.WithoutCancel(ctx), assistantShutdownTimeout)
+	if closeErr := assistant.Close(closeCtx); closeErr != nil {
+		log.Warn("assistant turns did not end in time", "error", closeErr)
+	}
+	cancelClose()
 	// 2. Stop accepting, and let the requests that are being served finish.
 	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), httpShutdownTimeout)
 	if shutdownErr := server.Shutdown(shutdownCtx); shutdownErr != nil {
