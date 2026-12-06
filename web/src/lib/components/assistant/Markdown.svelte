@@ -1,15 +1,44 @@
 <script lang="ts">
-	import { parseMarkdown, type Inline } from '#lib/assistant/markdown.ts';
+	import { untrack } from 'svelte';
+	import { parseMarkdown, type Block, type Inline } from '#lib/assistant/markdown.ts';
 
 	// The assistant's Markdown, as elements and text nodes made here: the text
-	// is never read as HTML (see markdown.ts for the subset).
+	// is never read as HTML (see markdown.ts for the subset). While a message
+	// streams, it is parsed at most once an animation frame, however many
+	// pieces arrive in it.
 	interface Props {
 		source: string;
+		/** The text still grows. */
+		live?: boolean;
 	}
 
-	let { source }: Props = $props();
+	let { source, live = false }: Props = $props();
 
-	const blocks = $derived(parseMarkdown(source));
+	let blocks = $state.raw<Block[]>(untrack(() => parseMarkdown(source)));
+	let parsed = untrack(() => source);
+	let frame = 0;
+
+	$effect(() => {
+		const next = source;
+		if (next === parsed) return;
+		if (!live) {
+			cancelAnimationFrame(frame);
+			frame = 0;
+			parsed = next;
+			blocks = parseMarkdown(next);
+			return;
+		}
+		if (frame) return;
+		frame = requestAnimationFrame(() => {
+			frame = 0;
+			// The text as it is by now: pieces that came meanwhile are in it.
+			const latest = untrack(() => source);
+			parsed = latest;
+			blocks = parseMarkdown(latest);
+		});
+	});
+
+	$effect(() => () => cancelAnimationFrame(frame));
 </script>
 
 {#snippet inline(nodes: Inline[])}
@@ -24,6 +53,8 @@
 			<p>{@render inline(block.children)}</p>
 		{:else if block.type === 'heading'}
 			<p class="heading"><strong>{@render inline(block.children)}</strong></p>
+		{:else if block.type === 'plain'}
+			<p class="plain" data-testid="markdown-plain">{block.text}</p>
 		{:else if block.type === 'code'}
 			<pre class="code" data-info={block.info || undefined}><code>{block.text}</code></pre>
 		{:else if block.ordered}
@@ -49,6 +80,10 @@
 	p,
 	li {
 		white-space: pre-line;
+	}
+
+	.plain {
+		white-space: pre-wrap;
 	}
 
 	ul,

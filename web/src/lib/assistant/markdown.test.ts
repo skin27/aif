@@ -121,15 +121,24 @@ describe('the inlines', () => {
 		]);
 	});
 
-	it('link text may carry emphasis and code, never another link', () => {
-		expect(parseInline('[**a** `b` [c](/d)](/e)')).toEqual([
+	it('link text may carry emphasis and code, never brackets, so never another link', () => {
+		expect(parseInline('[**a** `b`](/e)')).toEqual([
 			{
 				type: 'link',
 				href: '/e',
 				external: false,
-				children: [{ type: 'strong', children: [text('a')] }, text(' '), { type: 'code', text: 'b' }, text(' [c](/d)')]
+				children: [{ type: 'strong', children: [text('a')] }, text(' '), { type: 'code', text: 'b' }]
 			}
 		]);
+		expect(parseInline('[x [c](/d)](/e)')).toEqual([
+			text('[x '),
+			{ type: 'link', href: '/d', external: false, children: [text('c')] },
+			text('](/e)')
+		]);
+	});
+
+	it('a target with white space is no link', () => {
+		expect(parseInline('[x](/a b)')).toEqual([text('[x](/a b)')]);
 	});
 });
 
@@ -195,6 +204,56 @@ describe('hostile input', () => {
 		parseMarkdown('['.repeat(20_000) + ']('.repeat(5000));
 		parseMarkdown('`'.repeat(5000) + 'x');
 		expect(performance.now() - started).toBeLessThan(3000);
+	});
+
+	// An error text full of delimiters, quoted by the assistant, must not
+	// freeze the page: each of these was seconds to minutes when the parse
+	// was quadratic. The time is for one parse of 60,000 characters, of which
+	// MARKDOWN_LIMIT get Markdown treatment; the inline pass itself is timed
+	// over the whole length too.
+	const HOSTILE = {
+		'*a ': '*a ',
+		'_a ': '_a ',
+		'**a ': '**a ',
+		'*a _b ': '*a _b ',
+		'nested': '*a _b *c _d *e _f ',
+		'mixed': '*a `b ** _c [',
+		'brackets': '[a',
+		'links': '[a](b ',
+		'backticks': ' ``a',
+		'heading spaces': '# ' + ' '.repeat(10) + 'x',
+		'escapes': '\\*'
+	};
+	for (const [name, unit] of Object.entries(HOSTILE)) {
+		it(`60,000 characters of ${JSON.stringify(name)} parse in well under a second`, () => {
+			const source = unit.repeat(Math.ceil(60_000 / unit.length)).slice(0, 60_000);
+			const started = performance.now();
+			parseMarkdown(source);
+			plainText(source);
+			parseInline(source);
+			expect(performance.now() - started).toBeLessThan(1000);
+		});
+	}
+
+	it('a heading line of white space is quick', () => {
+		const started = performance.now();
+		parseMarkdown('# ' + ' \t'.repeat(20_000) + 'x');
+		expect(performance.now() - started).toBeLessThan(500);
+	});
+
+	it('beyond the limit a message is plain text, cut at a line break', () => {
+		const head = 'line *one*\n'.repeat(1800);
+		const blocks = parseMarkdown(head + '*tail* <b>x</b>\n'.repeat(400));
+		const last = blocks.at(-1);
+		expect(last?.type).toBe('plain');
+		expect(last?.type === 'plain' && last.text.startsWith('*tail* <b>x</b>')).toBe(true);
+		expect(blocks[0]).toEqual({ type: 'paragraph', children: expect.arrayContaining([{ type: 'em', children: [text('one')] }]) });
+	});
+
+	it('zero-width and direction characters make no link', () => {
+		for (const target of ['/​/evil.example', 'https://evil.example/‮', '/﻿/x']) {
+			expect(safeHref(target), JSON.stringify(target)).toBeUndefined();
+		}
 	});
 
 	it('the plain text of a message has no marks', () => {
