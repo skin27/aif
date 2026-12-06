@@ -1,8 +1,8 @@
 # Plan: AIF, the Agentic Integration Factory
 
-Status: slices 1 and 2 done (2026-12-05 and 2026-12-06), with the recommended
-decisions of section 9; each slice's "what was decided" records where it
-differs from this plan. Slice 3 is in progress. For slice 5 the changes in the
+Status: slices 1, 2 and 3 done (2026-12-05 and 2026-12-06), with the
+recommended decisions of section 9; each slice's "what was decided" records
+where it differs from this plan. Slice 4 is next. For slice 5 the changes in the
 DIF repository are approved: a plan there first, then the build.
 
 AIF is a control plane (the Factory: web UI, AI agent, Kubernetes lifecycle,
@@ -548,6 +548,77 @@ nothing.
   without an approved change request; a test that an approval of a changed
   payload is refused; an injected instruction in an error text is not
   followed.
+
+#### Slice 3: what was decided
+
+Done 2026-12-06: `aif/3-backend` and `aif/3-web` merged into `main`. On `main`,
+all of these pass:
+- `gofmt`, and `go vet` with every build tag;
+- `go test` with a real `dif`, and the race detector in WSL;
+- the three end-to-end demos (slices 1 to 3);
+- `npm run check`, 323 Vitest tests, and 97 Playwright specs against the mock;
+- the four Playwright specs for a real backend, against the real Factory and
+  a real `dif`.
+
+**Not verified: a real conversation with Claude.** This machine has no
+credentials, so the assistant reports itself unavailable, with the reason. The
+live evaluations (create, diagnose, an injected instruction) skip. To run them:
+`ant auth login` (or set `ANTHROPIC_API_KEY`), then
+`AIF_DIF_BIN=<dif> go test -tags liveeval -count=1 -v -run LiveEval ./internal/agent/`.
+The assistant's request shape is tested only against a fake Messages API.
+
+Where slice 3 differs from what is written above, or adds to it:
+
+- **The model and its settings:**
+  - `claude-opus-5-5`, through the official Go SDK (`anthropic-sdk-go/v2`,
+    v2.18.0), isolated behind a `Model` interface in one package.
+  - Adaptive thinking, effort `medium` by default (`--agent-effort`), streaming,
+    `max_tokens` 64000, eager input streaming with every tool input validated.
+  - Server-side `fallbacks: "default"`, and `drop_block` for thinking blocks
+    whose prefix no longer matches.
+  - Prompt caching on a frozen system prompt and tool list.
+  - A token budget of 2,000,000 per conversation, and at most 40 tool calls per
+    turn.
+- **The transcript is stored exactly and only appended to.** Entries made under
+  another system prompt or tool list go back without their thinking blocks; a
+  turn that ends without an answer gets a closing assistant message so that
+  roles keep alternating.
+- **Change requests:**
+  - **Executed atomically.** The check of what an approval assumes (the
+    deployed version and desired state) and its execution happen under the
+    fleet's command lock, the one every REST deploy, play and stop takes; an
+    earlier version let an approval overwrite a REST deploy. A mismatch marks
+    the request `stale`.
+  - **What a proposal is refused for.** A wrong `payloadHash` answers 409 and
+    leaves the request pending. A proposal that cannot be valid (a version that
+    does not exist or is deployed, play of a running integration) is refused
+    without making a request. Failing tests do not block a proposal: the human
+    sees them.
+  - **Reviews.** A play review shows the deployed version's validation and
+    capabilities, and those new against the version that ran last. Review
+    diffs keep only changed lines with context (at most 2000 lines). The list
+    and `change.updated` leave the diff out.
+- **Untrusted text.**
+  - Every string from a runtime or a document that reaches the model is
+    marked `{"untrusted": ...}` and cut, unless it has the shape of a plain
+    name.
+  - `get_errors` drops records whose flow is not in the deployed graph.
+- **The UI applies an assistant's directive only where the user still is.**
+  When the user has moved on or a dialog holds them, it becomes a button in
+  the message. The page never asks the user a question on the assistant's
+  behalf.
+- **Events.** `chat.updated` on `/api/events` follows conversations across
+  tabs and dropped streams; the outcome note of a decision is stored before
+  `change.updated` is sent.
+- **Known limits and follow-ups.**
+  - Opus 5.5 returns its notes between tool calls in empty thinking blocks by
+    default, so the chat is quiet until the final text; `display: "updates"`
+    (beta) would show them, but needs a contract event for progress.
+  - Approvals run synchronously (a deploy can take workbench time), locked
+    per integration.
+  - A turn whose conversation is deleted runs to its end.
+  - In a Factory's first minute a tile's sparkline says "idle for an hour",
+    because the minute still being counted is not drawn.
 
 ### Slice 4: Kubernetes, many runtimes
 
