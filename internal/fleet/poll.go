@@ -37,6 +37,7 @@ func (f *Fleet) pollLoop(ctx context.Context) {
 		case <-ticker.C:
 			f.retryUnapplied(ctx)
 			f.pollOnce(ctx)
+			f.checkRollouts(ctx)
 		case <-drain.C:
 			f.poll(ctx, f.drainingTargets(), false)
 		}

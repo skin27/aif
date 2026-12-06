@@ -1,6 +1,6 @@
 // Package orchestrator is the seam between the Factory and whatever runs
 // integration runtimes: local processes in development (package process),
-// Kubernetes later. The fleet states what it wants with Apply and learns what
+// pods in Kubernetes (package kube). The fleet states what it wants with Apply and learns what
 // exists from Events; it never learns how an instance is run.
 package orchestrator
 
@@ -28,8 +28,21 @@ type Spec struct {
 	// Source is one DIL document: DIL text, JSON, YAML or XML.
 	Source string
 	// Replicas is how many instances should run; 0 stops the integration. An
-	// implementation that cannot run that many runs what it can.
+	// implementation that cannot run that many runs what it can (see
+	// Limited).
 	Replicas int
+	// Singleton says that two instances must never run at once, not even
+	// while a new version replaces an old one: the old instance stops
+	// before the new one starts. Otherwise instances are replaced one at a
+	// time, a new one ready before an old one stops.
+	Singleton bool
+}
+
+// Limited is implemented by an orchestrator that runs at most a number of
+// instances of an integration, whatever Spec.Replicas asks.
+type Limited interface {
+	// MaxInstances is that number, at least 1.
+	MaxInstances() int
 }
 
 // Phase is where an instance is in its life, as its orchestrator sees it.
@@ -53,15 +66,18 @@ const (
 	PhaseExited Phase = "exited"
 )
 
-// Instance is one runtime of an integration: a process, later a pod.
+// Instance is one runtime of an integration: a process, or a pod.
 type Instance struct {
 	// ID is unique within the orchestrator and stable across restarts of
-	// the runtime inside the instance.
+	// the runtime inside the instance: a pod's name in Kubernetes.
 	ID            string
 	IntegrationID string
 	// Version is the version of the document the instance runs.
 	Version int
-	Phase   Phase
+	// Node is where the instance runs, when the orchestrator knows: a
+	// Kubernetes node. "" otherwise.
+	Node  string
+	Phase Phase
 	// StartedAt is when the current run of the runtime started; zero before
 	// the first. A runtime counts from zero in every run, so a different
 	// StartedAt tells the fleet that the counts started again.
@@ -99,6 +115,6 @@ type Orchestrator interface {
 	Events() <-chan Event
 	// Close releases the orchestrator and waits for its goroutines. What
 	// happens to the runtimes is the implementation's: local processes are
-	// stopped, because nothing else would own them.
+	// stopped, because nothing else would own them; pods keep running.
 	Close(ctx context.Context) error
 }

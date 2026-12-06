@@ -44,6 +44,8 @@ type fakeFleet struct {
 	deployed []int
 	// countsAll is what SetEntryFlows answers: the version counted before.
 	countsAll bool
+	// scaling is what SetScaling was told: "id/version" -> "class reason".
+	scaling map[string]string
 }
 
 func (f *fakeFleet) Get(id string) (fleet.Detail, error) {
@@ -93,6 +95,15 @@ func (f *fakeFleet) SetEntryFlows(id string, version int, flows []string) bool {
 	defer f.mu.Unlock()
 	f.entries[fmt.Sprintf("%s/%d", id, version)] = flows
 	return f.countsAll
+}
+
+func (f *fakeFleet) SetScaling(id string, version int, scaling, reason string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.scaling == nil {
+		f.scaling = make(map[string]string)
+	}
+	f.scaling[fmt.Sprintf("%s/%d", id, version)] = scaling + " " + reason
 }
 
 func (f *fakeFleet) VersionAdded(id string, latest int, flows []string) {

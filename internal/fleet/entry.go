@@ -22,7 +22,9 @@ type entry struct {
 	in         store.Integration
 	totals     map[flowKey]*store.FlowTotal // every flow ever reported, of every version
 	entries    map[int]counting             // how a version counts, once that is decided
+	scaling    map[int]class                // the scaling class of a version, once it is known
 	instances  map[string]*instance         // by instance id
+	rollout    Rollout                      // the last rollout; To is 0 when there is none
 	ran        bool                         // see observation.Ran
 	failure    string                       // see observation.Failure
 	unapplied  bool                         // the orchestrator did not take the desired state; tried again
@@ -46,7 +48,9 @@ func newEntry(in store.Integration) *entry {
 		in:        in,
 		totals:    make(map[flowKey]*store.FlowTotal),
 		entries:   make(map[int]counting),
+		scaling:   make(map[int]class),
 		instances: make(map[string]*instance),
+		rollout:   rolloutOf(in.Rollout),
 	}
 }
 
@@ -109,12 +113,14 @@ func (f *Fleet) instanceViews(e *entry, now time.Time) []Instance {
 	out := make([]Instance, 0, len(e.instances))
 	for _, in := range e.sortedInstances() {
 		state, reason := instanceState(in.orch, in.probe, now, f.cfg.UnreachableAfter, f.cfg.StartupGrace)
-		if state == InstanceReady && in.orch.Version != e.in.Version {
+		if state == InstanceReady && in.orch.Version != e.in.Version && !e.replacing(in.orch.Version) {
 			// Another version was deployed: this one is about to be replaced.
 			state, reason = InstanceUnready, fmt.Sprintf("the runtime runs version %d, not the deployed version", in.orch.Version)
 		}
 		out = append(out, Instance{
 			ID:        in.orch.ID,
+			Version:   in.orch.Version,
+			Node:      in.orch.Node,
 			State:     state,
 			StartedAt: stamp(in.orch.StartedAt),
 			Restarts:  in.orch.Restarts,
@@ -145,8 +151,11 @@ func (f *Fleet) summarize(e *entry, now time.Time) Summary {
 		LatestVersion: e.in.Latest,
 		HasDraft:      e.in.HasDraft,
 	}
+	s.Scaling = e.scalingOf(e.in.Version)
+	s.Replicas = e.replicas()
+	s.Rollout = e.rollout
 	if e.in.Desired == store.DesiredRunning {
-		s.ReplicasDesired = e.in.Replicas
+		s.ReplicasDesired = s.Replicas
 	}
 	for _, v := range views {
 		if v.State == InstanceReady {
@@ -224,6 +233,7 @@ func sameSummary(a, b Summary) bool {
 		a.Reason == b.Reason && a.Version == b.Version &&
 		a.LatestVersion == b.LatestVersion && a.HasDraft == b.HasDraft &&
 		a.ReplicasDesired == b.ReplicasDesired && a.ReplicasReady == b.ReplicasReady &&
+		a.Replicas == b.Replicas && a.Scaling == b.Scaling && a.Rollout.equal(b.Rollout) &&
 		a.Counters == b.Counters &&
 		a.LastProcessedAt.Equal(b.LastProcessedAt) && a.LastFailedAt.Equal(b.LastFailedAt) &&
 		a.UpdatedAt.Equal(b.UpdatedAt)

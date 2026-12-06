@@ -58,6 +58,13 @@ type Summary struct {
 	HasDraft        bool   // whether the integration has a draft
 	ReplicasDesired int    // 0 when the desired state is stopped
 	ReplicasReady   int
+	// Replicas is how many instances run while the integration runs, kept
+	// across Stop and Play: what was asked, brought within Scaling.
+	Replicas int
+	Scaling  Scaling
+	// Rollout is the last deploy as it reached the instances; its To is 0
+	// when there is none to show.
+	Rollout         Rollout
 	Counters        Counters
 	LastProcessedAt time.Time
 	LastFailedAt    time.Time
@@ -86,10 +93,69 @@ type Flow struct {
 // Instance is one runtime of an integration, as the fleet sees it.
 type Instance struct {
 	ID        string
+	Version   int    // the version it runs
+	Node      string // where it runs, when the orchestrator knows
 	State     InstanceState
 	StartedAt time.Time
 	Restarts  int
 	Reason    string
+}
+
+// The scaling classes; see Scaling.
+const (
+	ClassSingleton = "singleton"
+	ClassScalable  = "scalable"
+)
+
+// Scaling is how an integration may be scaled: its class, from its deployed
+// version, and the bounds of its replicas. Its values and their meaning are
+// those of Scaling in api/openapi.yaml.
+type Scaling struct {
+	Class  string
+	Reason string // for a singleton, the flow and step that make it one
+	Min    int
+	Max    int
+}
+
+// The phases of a Rollout.
+const (
+	RolloutProgressing = "progressing"
+	RolloutComplete    = "complete"
+	RolloutReverted    = "reverted"
+	RolloutFailed      = "failed"
+)
+
+// Rollout is a deploy as it reaches the instances; see Rollout in
+// api/openapi.yaml. A zero time means never.
+type Rollout struct {
+	From      int // 0 for a first version
+	To        int
+	Phase     string
+	Reason    string
+	StartedAt time.Time
+	EndedAt   time.Time
+}
+
+// Active reports whether there is a rollout to show.
+func (r Rollout) Active() bool { return r.To != 0 }
+
+func (r Rollout) equal(o Rollout) bool {
+	return r.From == o.From && r.To == o.To && r.Phase == o.Phase && r.Reason == o.Reason &&
+		r.StartedAt.Equal(o.StartedAt) && r.EndedAt.Equal(o.EndedAt)
+}
+
+func rolloutOf(r *store.Rollout) Rollout {
+	if r == nil {
+		return Rollout{}
+	}
+	return Rollout{From: r.From, To: r.To, Phase: r.Phase, Reason: r.Reason, StartedAt: r.StartedAt, EndedAt: r.EndedAt}
+}
+
+func (r Rollout) stored() *store.Rollout {
+	if !r.Active() {
+		return nil
+	}
+	return &store.Rollout{From: r.From, To: r.To, Phase: r.Phase, Reason: r.Reason, StartedAt: r.StartedAt, EndedAt: r.EndedAt}
 }
 
 // Detail is an integration with its flows and instances.

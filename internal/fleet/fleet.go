@@ -52,7 +52,9 @@ type Config struct {
 	// PollTimeout bounds one status request. It must be below PollInterval;
 	// default three quarters of it.
 	PollTimeout time.Duration
-	// PollConcurrency is how many instances are polled at once. Default 8.
+	// PollConcurrency is how many instances are polled at once. Default 32,
+	// so that 300 instances that answer within 100ms are polled within one
+	// interval of 2s.
 	PollConcurrency int
 	// FlushInterval is how often what was counted is written to the store.
 	// Default 1s.
@@ -65,6 +67,13 @@ type Config struct {
 	StartupGrace time.Duration
 	// StatsRetention is how long per-minute rollups are kept. Default 48h.
 	StatsRetention time.Duration
+	// RolloutDeadline is how long a deployed version may take until as
+	// many of its instances are ready as should run, before the fleet
+	// deploys the version before it again. Default 2m.
+	RolloutDeadline time.Duration
+	// RolloutRestarts is how often an instance of a deployed version may
+	// restart before the rollout is given up. Default 3.
+	RolloutRestarts int
 }
 
 func (c Config) withDefaults() (Config, error) {
@@ -87,7 +96,13 @@ func (c Config) withDefaults() (Config, error) {
 		return c, fmt.Errorf("fleet: poll timeout %v must be below the poll interval %v", c.PollTimeout, c.PollInterval)
 	}
 	if c.PollConcurrency <= 0 {
-		c.PollConcurrency = 8
+		c.PollConcurrency = 32
+	}
+	if c.RolloutDeadline <= 0 {
+		c.RolloutDeadline = 2 * time.Minute
+	}
+	if c.RolloutRestarts <= 0 {
+		c.RolloutRestarts = 3
 	}
 	if c.FlushInterval <= 0 {
 		c.FlushInterval = time.Second
@@ -184,6 +199,7 @@ func (f *Fleet) Load(ctx context.Context) error {
 	for _, v := range entries {
 		if e := f.entries[v.IntegrationID]; e != nil {
 			e.entries[v.Version] = counting{entry: v.Flows, all: v.CountsAll}
+			e.setClass(v.Version, v.Scaling, v.ScalingReason)
 		}
 	}
 	// A version that counted and whose structure is not known counts all
@@ -351,6 +367,10 @@ func (f *Fleet) Create(ctx context.Context, n NewIntegration) (Detail, error) {
 		ID: n.ID, Name: n.Name, Desired: n.Desired, Replicas: 1, Version: 1,
 		CreatedAt: now, UpdatedAt: now, Latest: 1,
 	}
+	if in.Desired == store.DesiredRunning {
+		// A first version that runs is a rollout with nothing to go back to.
+		in.Rollout = &store.Rollout{To: 1, Phase: store.RolloutProgressing, StartedAt: now}
+	}
 	version := n.Version
 	version.CreatedAt = now
 	if err := f.cfg.Store.CreateIntegration(ctx, in, version); err != nil {
@@ -363,6 +383,7 @@ func (f *Fleet) Create(ctx context.Context, n NewIntegration) (Detail, error) {
 	e := newEntry(in)
 	if d := version.Derived; d != nil && d.Parsed {
 		e.entries[in.Version] = counting{entry: d.EntryFlows, all: d.CountsAll}
+		e.setClass(in.Version, d.Scaling, d.ScalingReason)
 	}
 	f.entries[in.ID] = e
 	e.summary = f.summarize(e, now)
@@ -383,12 +404,15 @@ func (f *Fleet) Play(ctx context.Context, id string) (Summary, error) {
 	return f.setDesired(ctx, id, store.DesiredRunning, nil)
 }
 
-// Expect is what a change assumes of an integration: its deployed version
-// and desired state. A change made with an Expect is made only when they
-// still hold, under the lock every change of the integration takes.
+// Expect is what a change assumes of an integration: its deployed version,
+// its desired state and the replicas it runs while it runs. A change made
+// with an Expect is made only when they still hold, under the lock every
+// change of the integration takes. A zero Version or Replicas is not
+// checked.
 type Expect struct {
-	Version int
-	Desired store.DesiredState
+	Version  int
+	Desired  store.DesiredState
+	Replicas int
 }
 
 // MovedError is a change refused because the integration is not what it
@@ -403,10 +427,12 @@ func (e *entry) check(expect *Expect) error {
 	switch {
 	case expect == nil:
 		return nil
-	case e.in.Version != expect.Version:
+	case expect.Version != 0 && e.in.Version != expect.Version:
 		return &MovedError{Reason: fmt.Sprintf("the deployed version of %s is v%d now, not v%d", e.in.ID, e.in.Version, expect.Version)}
 	case e.in.Desired != expect.Desired:
 		return &MovedError{Reason: fmt.Sprintf("%s is set to %s now, not %s", e.in.ID, e.in.Desired, expect.Desired)}
+	case expect.Replicas != 0 && e.replicas() != expect.Replicas:
+		return &MovedError{Reason: fmt.Sprintf("%s is set to %d replicas now, not %d", e.in.ID, e.replicas(), expect.Replicas)}
 	}
 	return nil
 }
@@ -459,9 +485,19 @@ func (f *Fleet) setDesired(ctx context.Context, id string, desired store.Desired
 	f.mu.Lock()
 	e.in.Desired = desired
 	e.ran, e.failure = false, ""
+	// A rollout that progresses ends with a stop: nothing rolls out.
+	stopped := desired == store.DesiredStopped && e.rollout.Phase == RolloutProgressing
+	if stopped {
+		e.rollout = Rollout{}
+	}
 	f.refresh(e, now)
 	summary := e.summary
 	f.mu.Unlock()
+	if stopped {
+		if err := f.cfg.Store.SetRollout(ctx, id, nil); err != nil {
+			f.log.Error("rollout not stored", "integration", id, "error", err)
+		}
+	}
 	f.log.Info("desired state changed", "integration", id, "desired", string(desired))
 
 	if desired == store.DesiredStopped {
@@ -558,14 +594,16 @@ func (f *Fleet) apply(ctx context.Context, id string) {
 	}
 	in := e.in
 	run := in.Desired == store.DesiredRunning && !f.draining
+	spec := orchestrator.Spec{IntegrationID: id, Version: in.Version, Singleton: e.scalingOf(in.Version).Class == ClassSingleton}
+	if run {
+		spec.Replicas = e.replicas()
+	}
 	f.mu.Unlock()
 
-	spec := orchestrator.Spec{IntegrationID: id, Version: in.Version}
-	var err error
-	if run {
-		spec.Replicas = in.Replicas
-		spec.Source, err = f.cfg.Store.Source(ctx, id, in.Version)
-	}
+	// The source goes along also when nothing should run: an orchestrator
+	// that keeps what it ran (a Deployment at zero replicas) keeps it whole.
+	source, err := f.cfg.Store.Source(ctx, id, in.Version)
+	spec.Source = source
 	if err == nil {
 		err = f.cfg.Orchestrator.Apply(ctx, spec)
 	}
