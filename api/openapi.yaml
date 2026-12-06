@@ -647,7 +647,9 @@ components:
             not differ from its base. `invalid-document`: every 422 that
             refuses a document (with `diagnostics`). `workbench-unavailable`:
             a 503 because the workbench cannot be reached.
-          enum: [no-draft, stale-base, no-change, invalid-document, workbench-unavailable]
+            `workbench-timeout`: a 503 because the workbench did not answer
+            in time (a large document; trying again later may work).
+          enum: [no-draft, stale-base, no-change, invalid-document, workbench-unavailable, workbench-timeout]
         diagnostics:
           type: array
           description: Only on a 422 that refuses a document; at most 200.
@@ -873,7 +875,7 @@ components:
         source:
           type: string
           description: >
-            One DIL document: DIL text, JSON, YAML or XML. At most 1 MiB.
+            One DIL document: DIL text, JSON, YAML or XML. At most 512 KiB.
 
     StatsBucket:
       type: object
@@ -1307,7 +1309,7 @@ components:
             Default, the latest version. Ignored when a draft exists.
         source:
           type: string
-          description: One DIL document, DIL text, JSON, YAML or XML. At most 1 MiB. Larger is refused with 413.
+          description: One DIL document, DIL text, JSON, YAML or XML. At most 512 KiB. Larger is refused with 413.
 
     SetOption:
       type: object
