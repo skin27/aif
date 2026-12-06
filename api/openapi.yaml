@@ -2378,6 +2378,11 @@ components:
         deadline (or its instances kept failing), and the Factory deployed
         `fromVersion` again; `reason` says why. `failed`: it did not
         complete and there was nothing to go back to (a first version).
+        While the integration is stopped, a `progressing` rollout waits, and
+        its deadline starts again at Play. A version deployed while stopped
+        gets its rollout at the next Play, from the version that ran last.
+        `fromVersion` is always a version that was ready: a deploy made
+        during a rollout keeps the `fromVersion` of the rollout it replaces.
       required: [toVersion, phase, startedAt]
       properties:
         fromVersion:
