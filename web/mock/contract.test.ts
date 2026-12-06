@@ -867,14 +867,9 @@ async function turn(sessionId: string, text: string, context?: object) {
 	return { status: response.status, type, body: undefined, events, dropped };
 }
 
-/**
- * The checks of an event of a turn. One exemption: the contract says the
- * `tool` of `tool.start` comes "without ok, error, durationMs", but ToolCall
- * requires `ok`. The mock follows the description.
- */
+/** The checks of an event of a turn. */
 function checkEvent(seen: Seen): string[] {
-	const found = check(seen.data, 'ChatEvent');
-	return seen.event === 'tool.start' ? found.filter((line) => line !== '$.tool: ok is missing') : found;
+	return check(seen.data, 'ChatEvent');
 }
 
 async function newSession(): Promise<string> {
@@ -976,6 +971,10 @@ describe('slice 3: the mock answers with the shapes of the contract', () => {
 		for (const event of fail.events) expect(checkEvent(event), event.event).toEqual([]);
 		expect(fail.events.find((event) => event.event === 'tool.end')?.data.tool).toMatchObject({ ok: false, error: expect.any(String) });
 		expect(fail.events.at(-1)?.data).toMatchObject({ stopReason: 'error', error: expect.any(String) });
+		// The error text is stored with the message, so that it shows after a reload.
+		const stored = (await call('GET', `/api/chat/sessions/${id}`)).body as { messages: { stopReason?: string; error?: string }[] };
+		expect(check(stored, 'ChatSessionDetail')).toEqual([]);
+		expect(stored.messages.at(-1)).toMatchObject({ stopReason: 'error', error: fail.events.at(-1)?.data.error });
 	});
 
 	it('400 for an empty message; 409 while a turn runs', async () => {
@@ -1022,13 +1021,67 @@ describe('slice 3: the mock answers with the shapes of the contract', () => {
 		const toolEnd = proposal.events.filter((event) => event.event === 'tool.end').at(-1)?.data.tool;
 		expect(toolEnd).toMatchObject({ tier: 'mutate', changeId: created.id });
 
+		// The event and the list leave the diff out; the change request itself carries it.
 		const updated = (await fleetEvents).seen.find((event) => event.event === 'change.updated');
 		expect(check(updated?.data, 'ChangeRequest')).toEqual([]);
+		expect((updated?.data as { review: object }).review).not.toHaveProperty('diff');
 
 		const pending = await call('GET', '/api/changes?status=pending');
 		expect(check(pending.body, 'ChangeRequestList')).toEqual([]);
-		expect((pending.body as { changes: { id: string }[] }).changes.map((change) => change.id)).toEqual([created.id]);
-		expect(check((await call('GET', `/api/changes/${created.id}`)).body, 'ChangeRequest')).toEqual([]);
+		const listed = (pending.body as { changes: { id: string; review: object }[] }).changes;
+		expect(listed.map((change) => change.id)).toEqual([created.id]);
+		expect(listed[0]?.review).not.toHaveProperty('diff');
+		const whole = (await call('GET', `/api/changes/${created.id}`)).body as { review: { diff: { lines: { op: string }[]; added: number } } };
+		expect(check(whole, 'ChangeRequest')).toEqual([]);
+		// Bounded: the changed lines and their context, not every line of both texts.
+		const lines = whole.review.diff.lines;
+		expect(lines.filter((line) => line.op !== 'equal').length).toBeGreaterThan(0);
+		expect(lines.length).toBeLessThanOrEqual(lines.filter((line) => line.op !== 'equal').length * 7);
+	});
+
+	it('start ticker: a play review with the deployed version, its validation and capabilities', async () => {
+		await call('POST', '/__mock/reset');
+		await call('POST', '/__mock/integrations/ticker/state', { state: 'stopped' });
+		const id = await newSession();
+		const proposal = await turn(id, 'start ticker');
+		const change = proposal.events.find((event) => event.event === 'change.created')?.data.change as {
+			kind: string;
+			review: { toVersion?: number; validation?: object; capabilities: unknown[] };
+		};
+		expect(check(change, 'ChangeRequest')).toEqual([]);
+		expect(change.kind).toBe('play');
+		expect(change.review.toVersion).toBe(1);
+		expect(change.review.validation).toBeDefined();
+		expect(change.review.capabilities.length).toBeGreaterThan(0);
+	});
+
+	it('chat.updated: a conversation made, a turn starting and ending, a conversation deleted', async () => {
+		await call('POST', '/__mock/reset');
+		const seen = events((all) => all.filter((event) => event.event === 'chat.updated').length >= 4, 4000);
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		const id = await newSession();
+		await turn(id, 'hello');
+		await call('DELETE', `/api/chat/sessions/${id}`);
+		const updates = (await seen).seen.filter((event) => event.event === 'chat.updated').map((event) => event.data as Record<string, unknown>);
+
+		for (const update of updates) expect(check(update, 'ChatSession')).toEqual([]);
+		expect(updates.map((update) => [update.id, update.running, update.deleted ?? false])).toEqual([
+			[id, false, false],
+			[id, true, false],
+			[id, false, false],
+			[id, false, true]
+		]);
+	});
+
+	it('a reject reason longer than 500 characters is refused with 400', async () => {
+		await call('POST', '/__mock/reset');
+		const id = await newSession();
+		const stop = await turn(id, 'stop ticker');
+		const change = stop.events.find((event) => event.event === 'change.created')?.data.change as { id: string };
+		const refused = await call('POST', `/api/changes/${change.id}/reject`, { reason: 'x'.repeat(501) });
+		expect(refused.status).toBe(400);
+		expect(check(refused.body, 'Problem')).toEqual([]);
+		expect((await call('POST', `/api/changes/${change.id}/reject`, { reason: 'x'.repeat(500) })).status).toBe(200);
 	});
 
 	it('approve: a wrong hash is 409; the right one executes, tells /api/events and the conversation; a second approval is 409', async () => {

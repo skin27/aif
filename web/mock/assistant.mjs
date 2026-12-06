@@ -11,18 +11,27 @@
 //                         with a warning, a test report with one failure, and
 //                         capabilities with one new
 //   "stop ticker"         proposes stopping ticker
+//   "start ticker"        proposes starting ticker (once it is stopped), with its review
+//   "open orders intake slowly"  as "open orders intake", with 1.5 s before the directive
+//   "... slowly"          any other message: 1.5 s before the answer starts
+//   "deploy orders v2 without reports"  a review without validation and tests
 //   "fail"                a tool call that fails, and a turn that ends in error
 //   "show hostile markdown"  an answer full of markup that must stay text
 //   anything else         a short answer in Markdown
 //
-// Approve and reject do what the contract says: a decision is told on
-// /api/events (`change.updated`) and as a note in the conversation.
+// Approve and reject do what the contract says: a decision is stored as a
+// note in the conversation, then told on /api/events (`change.updated`).
+// The list of change requests and `change.updated` leave the review's diff
+// out; the change request itself carries it, bounded (changed lines with 3
+// lines of context, at most 2000 lines). `chat.updated` tells of every
+// conversation made, deleted, starting or ending a turn, or given a note.
 //
 // Hooks (see server.mjs for the rest):
 //
 //   POST /__mock/assistant         {"available":false,"reason":"..."} or {"available":true}
-//   POST /__mock/chat/drop-next    {"after":4} the next turn's stream drops after that many
-//                                  events; the turn goes on and is stored whole
+//   POST /__mock/chat/drop-next    {"after":4,"linger":0} the next turn's stream drops after
+//                                  that many events; the turn goes on and is stored whole,
+//                                  `linger` milliseconds after the drop (it runs meanwhile)
 //   POST /__mock/changes/stale-next  the next approval finds its change request stale
 
 import { createHash } from 'node:crypto';
@@ -55,6 +64,7 @@ export function createAssistant(env) {
 	/** @type {Map<string, { change: any, assumed: { version: number, desiredState: string } }>} */
 	const changes = new Map();
 	let dropAfter;
+	let dropLinger = 0;
 	let staleNext = false;
 	let counter = 0;
 	const turns = new Set();
@@ -69,6 +79,7 @@ export function createAssistant(env) {
 		sessions.clear();
 		changes.clear();
 		dropAfter = undefined;
+		dropLinger = 0;
 		staleNext = false;
 	}
 
@@ -79,6 +90,31 @@ export function createAssistant(env) {
 
 	function detailOut(session) {
 		return { ...sessionOut(session), messages: session.messages.map((message) => structuredClone(message)) };
+	}
+
+	/** Tells every page that a conversation changed. */
+	function chatUpdated(session, deleted = false) {
+		broadcast('chat.updated', deleted ? { ...sessionOut(session), deleted: true } : sessionOut(session));
+	}
+
+	/** A change request as the list and `change.updated` carry it: without the diff of its review. */
+	function changeSummary(change) {
+		const { diff: _diff, ...review } = change.review;
+		return { ...change, review };
+	}
+
+	/** The diff of a review: the changed lines with 3 lines of context around each run, at most 2000 lines. */
+	function boundedDiff(full) {
+		const lines = full.lines;
+		const keep = new Array(lines.length).fill(false);
+		lines.forEach((line, index) => {
+			if (line.op === 'equal') return;
+			for (let near = Math.max(0, index - 3); near <= Math.min(lines.length - 1, index + 3); near++) keep[near] = true;
+		});
+		const kept = lines.filter((_, index) => keep[index]);
+		const out = { ...full, lines: kept.slice(0, 2000) };
+		if (kept.length > 2000) out.truncated = true;
+		return out;
 	}
 
 	function noContent(response) {
@@ -104,7 +140,7 @@ export function createAssistant(env) {
 		};
 		if (fields.version !== undefined) change.version = fields.version;
 		changes.set(change.id, { change, assumed });
-		broadcast('change.updated', change);
+		broadcast('change.updated', changeSummary(change));
 		return change;
 	}
 
@@ -151,8 +187,9 @@ export function createAssistant(env) {
 			capabilitiesAdded: [{ flow: 'fulfil', step: 'ask-price', kind: 'net.connect', target: 'api.example.com:443' }]
 		};
 		if (from && to && from.canonical !== to.canonical) {
-			review.diff = { from: String(from.number), to: String(to.number), ...env.lineDiff(from.canonical, to.canonical) };
-			if (from.graph && to.graph) review.diff.changes = env.changesOf(from.graph, to.graph);
+			const full = { from: String(from.number), to: String(to.number), ...env.lineDiff(from.canonical, to.canonical) };
+			if (from.graph && to.graph) full.changes = env.changesOf(from.graph, to.graph);
+			review.diff = boundedDiff(full);
 		}
 		return review;
 	}
@@ -162,6 +199,7 @@ export function createAssistant(env) {
 		if (!session) return;
 		session.messages.push({ id: nextId('n'), role: 'note', createdAt: iso(), text });
 		session.updatedAt = iso();
+		chatUpdated(session);
 	}
 
 	/** Decides a change request: its status, when, what happened; told on the stream and in its conversation. */
@@ -170,8 +208,9 @@ export function createAssistant(env) {
 		change.status = status;
 		change.decidedAt = iso();
 		if (outcome) change.outcome = outcome;
-		broadcast('change.updated', change);
+		// The note first: a page that hears of the decision finds it stored.
 		if (change.sessionId) note(change.sessionId, noteText);
+		broadcast('change.updated', changeSummary(change));
 	}
 
 	function execute(entry) {
@@ -208,7 +247,8 @@ export function createAssistant(env) {
 				.map((entry) => entry.change)
 				.filter((change) => (!status || change.status === status) && (!integration || change.integration === integration))
 				.sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : a.id < b.id ? 1 : -1))
-				.slice(0, 200);
+				.slice(0, 200)
+				.map(changeSummary);
 			return json(response, 200, { changes: list });
 		}
 		const entry = id ? changes.get(id) : undefined;
@@ -230,8 +270,8 @@ export function createAssistant(env) {
 		}
 
 		if (action === 'reject') {
-			if (body.reason !== undefined && typeof body.reason !== 'string') {
-				return problem(response, 400, 'Invalid reason', 'reason is text.');
+			if (body.reason !== undefined && (typeof body.reason !== 'string' || body.reason.length > 500)) {
+				return problem(response, 400, 'Invalid reason', 'reason is text of at most 500 characters.');
 			}
 			const why = body.reason?.trim();
 			decide(entry, 'rejected', why ? `Rejected: ${why}` : 'Rejected.', `Rejected: ${change.title}.${why ? ` Reason: ${why}` : ''}`);
@@ -263,10 +303,12 @@ export function createAssistant(env) {
 	// --- the scripted turn ---------------------------------------------------
 
 	async function runTurn(request, response, session, text) {
-		const turn = { connected: true, cancelled: false, sent: 0, dropAfter: dropAfter ?? Infinity };
+		const turn = { connected: true, cancelled: false, sent: 0, dropAfter: dropAfter ?? Infinity, linger: dropLinger };
 		dropAfter = undefined;
+		dropLinger = 0;
 		turns.add(turn);
 		session.running = true;
+		chatUpdated(session);
 		response.writeHead(200, {
 			'Content-Type': 'text/event-stream',
 			'Cache-Control': 'no-store',
@@ -287,6 +329,8 @@ export function createAssistant(env) {
 			if (turn.sent >= turn.dropAfter) {
 				turn.connected = false;
 				response.destroy();
+				// The turn runs on in the Factory a while before it is done.
+				if (turn.linger > 0) await sleep(turn.linger);
 				return;
 			}
 			turn.sent++;
@@ -327,10 +371,12 @@ export function createAssistant(env) {
 		const finish = async (stopReason = 'end', error) => {
 			if (message.toolCalls.length === 0) delete message.toolCalls;
 			message.stopReason = stopReason;
+			if (stopReason === 'error' && error) message.error = error;
 			const usage = { inputTokens: 1200 + session.messages.length * 40, outputTokens: Math.max(1, Math.ceil(message.text.length / 4)) };
 			session.tokensUsed += usage.inputTokens + usage.outputTokens;
 			session.running = false;
 			session.updatedAt = iso();
+			chatUpdated(session);
 			const end = { at: iso(), messageId: message.id, stopReason, usage };
 			if (error) end.error = error;
 			await emit('turn.end', end);
@@ -351,6 +397,9 @@ export function createAssistant(env) {
 
 	async function script(text, session, { say, tool, finish, emit }) {
 		const directive = (value) => emit('ui.directive', { at: iso(), directive: value });
+		// "... slowly": a turn that takes a moment before it says anything
+		// ("open orders intake slowly" waits before its directive instead).
+		if (text.includes('slowly') && !text.includes('open orders intake')) await sleep(1500);
 
 		if (text.includes('what is failing') || text.includes("what's failing")) {
 			const all = [...fleet.values()];
@@ -381,9 +430,10 @@ export function createAssistant(env) {
 				await say('There is no integration `orders`.');
 				return finish();
 			}
-			await tool('ui_open', 'ui', 'Opening a flow', { ok: true, summary: 'Opened the flow intake of Orders intake' }, () =>
-				directive({ action: 'open', integration: 'orders', flow: 'intake' })
-			);
+			await tool('ui_open', 'ui', 'Opening a flow', { ok: true, summary: 'Opened the flow intake of Orders intake' }, async () => {
+				if (text.includes('slowly')) await sleep(1500);
+				await directive({ action: 'open', integration: 'orders', flow: 'intake' });
+			});
 			await say('I opened the flow **intake** of Orders intake. Its timer `tick` makes an order, and `by-amount` sends large ones to review.');
 			return finish();
 		}
@@ -400,6 +450,11 @@ export function createAssistant(env) {
 				return finish();
 			}
 			const review = deployReview(orders, 2);
+			// "... without reports": the workbench could not validate or test it.
+			if (text.includes('without reports')) {
+				delete review.validation;
+				delete review.tests;
+			}
 			await tool('version_diff', 'read', 'Comparing versions', {
 				ok: true,
 				summary: `Compared v${orders.version} and v2 of orders: +${review.diff?.added ?? 0} −${review.diff?.removed ?? 0}`
@@ -450,6 +505,31 @@ export function createAssistant(env) {
 			return finish();
 		}
 
+		if (text.includes('start ticker')) {
+			const ticker = fleet.get('ticker');
+			if (!ticker || ticker.desiredState === 'running') {
+				await say(ticker ? 'Ticker runs already.' : 'There is no integration `ticker`.');
+				return finish();
+			}
+			await tool('set_state', 'mutate', 'Proposing a start', { ok: true, summary: 'Proposed starting ticker: waits for approval' }, async () => {
+				const proposed = propose(session, ticker, 'play', {
+					title: `Start ${ticker.name} (v${ticker.version})`,
+					rationale: 'You asked to start it again. It runs the version that is deployed.',
+					review: {
+						state: ticker.state,
+						toVersion: ticker.version,
+						validation: { valid: true, diagnostics: [], checkedAt: iso() },
+						capabilities: [{ flow: 'tick', step: 'log', kind: 'fs.write', target: '/var/log/ticker.log' }],
+						capabilitiesAdded: []
+					}
+				});
+				await emit('change.created', { at: iso(), change: proposed });
+				return { changeId: proposed.id };
+			});
+			await say('I proposed starting **Ticker** again. It stays stopped until you approve.');
+			return finish();
+		}
+
 		if (text === 'fail') {
 			await tool('errors_list', 'read', 'Reading the errors', {
 				ok: false,
@@ -496,6 +576,7 @@ export function createAssistant(env) {
 				const at = iso();
 				const session = { id: nextId('s'), title: '', createdAt: at, updatedAt: at, running: false, tokensUsed: 0, tokenBudget: 200_000, messages: [] };
 				sessions.set(session.id, session);
+				chatUpdated(session);
 				return json(response, 201, sessionOut(session));
 			}
 			return problem(response, 405, 'Method not allowed');
@@ -508,6 +589,7 @@ export function createAssistant(env) {
 			if (method === 'GET') return json(response, 200, detailOut(session));
 			if (method === 'DELETE') {
 				sessions.delete(id);
+				chatUpdated(session, true);
 				return noContent(response);
 			}
 			return problem(response, 405, 'Method not allowed');
@@ -569,7 +651,8 @@ export function createAssistant(env) {
 			}
 			if (parts[0] === 'chat' && parts[1] === 'drop-next' && method === 'POST') {
 				dropAfter = Number.isInteger(body.after) && body.after > 0 ? body.after : 4;
-				return json(response, 200, { after: dropAfter });
+				dropLinger = Number.isInteger(body.linger) && body.linger > 0 ? Math.min(body.linger, 10_000) : 0;
+				return json(response, 200, { after: dropAfter, linger: dropLinger });
 			}
 			if (parts[0] === 'changes' && parts[1] === 'stale-next' && method === 'POST') {
 				staleNext = true;
