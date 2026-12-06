@@ -35,7 +35,7 @@ type analysis struct {
 // what it should not, is an error.
 func (s *Service) analyse(ctx context.Context, source string) (analysis, error) {
 	if len(source) > MaxSourceBytes {
-		return analysis{}, fmt.Errorf("%w: the document is larger than 1 MiB", ErrTooLarge)
+		return analysis{}, fmt.Errorf("%w: the document is larger than 512 KiB", ErrTooLarge)
 	}
 	// Checking and converting are independent; checking is by far the
 	// slower, so they run side by side.

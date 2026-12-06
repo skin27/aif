@@ -195,7 +195,7 @@ func TestDesignErrorsAreAnswered(t *testing.T) {
 	}
 	codes := map[string]string{
 		"no draft": "no-draft", "invalid": "invalid-document", "stale": "stale-base", "unchanged": "no-change",
-		"unavailable": "workbench-unavailable",
+		"unavailable": "workbench-unavailable", "timeout": "workbench-timeout",
 	}
 	for _, tt := range tests {
 		for _, route := range routes {

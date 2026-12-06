@@ -258,7 +258,7 @@ func readSeed(path string) (string, error) {
 		return "", fmt.Errorf("read %s: %w", path, err)
 	}
 	if len(data) > maxSeedBytes {
-		return "", fmt.Errorf("%s is larger than 1 MiB", path)
+		return "", fmt.Errorf("%s is larger than 512 KiB", path)
 	}
 	if len(data) == 0 {
 		return "", fmt.Errorf("%s is empty", path)

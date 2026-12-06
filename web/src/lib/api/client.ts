@@ -117,7 +117,7 @@ export interface ApiOptions {
 }
 
 /** The largest document the Factory takes, in bytes of UTF-8. */
-export const MAX_DOCUMENT_BYTES = 1024 * 1024;
+export const MAX_DOCUMENT_BYTES = 512 * 1024;
 
 function isProblem(value: unknown): value is Problem {
 	return (
@@ -284,7 +284,7 @@ export function createApi(
 				throw new ApiError({
 					title: 'The document is too large',
 					status: 413,
-					detail: `It is ${Math.ceil(size / 1024)} KiB; a document is at most 1 MiB.`
+					detail: `It is ${Math.ceil(size / 1024)} KiB; a document is at most 512 KiB.`
 				});
 			}
 			return change('PUT', '/api/integrations/{id}/draft', { id }, body);

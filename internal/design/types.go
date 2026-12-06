@@ -83,8 +83,9 @@ type NewIntegration struct {
 
 // The limits of what the service takes and gives.
 const (
-	// MaxSourceBytes is the largest document.
-	MaxSourceBytes = 1 << 20
+	// MaxSourceBytes is the largest document: at 1 MiB DIF's validation
+	// alone takes about the workbench's 60 s, at 512 KiB about 30-40 s.
+	MaxSourceBytes = 512 << 10
 	// MaxDiagnostics is the most diagnostics in an answer.
 	MaxDiagnostics = 200
 	// MaxEdits is the most edits in one request.

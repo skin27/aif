@@ -452,7 +452,7 @@ func TestCreateRefusesABadBody(t *testing.T) {
 		{"keys in another case", `{"NAME":"x","Source":"y"}`, http.StatusBadRequest},
 		{"one key in another case", `{"name":"x","source":"y","Id":"z"}`, http.StatusBadRequest},
 		{"null", `null`, http.StatusBadRequest},
-		{"escaped source over 4 MiB", `{"name":"a","source":"` + strings.Repeat(`\n`, maxSourceBytes+1) + `"}`, http.StatusRequestEntityTooLarge},
+		{"escaped source over 512 KiB", `{"name":"a","source":"` + strings.Repeat(`\n`, maxSourceBytes+1) + `"}`, http.StatusRequestEntityTooLarge},
 		{"wrong type", `{"name":5,"source":"b"}`, http.StatusBadRequest},
 		{"null name", `{"name":null,"source":"b"}`, http.StatusBadRequest},
 		{"missing name", `{"source":"b"}`, http.StatusBadRequest},
@@ -464,7 +464,7 @@ func TestCreateRefusesABadBody(t *testing.T) {
 		{"id with a trailing hyphen", `{"id":"orders-","name":"a","source":"b"}`, http.StatusBadRequest},
 		{"empty id", `{"id":"","name":"a","source":"b"}`, http.StatusBadRequest},
 		{"no id derivable", `{"name":"123 !!","source":"b"}`, http.StatusBadRequest},
-		{"source over 4 MiB", `{"name":"a","source":"` + strings.Repeat("x", maxSourceBytes+1) + `"}`, http.StatusRequestEntityTooLarge},
+		{"source over 512 KiB", `{"name":"a","source":"` + strings.Repeat("x", maxSourceBytes+1) + `"}`, http.StatusRequestEntityTooLarge},
 		{"body over the limit", `{"name":"a","source":"` + strings.Repeat("x", maxBodyBytes) + `"}`, http.StatusRequestEntityTooLarge},
 	}
 	for _, tt := range tests {
@@ -479,14 +479,14 @@ func TestCreateRefusesABadBody(t *testing.T) {
 	}
 }
 
-func TestCreateTakesASourceOfExactly4MiB(t *testing.T) {
+func TestCreateTakesASourceOfExactly512KiB(t *testing.T) {
 	ff := newFakeFleet()
 	h := newTestHandler(t, ff, nil)
 	body := `{"name":"big","source":"` + strings.Repeat("x", maxSourceBytes) + `"}`
 	wantJSON(t, do(t, h, http.MethodPost, "/api/integrations", body), http.StatusCreated)
 }
 
-// TestCreateTakesASourceFullOfNewlines sends a source just under 4 MiB of
+// TestCreateTakesASourceFullOfNewlines sends a source just under 512 KiB of
 // newlines: as a JSON string it is twice as large, and still taken.
 func TestCreateTakesASourceFullOfNewlines(t *testing.T) {
 	ff := newFakeFleet()

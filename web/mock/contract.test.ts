@@ -764,14 +764,14 @@ describe('slice 2: the mock answers with the shapes of the contract', () => {
 		expect((put.body as Draft).graph?.flows[0]?.steps.find((s) => s.id === 'currencies')?.options.value).toEqual(['EUR', 'GBP']);
 	});
 
-	it('a document over 1 MiB is refused with 413', async () => {
+	it('a document over 512 KiB is refused with 413', async () => {
 		await call('POST', '/__mock/reset');
-		const big = await call('PUT', '/api/integrations/orders/draft', { source: `flow a {}\n#${'x'.repeat(1024 * 1024)}` });
+		const big = await call('PUT', '/api/integrations/orders/draft', { source: `flow a {}\n#${'x'.repeat(512 * 1024)}` });
 
 		expect(big.status).toBe(413);
 		expect(check(big.body, 'Problem')).toEqual([]);
-		// One that fits, escaped in JSON to more than 1 MiB, is taken.
-		const quoted = await call('PUT', '/api/integrations/orders/draft', { source: `flow a {}\n#${'"'.repeat(900 * 1024)}` });
+		// One that fits, escaped in JSON to more than 512 KiB, is taken.
+		const quoted = await call('PUT', '/api/integrations/orders/draft', { source: `flow a {}\n#${'"'.repeat(450 * 1024)}` });
 		expect(quoted.status).toBe(200);
 	});
 
@@ -792,6 +792,12 @@ describe('slice 2: the mock answers with the shapes of the contract', () => {
 			expect(failed.body, route).toMatchObject({ code: 'workbench-unavailable' });
 			expect((await call('GET', path)).status, route).not.toBe(503);
 		}
+		// A workbench that did not answer in time has its own code.
+		await call('POST', '/__mock/fail-next', { route: 'draft', status: 503, title: 'Service Unavailable', code: 'workbench-timeout' });
+		const slow = await call('GET', '/api/integrations/orders/draft');
+		expect(slow.status).toBe(503);
+		expect(check(slow.body, 'Problem')).toEqual([]);
+		expect(slow.body).toMatchObject({ code: 'workbench-timeout' });
 		expect((await call('POST', '/__mock/fail-next', { route: 'nope' })).status).toBe(400);
 	});
 
