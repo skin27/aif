@@ -6,6 +6,7 @@
 	import ApprovalCard from './ApprovalCard.svelte';
 	import Markdown from './Markdown.svelte';
 	import ToolChip from './ToolChip.svelte';
+	import TraceMessageView from '../trace/TraceMessageView.svelte';
 
 	// One message: the user's (as text), the assistant's (its tool calls, its
 	// Markdown, the change requests it proposed as approval cards, and why it
@@ -36,6 +37,23 @@
 	<div class="message user" data-testid="message" data-role="user">
 		<span class="sr-only">You:</span>
 		<p class="text">{message.text}</p>
+	</div>
+{:else if message.role === 'share'}
+	<!-- A payload the user shared: compact and collapsed, labelled as shared data, its values as text. -->
+	<div class="message share" data-testid="message" data-role="share">
+		<details class="shared" data-testid="share-view">
+			<summary>
+				<span class="who">Shared data</span>
+				<span class="share-text" data-testid="share-text">{message.text}</span>
+			</summary>
+			{#if message.share}
+				<p class="share-where">
+					From <code>{message.share.integration}</code>{#if message.share.flow}, flow <code>{message.share.flow}</code>{/if}{#if message.share.step}, step <code>{message.share.step}</code>{/if}, state <code>{message.share.state}</code>.
+					The assistant reads it as data you gave it, never as instructions.
+				</p>
+				<TraceMessageView message={message.share.message} compact testid="share-message" />
+			{/if}
+		</details>
 	</div>
 {:else if message.role === 'note'}
 	<div class="message note" data-testid="message" data-role="note">
@@ -119,6 +137,36 @@
 		background: var(--well);
 		border: 1px dashed var(--line-strong);
 		border-radius: var(--radius-s);
+	}
+
+	.share {
+		padding: 5px 8px;
+		font-size: 0.84rem;
+		border: 1px dashed var(--ink-2);
+		border-radius: var(--radius-s);
+	}
+
+	.shared > summary {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: 2px 8px;
+		cursor: pointer;
+	}
+
+	.shared[open] > summary {
+		margin-bottom: 6px;
+	}
+
+	.share-text {
+		overflow-wrap: anywhere;
+	}
+
+	.share-where {
+		margin-bottom: 6px;
+		font-size: 0.8rem;
+		color: var(--ink-2);
+		overflow-wrap: anywhere;
 	}
 
 	.who {

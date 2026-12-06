@@ -92,6 +92,32 @@
 		settled = true;
 	}
 
+	// The area changes size when Trace mode's inspector opens or closes (or
+	// the window does): the nodes are fitted again, so that none is left off
+	// screen. Small changes leave the user's zoom alone.
+	let box: HTMLElement | undefined = $state();
+	$effect(() => {
+		if (!box || typeof ResizeObserver === 'undefined') return;
+		let last = { width: box.clientWidth, height: box.clientHeight };
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const observer = new ResizeObserver(() => {
+			if (!box) return;
+			const now = { width: box.clientWidth, height: box.clientHeight };
+			const changed = Math.abs(now.width - last.width) > last.width * 0.15 || Math.abs(now.height - last.height) > last.height * 0.15;
+			if (!changed) return;
+			last = now;
+			clearTimeout(timer);
+			timer = setTimeout(() => {
+				if (alive && laidOut && !leaving) void fit();
+			}, 120);
+		});
+		observer.observe(box);
+		return () => {
+			clearTimeout(timer);
+			observer.disconnect();
+		};
+	});
+
 	async function drill(id: string) {
 		if (!ondrill || leaving) return;
 		leaving = true;
@@ -141,7 +167,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="canvas" data-testid={testid} data-laid-out={laidOut ? '' : undefined} data-settled={settled ? '' : undefined} ondblclick={dblclick} onkeydown={keydown}>
+<div class="canvas" bind:this={box} data-testid={testid} data-laid-out={laidOut ? '' : undefined} data-settled={settled ? '' : undefined} ondblclick={dblclick} onkeydown={keydown}>
 	{#if failure}
 		<p class="note" role="alert">The layout failed: {failure}</p>
 	{/if}

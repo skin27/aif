@@ -122,6 +122,18 @@ describe('the trace store', () => {
 		expect(calls.getTrace).toHaveBeenLastCalledWith('orders', 'unknown', undefined);
 	});
 
+	it('an execution selected by a link, before the list said what it is, is read again with its related ones once it does', async () => {
+		const reading = deferred<TraceList>();
+		const calls = api({ listTraces: vi.fn(() => reading.promise) });
+		const store = new TraceStore('orders', { api: calls, eventSource: fakeEventSources().open });
+		store.start();
+		store.select('a');
+		await vi.waitFor(() => expect(store.selected).toBeDefined());
+		expect(calls.getTrace).toHaveBeenLastCalledWith('orders', 'a', undefined);
+		reading.resolve(list());
+		await vi.waitFor(() => expect(calls.getTrace).toHaveBeenLastCalledWith('orders', 'a', { related: true }));
+	});
+
 	it('shows an expired execution and a search that did not finish as states, with a retry for the search', async () => {
 		const getTrace = vi
 			.fn()

@@ -2,6 +2,7 @@
 	import { Handle, Position, type NodeProps } from '@xyflow/svelte';
 	import type { FlowCanvasNode } from '#lib/design/graph.ts';
 	import { formatCount, formatExact } from '#lib/format.ts';
+	import LitMark from '../trace/LitMark.svelte';
 	import ChangeMark from './ChangeMark.svelte';
 	import DiagnosticBadge from './DiagnosticBadge.svelte';
 
@@ -14,7 +15,15 @@
 </script>
 
 <Handle type="target" position={Position.Left} isConnectable={false} />
-<div class="node" class:selected data-testid="flow-node" data-id={flow.id} data-change={data.change}>
+<div
+	class="node"
+	class:selected
+	data-testid="flow-node"
+	data-id={flow.id}
+	data-change={data.change}
+	data-lit={data.lit?.outcome}
+	data-off-path={data.tracing && !data.lit ? '' : undefined}
+>
 	<div class="head">
 		<div class="names">
 			<p class="name" title={flow.name ?? flow.id}>{flow.name ?? flow.id}</p>
@@ -50,6 +59,7 @@
 			<dd data-count="inFlight">{data.counters ? formatCount(data.counters.inFlight) : '–'}</dd>
 		</div>
 	</dl>
+	<LitMark lit={data.lit} tracing={data.tracing === true} />
 </div>
 <Handle type="source" position={Position.Right} isConnectable={false} />
 
@@ -59,8 +69,8 @@
 		flex-direction: column;
 		gap: 6px;
 		box-sizing: border-box;
-		width: 224px;
-		height: 120px;
+		width: 100%;
+		height: 100%;
 		padding: 9px 11px;
 		color: var(--ink);
 		background: var(--surface);
@@ -76,6 +86,22 @@
 
 	.node[data-change] {
 		border-left: 4px solid var(--series);
+	}
+
+	/* On the path of the execution: a heavier frame; failed, heavier still. Off it: dashed and faint. */
+	.node[data-lit] {
+		border-width: 2px;
+		border-color: var(--ink-2);
+	}
+
+	.node[data-lit='failed'] {
+		border-color: var(--bad);
+		box-shadow: inset 4px 0 0 var(--bad);
+	}
+
+	.node[data-off-path] {
+		border-style: dashed;
+		opacity: 0.6;
 	}
 
 	.head {
@@ -133,7 +159,6 @@
 		grid-template-columns: repeat(3, 1fr);
 		gap: 6px;
 		margin: 0;
-		margin-top: auto;
 	}
 
 	dt {

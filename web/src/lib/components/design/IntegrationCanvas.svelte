@@ -2,12 +2,15 @@
 	import type { EdgeTypes, NodeTypes } from '@xyflow/svelte';
 	import { integrationCanvas } from '#lib/design/graph.ts';
 	import { getDesign } from '#lib/stores/context.ts';
+	import { flowPath } from '#lib/trace/path.ts';
 	import Canvas from './Canvas.svelte';
 	import CanvasState from './CanvasState.svelte';
 	import FlowEdgeView from './FlowEdgeView.svelte';
 	import FlowNodeView from './FlowNodeView.svelte';
 
-	// The integration canvas: its flows as nodes, the message paths between them as edges.
+	// The integration canvas: its flows as nodes, the message paths between
+	// them as edges. In Trace mode the flows the selected execution went
+	// through are lit, each with how it went there.
 	const design = getDesign();
 
 	const nodeTypes: NodeTypes = { flow: FlowNodeView };
@@ -20,8 +23,9 @@
 			graph,
 			flows: design.integration.detail?.flows,
 			diagnostics: design.content.diagnostics,
-			changes: design.content.changes,
-			selected: design.view.select
+			changes: design.tracing ? undefined : design.content.changes,
+			selected: design.view.select,
+			lit: design.tracing ? (design.trace?.selected ? flowPath(design.trace.path) : new Map()) : undefined
 		});
 	});
 </script>
@@ -32,7 +36,7 @@
 		edges={canvas.edges}
 		{nodeTypes}
 		{edgeTypes}
-		label="Flows of the integration"
+		label={design.tracing ? 'Flows of the integration, in Trace mode' : 'Flows of the integration'}
 		testid="integration-canvas"
 		onselect={(id) => design.select(id)}
 		ondrill={(id) => design.openFlow(id)}

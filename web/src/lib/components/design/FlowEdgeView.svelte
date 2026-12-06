@@ -19,7 +19,8 @@
 	});
 </script>
 
-<BaseEdge {id} path={geometry.path} {markerEnd} />
+<!-- Along the path of the execution shown: a heavier line. -->
+<BaseEdge {id} path={geometry.path} {markerEnd} class={data?.lit ? 'lit' : undefined} style={data?.lit ? 'stroke-width: 3.2; stroke: var(--ink)' : undefined} />
 {#if data}
 	<EdgeLabel x={geometry.label.x} y={geometry.label.y}>
 		<span class="label" data-testid="flow-edge-label" title="{data.kind} from step {data.step}: {data.uri}">

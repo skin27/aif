@@ -5,9 +5,10 @@
 	import ScalingSection from './ScalingSection.svelte';
 	import SourceEditor from './SourceEditor.svelte';
 	import StepConfig from './StepConfig.svelte';
+	import TracingSection from './TracingSection.svelte';
 
-	// Config: the form of a step, the facts of a flow, or the scaling and the
-	// source of the integration.
+	// Config: the form of a step, the facts of a flow, or the scaling, the
+	// grants, the tracing and the source of the integration.
 	const design = getDesign();
 
 	const subject = $derived(design.subject);
@@ -36,6 +37,7 @@
 {:else}
 	<ScalingSection />
 	<GrantsSection />
+	<TracingSection />
 	<SourceEditor />
 {/if}
 

@@ -8,7 +8,11 @@
 	import { DraftStore } from '#lib/stores/draft.svelte.ts';
 	import { IntegrationStore } from '#lib/stores/integration.svelte.ts';
 	import { NotesStore } from '#lib/stores/notes.svelte.ts';
+	import { TraceStore } from '#lib/stores/trace.svelte.ts';
 	import ChatDock from '../ChatDock.svelte';
+	import Inspector from '../trace/Inspector.svelte';
+	import TraceBar from '../trace/TraceBar.svelte';
+	import TracePanel from '../trace/TracePanel.svelte';
 	import DesignHeader from './DesignHeader.svelte';
 	import DraftBar from './DraftBar.svelte';
 	import Sidebar from './Sidebar.svelte';
@@ -30,11 +34,13 @@
 	const integration = untrack(() => new IntegrationStore(id, api));
 	const draft = untrack(() => new DraftStore(id, api));
 	const notes = untrack(() => new NotesStore(id, api));
+	const trace = untrack(() => new TraceStore(id, { api }));
 	const design = setDesign(
 		new DesignState({
 			integration,
 			draft,
 			notes,
+			trace,
 			view: () => viewOf(page.params, page.url.searchParams),
 			where: () => window.location.pathname,
 			navigate: (href, options) => void goto(href, { replace: options?.replace ?? false, reset: false }),
@@ -53,8 +59,27 @@
 			design.close();
 			integration.close();
 			draft.close();
+			trace.close();
 		};
 	});
+
+	// Trace mode follows the executions while it is shown, and the URL says which one is selected.
+	const tracing = $derived(design.tracing);
+	const selected = $derived(design.view.trace);
+	$effect(() => {
+		if (!tracing) {
+			untrack(() => trace.stop());
+			return;
+		}
+		untrack(() => trace.start());
+	});
+	$effect(() => {
+		const id = tracing ? selected : undefined;
+		untrack(() => trace.select(id));
+	});
+	const inspected = $derived(
+		tracing && design.view.flow && design.view.step && trace.selectedId ? { flow: design.view.flow, step: design.view.step } : undefined
+	);
 
 	// The assistant's directives do not move a user away from unapplied text.
 	$effect(() => {
@@ -110,12 +135,19 @@
 					<p><a class="btn" href="/">Back to the Factory</a></p>
 				</main>
 			{:else}
-				<DraftBar />
-				<div class="work">
+				{#if tracing}<TraceBar />{:else}<DraftBar />{/if}
+				<div class="work" class:tracing>
 					<main class="canvas" aria-label="Canvas">
 						{@render children()}
 					</main>
-					<Sidebar />
+					{#if tracing}<TracePanel />{:else}<Sidebar />{/if}
+					{#if inspected}
+						{#key `${trace.selectedId}/${inspected.flow}/${inspected.step}`}
+							<div class="inspector">
+								<Inspector flow={inspected.flow} step={inspected.step} />
+							</div>
+						{/key}
+					{/if}
 				</div>
 			{/if}
 		</div>
@@ -149,6 +181,19 @@
 	.work {
 		display: grid;
 		grid-template-columns: minmax(0, 1fr) minmax(20rem, 26rem);
+		min-height: 0;
+	}
+
+	.work.tracing {
+		grid-template-columns: minmax(0, 1fr) minmax(20rem, 27rem);
+		grid-template-rows: minmax(12rem, 1fr) auto;
+	}
+
+	/* The inspector spans the canvas and the list, under them: input and output side by side need the width. */
+	.inspector {
+		display: grid;
+		grid-column: 1 / -1;
+		max-height: 58vh;
 		min-height: 0;
 	}
 

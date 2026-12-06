@@ -23,7 +23,14 @@
 	const words = $derived(data ? stepEdgeWords(data) : '');
 </script>
 
-<BaseEdge {id} path={geometry.path} {markerEnd} style={dashed ? 'stroke-dasharray: 6 4' : undefined} />
+<!-- Along the path of the execution shown: a heavier line. -->
+<BaseEdge
+	{id}
+	path={geometry.path}
+	{markerEnd}
+	class={data?.lit ? 'lit' : undefined}
+	style={[dashed ? 'stroke-dasharray: 6 4' : '', data?.lit ? 'stroke-width: 3.2; stroke: var(--ink)' : ''].filter(Boolean).join('; ') || undefined}
+/>
 {#if words}
 	<EdgeLabel x={geometry.label.x} y={geometry.label.y}>
 		<span class="label" data-kind={kind} data-testid="edge-label" title={data?.condition ?? words}>{words}</span>

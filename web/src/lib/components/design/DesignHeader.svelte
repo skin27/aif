@@ -24,10 +24,14 @@
 	/** The value of the picker: `draft` or a version number. */
 	const picked = $derived(design.shown.revision === undefined ? '' : String(design.shown.revision));
 
+	/** In Trace mode: the version the selected execution ran, else the deployed one. */
+	const traceDefault = $derived(design.trace?.selectedSummary?.version ?? design.integration.deployed);
+
 	function pick(event: Event & { currentTarget: HTMLSelectElement }) {
 		const value = event.currentTarget.value;
-		// The default needs no parameter: the draft when there is one, else the latest.
-		const isDefault = draft ? value === 'draft' : value === String(latest);
+		// The default needs no parameter: the draft when there is one, else the latest;
+		// in Trace mode the version of the execution, else the deployed one.
+		const isDefault = design.tracing ? value === String(traceDefault) : draft ? value === 'draft' : value === String(latest);
 		design.go({ rev: isDefault ? undefined : value });
 	}
 </script>
@@ -64,7 +68,7 @@
 	<label class="picker">
 		<span class="label">Showing</span>
 		<select class="input" value={picked} onchange={pick} data-testid="revision-picker" disabled={versions.length === 0 && !draft}>
-			{#if draft}
+			{#if draft && !design.tracing}
 				<option value="draft">Draft (on v{draft.baseVersion})</option>
 			{/if}
 			{#each versions as version (version.number)}
@@ -75,19 +79,24 @@
 		</select>
 	</label>
 
+	<!-- The mode is the URL's: each is a history entry, as a link would be. -->
 	<div class="modes" role="group" aria-label="Mode">
-		<button type="button" class="mode" aria-pressed="true" data-testid="mode-design">Design</button>
 		<button
 			type="button"
 			class="mode"
-			aria-pressed="false"
-			disabled
-			aria-describedby="trace-later"
-			data-testid="mode-trace"
+			aria-pressed={!design.tracing}
+			onclick={() => !design.tracing || design.go({ mode: undefined, rev: undefined })}
+			data-testid="mode-design">Design</button
 		>
-			Trace
-		</button>
-		<span id="trace-later" class="later">Trace arrives in a later slice</span>
+		<button
+			type="button"
+			class="mode"
+			aria-pressed={design.tracing}
+			aria-describedby="trace-mode-what"
+			onclick={() => design.tracing || design.go({ mode: 'trace', rev: undefined })}
+			data-testid="mode-trace">Trace</button
+		>
+		<span id="trace-mode-what" class="sr-only">Read-only: the executions of messages, their paths and their payloads.</span>
 	</div>
 
 	<ApprovalIndicator />
@@ -231,12 +240,6 @@
 		color: var(--ink-2);
 		cursor: not-allowed;
 		border-style: dashed;
-	}
-
-	.later {
-		margin-left: 8px;
-		font-size: 0.78rem;
-		color: var(--ink-2);
 	}
 
 	.link {

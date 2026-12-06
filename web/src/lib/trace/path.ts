@@ -146,8 +146,11 @@ export function litSentence(node: LitNode, formatDuration: (ms: number | undefin
 			return `failed${took ? ` after ${took}` : ''}${node.error ? `: ${node.error}` : ''}`;
 		case 'caught':
 			return `caught a failure${took ? ` in ${took}` : ''}${node.error ? `: ${node.error}` : ''}`;
-		case 'ok':
-			return `${transitionLabel(node.status).toLowerCase()}${took ? ` in ${took}` : ''}`;
+		case 'ok': {
+			// A flow ends with its exchange's transition: "completed", not "ended: completed".
+			const word = node.status.startsWith('exchange.') ? node.status.slice('exchange.'.length).replace('_', ' ') : transitionLabel(node.status).toLowerCase();
+			return `${word}${took ? ` in ${took}` : ''}`;
+		}
 		default:
 			return `passed${took ? ` in ${took}` : ''}`;
 	}

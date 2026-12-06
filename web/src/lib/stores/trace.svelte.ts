@@ -130,6 +130,8 @@ export class TraceStore {
 	#selectGeneration = 0;
 	#gaps = 0;
 	#closed = false;
+	/** Whether the selected execution was read with its related executions. */
+	#selectedRelated = false;
 
 	/** The executions of the list, without its gaps. */
 	readonly traces: TraceSummary[] = $derived(
@@ -200,6 +202,9 @@ export class TraceStore {
 			this.complete = answer.complete;
 			this.loaded = true;
 			this.listProblem = undefined;
+			// Selected before the list said what it is (a link): read it again with the flows it reached.
+			const summary = this.selectedSummary;
+			if (summary && !summary.replayed && !this.#selectedRelated && this.selected && !this.selectedLoading) void this.#loadSelected(summary.id);
 		} catch (error) {
 			if (generation !== this.#listGeneration || this.#closed) return;
 			this.listProblem = traceProblemOf(problemOf(error, 'The executions cannot be read'));
@@ -234,6 +239,7 @@ export class TraceStore {
 		// The flows it reached are other executions of its message; a replay is shown alone.
 		const summary = this.traces.find((trace) => trace.id === traceId);
 		const related = summary !== undefined && summary.replayed !== true;
+		this.#selectedRelated = related;
 		try {
 			const trace = await this.#api.getTrace(this.id, traceId, related ? { related: true } : undefined);
 			if (generation !== this.#selectGeneration || this.#closed) return;

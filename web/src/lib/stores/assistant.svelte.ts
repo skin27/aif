@@ -23,6 +23,10 @@
 // stream dropped (the turn runs on in the Factory and keeps what it says).
 // While the Factory says a turn of the open conversation runs, no message can
 // be sent to it.
+//
+// A payload is shared from the inspector of Trace mode: into the open
+// conversation when it is the user's own, else into a new one; the dock
+// opens on it. The Factory adds it as a message of role `share`.
 
 import { ApiError, type Api } from '../api/client.ts';
 import type {
@@ -34,6 +38,7 @@ import type {
 	ChatSession,
 	ChatSessionDetail,
 	Problem,
+	SharePayload,
 	StopReason,
 	ToolCall,
 	UiDirective
@@ -44,7 +49,8 @@ import { SseDecoder, type SseEvent } from '../assistant/sse.ts';
 export type AssistantApi = Pick<
 	Api,
 	'getAssistant' | 'listChatSessions' | 'createChatSession' | 'getChatSession' | 'deleteChatSession' | 'sendChatMessage'
->;
+> &
+	Partial<Pick<Api, 'sharePayload'>>;
 
 /**
  * Why a message was not taken: `busy` (409, a turn of the conversation still
@@ -353,6 +359,49 @@ export class AssistantStore {
 		}
 		this.sessions = this.sessions.filter((session) => session.id !== id);
 		if (this.session?.id === id) this.startNew();
+	}
+
+	/** A share is on its way. */
+	sharing = $state(false);
+
+	/**
+	 * Shares the message at a state of a trace with the assistant: in the open
+	 * conversation when it is the user's own, else in a new one, which is
+	 * opened. Answers why it did not work, or `undefined` when it did.
+	 */
+	async share(payload: SharePayload): Promise<SendProblem | undefined> {
+		const share = this.#api.sharePayload;
+		if (!share) return { kind: 'other', title: 'Sharing is not offered here' };
+		if (this.busy) return { kind: 'busy', title: 'A turn of the conversation is running', detail: 'Share it once the turn ended.' };
+		if (this.sharing) return { kind: 'busy', title: 'A share is on its way' };
+		this.sharing = true;
+		try {
+			let session = this.session && this.own(this.session) ? this.session : undefined;
+			if (!session) {
+				const created = await this.#api.createChatSession();
+				this.#generation++;
+				this.session = created;
+				this.messages = [];
+				this.problem = undefined;
+				this.interrupted = false;
+				this.#list(created);
+				session = created;
+			}
+			const message = await share(session.id, payload);
+			if (this.session?.id === session.id && !this.messages.some((known) => known.id === message.id)) {
+				this.messages = [...this.messages, message];
+			}
+			this.open = true;
+			this.announcement = `${message.text}. The assistant reads it at its next turn.`;
+			this.revision++;
+			return undefined;
+		} catch (error) {
+			const problem = problemOf(error, 'The payload could not be shared');
+			if (problem.status === 409) return { kind: 'busy', title: 'A turn of the conversation is running', detail: 'Share it once the turn ended.' };
+			return { kind: 'other', title: problem.title, detail: problem.detail };
+		} finally {
+			this.sharing = false;
+		}
 	}
 
 	/** Sends a message and follows the turn to its end. */

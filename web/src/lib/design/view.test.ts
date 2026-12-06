@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Changes, Draft, Graph } from '../api/types.ts';
 import { changeCount, contentOf, shownOf } from './shown.ts';
-import { hrefOf, subjectOf, viewOf } from './view.ts';
+import { hrefOf, modeOf, subjectOf, viewOf } from './view.ts';
 
 const query = (text: string) => new URLSearchParams(text);
 
@@ -36,18 +36,28 @@ describe('the view in the URL', () => {
 		const views = [
 			{ id: 'orders', tab: 'config' as const },
 			{ id: 'orders', select: 'intake', tab: 'stats' as const, rev: '2' },
-			{ id: 'orders', flow: 'intake', step: 'tick', tab: 'version' as const, rev: 'draft' }
+			{ id: 'orders', flow: 'intake', step: 'tick', tab: 'version' as const, rev: 'draft' },
+			{ id: 'orders', flow: 'fulfil', step: 'ask-price', tab: 'config' as const, mode: 'trace' as const, trace: 'abc_-1' }
 		];
 		expect(views.map(hrefOf)).toEqual([
 			'/i/orders',
 			'/i/orders?select=intake&tab=stats&rev=2',
-			'/i/orders/f/intake?step=tick&tab=version&rev=draft'
+			'/i/orders/f/intake?step=tick&tab=version&rev=draft',
+			'/i/orders/f/fulfil?step=ask-price&mode=trace&trace=abc_-1'
 		]);
 		for (const view of views) {
 			const url = new URL(hrefOf(view), 'http://x');
 			const [, , id, , flow] = url.pathname.split('/');
 			expect(viewOf({ id, flow }, url.searchParams)).toEqual(view);
 		}
+	});
+
+	it('reads Trace mode and the execution selected; anything else is Design mode', () => {
+		expect(viewOf({ id: 'orders' }, query('mode=trace&trace=t1'))).toEqual({ id: 'orders', tab: 'config', mode: 'trace', trace: 't1' });
+		expect(viewOf({ id: 'orders' }, query('mode=other'))).toEqual({ id: 'orders', tab: 'config' });
+		expect(viewOf({ id: 'orders' }, query(`trace=${'x'.repeat(201)}`))).toEqual({ id: 'orders', tab: 'config' });
+		expect(modeOf({ mode: 'trace' })).toBe('trace');
+		expect(modeOf({})).toBe('design');
 	});
 
 	it('escapes what goes into the path', () => {
