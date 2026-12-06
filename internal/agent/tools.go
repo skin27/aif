@@ -103,6 +103,7 @@ type deps struct {
 	runtimes      Runtimes
 	changes       Changes
 	sentinelNotes SentinelNotes // may be nil
+	proposals     *proposals    // the sentinel's, per integration
 }
 
 // untrusted is text from outside the Factory: a runtime, a document, a note

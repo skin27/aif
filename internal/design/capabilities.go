@@ -11,13 +11,15 @@ import (
 )
 
 // storeCaps is a manifest as the workbench reports it, as the store keeps
-// it: whole, since the grants of a runtime are made of it.
+// it: whole, since the grants of a runtime are made of it. A step that
+// declares no capabilities (DIF reports it without kind and target) is kept
+// with * for both: nothing of what it touches is known, so the sandbox
+// cannot grant it, and DIF refuses it under a policy.
 func storeCaps(caps []workbench.Capability) []store.Capability {
 	out := make([]store.Capability, 0, len(caps))
 	for _, c := range caps {
-		if c.Kind == "" {
-			// A step that declares nothing: DIF's sandbox refuses it, and
-			// the built-in steps all declare.
+		if c.Undeclared || c.Kind == "" {
+			out = append(out, store.Capability{Flow: c.Flow, Step: c.Step, Kind: "*", Target: "*", Undeclared: true})
 			continue
 		}
 		out = append(out, store.Capability{Flow: c.Flow, Step: c.Step, Kind: c.Kind, Target: c.Target, Dynamic: c.Dynamic})
@@ -30,7 +32,7 @@ func storeCaps(caps []workbench.Capability) []store.Capability {
 func designCaps(caps []store.Capability) []Capability {
 	out := make([]Capability, 0, len(caps))
 	for _, c := range caps {
-		out = append(out, Capability{Flow: c.Flow, Step: c.Step, Kind: c.Kind, Target: c.Target, Dynamic: c.Dynamic})
+		out = append(out, Capability{Flow: c.Flow, Step: c.Step, Kind: c.Kind, Target: c.Target, Dynamic: c.Dynamic, Undeclared: c.Undeclared})
 	}
 	return out
 }
@@ -40,7 +42,7 @@ func designCaps(caps []store.Capability) []Capability {
 func Ungrantable(caps []Capability) []Capability {
 	out := []Capability{}
 	for _, c := range caps {
-		if !orchestrator.Grantable(c.Kind, c.Target, c.Dynamic) {
+		if c.Undeclared || !orchestrator.Grantable(c.Kind, c.Target, c.Dynamic) {
 			out = append(out, c)
 		}
 	}

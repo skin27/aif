@@ -221,6 +221,8 @@ func (f *Fleet) Load(ctx context.Context) error {
 		e := newEntry(in)
 		if a, ok := autoscales[in.ID]; ok {
 			e.auto.settings = a
+			// The cooldown counts from the last step, also across a restart.
+			e.auto.wantedAt = a.StepAt
 		}
 		f.entries[in.ID] = e
 	}

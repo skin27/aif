@@ -254,8 +254,19 @@ func (o *Orchestrator) learn(ctx context.Context) error {
 	for _, s := range secrets.Items {
 		// A Secret made before the sandbox, or with other grants, is made
 		// again when its version is applied: see ensureSecret.
-		if hash, ok := secretGrants(&s); ok {
-			o.secrets[s.Name] = hash
+		grants, ok := secretPermissions(&s)
+		if !ok {
+			continue
+		}
+		o.secrets[s.Name] = GrantsHash(grants)
+		// The ports of the versions that run are opened by the egress
+		// policy also after a restart in the middle of a rollout.
+		id := s.Labels[LabelIntegration]
+		if v, err := strconv.Atoi(s.Labels[LabelVersion]); err == nil && id != "" && s.Name == SecretName(id, v) {
+			if o.grantPorts[id] == nil {
+				o.grantPorts[id] = make(map[int][]int32)
+			}
+			o.grantPorts[id][v] = orchestrator.ConnectPorts(grants)
 		}
 	}
 	for _, p := range policies.Items {
@@ -275,19 +286,28 @@ func (o *Orchestrator) learn(ctx context.Context) error {
 // service.json of a version's Secret; ok is false when it has none, as a
 // Secret made before slice 6.
 func secretGrants(s *corev1.Secret) (hash string, ok bool) {
+	grants, ok := secretPermissions(s)
+	if !ok {
+		return "", false
+	}
+	return GrantsHash(grants), true
+}
+
+// secretPermissions returns the grants in the service.json of a version's
+// Secret; ok is false when it has no permissions.
+func secretPermissions(s *corev1.Secret) (grants []orchestrator.Grant, ok bool) {
 	var config struct {
 		Permissions *map[string][]string `json:"permissions"`
 	}
 	if json.Unmarshal(s.Data["service.json"], &config) != nil || config.Permissions == nil {
-		return "", false
+		return nil, false
 	}
-	var grants []orchestrator.Grant
 	for kind, targets := range *config.Permissions {
 		for _, t := range targets {
 			grants = append(grants, orchestrator.Grant{Kind: kind, Target: t})
 		}
 	}
-	return GrantsHash(grants), true
+	return orchestrator.SortGrants(grants), true
 }
 
 // sandboxed reports whether the service.json of a version's Secret has the

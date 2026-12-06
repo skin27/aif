@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/skin27/aif/internal/fleet"
@@ -79,6 +80,63 @@ func TestCapabilitiesOfVersionsAndDrafts(t *testing.T) {
 	}
 	if d.Validation.Valid || d.Capabilities != nil || d.Ungrantable != nil {
 		t.Errorf("an invalid draft: capabilities %+v, ungrantable %+v", d.Capabilities, d.Ungrantable)
+	}
+}
+
+// A draft kept before manifests were has its manifest derived when first
+// read, and kept: the next read needs no workbench.
+func TestDraftCapabilitiesKeptOnceDerived(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	r.createOrders()
+	text := r.teach(periodEdit, periodOld, periodNew, nil)
+	r.validates(text, fixedCap)
+	if _, err := r.s.PutDraft(ctx, "orders", text, nil); err != nil {
+		t.Fatal(err)
+	}
+	old, err := r.db.Draft(ctx, "orders")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.Derived.Capabilities, old.Derived.HasCapabilities = nil, false
+	if err := r.db.PutDraft(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := r.s.Draft(ctx, "orders"); err != nil || !reflect.DeepEqual(d.Capabilities, []Capability{fixedCap}) {
+		t.Fatalf("derived: %+v, %v", d.Capabilities, err)
+	}
+	if kept, _ := r.db.Draft(ctx, "orders"); !kept.Derived.HasCapabilities || !kept.UpdatedAt.Equal(old.UpdatedAt) {
+		t.Errorf("not kept: %+v", kept.Derived)
+	}
+	r.fake.Fail(http.StatusServiceUnavailable)
+	if d, err := r.s.Draft(ctx, "orders"); err != nil || len(d.Capabilities) != 1 {
+		t.Errorf("without a workbench: %+v, %v", d.Capabilities, err)
+	}
+}
+
+// A step that declares no capabilities cannot be granted: it is listed as
+// ungrantable, with * for kind and target, and not deployed.
+func TestUndeclaredIsUngrantable(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	r.createOrders()
+	text := r.teach(periodEdit, periodOld, periodNew, nil)
+	r.validates(text, fixedCap, workbench.Capability{Flow: "fulfil", Step: "custom", Undeclared: true})
+	d, err := r.s.PutDraft(ctx, "orders", text, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Capability{Flow: "fulfil", Step: "custom", Kind: "*", Target: "*", Undeclared: true}
+	if !reflect.DeepEqual(d.Ungrantable, []Capability{want}) {
+		t.Errorf("ungrantable = %+v", d.Ungrantable)
+	}
+	if _, err := r.s.SaveDraft(ctx, "orders", "a custom step"); err != nil {
+		t.Fatal(err)
+	}
+	var ungrantable *fleet.UngrantableError
+	if _, err := r.s.Deploy(ctx, "orders", 2); !errors.As(err, &ungrantable) || !ungrantable.Capabilities[0].Undeclared ||
+		!strings.Contains(ungrantable.Error(), "fulfil/custom") {
+		t.Errorf("deploy: %v", err)
 	}
 }
 

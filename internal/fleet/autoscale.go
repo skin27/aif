@@ -276,7 +276,10 @@ func (f *Fleet) autoscaleStep(ctx context.Context, id string, from, to int, reas
 
 	f.mu.Lock()
 	e := f.entries[id]
-	if e == nil || !e.auto.settings.Enabled || e.replicas() != from || e.in.Desired != store.DesiredRunning {
+	// What the step was decided on must still hold, under the lock every
+	// change takes: a deploy, Stop or scale may have come in between.
+	if e == nil || !e.auto.settings.Enabled || e.replicas() != from || e.in.Desired != store.DesiredRunning ||
+		e.summary.State != StateRunning || e.rollout.Phase == RolloutProgressing || e.scalingOf(e.in.Version).Class != ClassScalable {
 		f.mu.Unlock()
 		return nil
 	}
@@ -341,6 +344,12 @@ func (f *Fleet) ConfigureScaling(ctx context.Context, id string, minReplicas, ma
 			autoscale.CooldownSeconds < MinCooldownSeconds || autoscale.CooldownSeconds > MaxCooldownSeconds {
 			return Summary{}, ErrInvalidAutoscale
 		}
+	}
+	// The bounds and the autoscaling are set under one turn of the lock
+	// every change takes: nothing comes in between.
+	f.commands.Lock()
+	defer f.commands.Unlock()
+	if autoscale != nil {
 		f.mu.Lock()
 		e := f.entries[id]
 		var single error
@@ -354,21 +363,15 @@ func (f *Fleet) ConfigureScaling(ctx context.Context, id string, minReplicas, ma
 			return Summary{}, single
 		}
 	}
-	summary, err := f.SetBounds(ctx, id, minReplicas, maxReplicas)
+	summary, err := f.setBounds(ctx, id, minReplicas, maxReplicas)
 	if err != nil || autoscale == nil {
 		return summary, err
 	}
-	f.commands.Lock()
-	defer f.commands.Unlock()
 	f.mu.Lock()
 	e := f.entries[id]
 	if e == nil {
 		f.mu.Unlock()
 		return Summary{}, fmt.Errorf("integration %q: %w", id, ErrNotFound)
-	}
-	if s := e.scalingOf(e.in.Version); s.Class == ClassSingleton && autoscale.Enabled {
-		f.mu.Unlock()
-		return Summary{}, &SingletonError{Integration: id, Reason: s.Reason}
 	}
 	a := e.auto.settings
 	f.mu.Unlock()

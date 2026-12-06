@@ -41,8 +41,11 @@ type Config struct {
 	// Runtime keeps the manifests of versions derived before they were
 	// kept; default Store, when it is one.
 	Runtime store.Runtime
-	Logger  *slog.Logger     // default slog.Default()
-	Now     func() time.Time // default time.Now
+	// RetryInterval is how often what Prime could not derive is tried
+	// again (see Run). Default 30s.
+	RetryInterval time.Duration
+	Logger        *slog.Logger     // default slog.Default()
+	Now           func() time.Time // default time.Now
 }
 
 // Service is the Design mode. Its methods are safe for concurrent use; the
@@ -54,6 +57,9 @@ type Service struct {
 
 	mu    sync.Mutex
 	locks map[string]chan struct{} // per integration; never removed, as integrations are not
+	// retry are the versions the fleet runs by that Prime could not
+	// derive; Run tries them again.
+	retry map[versionKey]struct{}
 }
 
 // New returns a Service.
@@ -66,6 +72,9 @@ func New(cfg Config) (*Service, error) {
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
+	}
+	if cfg.RetryInterval <= 0 {
+		cfg.RetryInterval = DefaultRetryInterval
 	}
 	return &Service{cfg: cfg, log: cfg.Logger, locks: make(map[string]chan struct{})}, nil
 }

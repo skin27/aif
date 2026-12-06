@@ -39,6 +39,13 @@ func (s *Service) view(ctx context.Context, id string, d store.Draft) (Draft, er
 				return Draft{}, fmt.Errorf("validate: %w", err)
 			}
 			caps = storeCaps(v.Capabilities)
+			// Kept, so that the next read needs no workbench; only on the
+			// draft as it was read.
+			if rt := s.runtime(); rt != nil {
+				if err := rt.SetDraftCapabilities(ctx, id, d.UpdatedAt, caps); err != nil {
+					return Draft{}, err
+				}
+			}
 		}
 		out.Capabilities = designCaps(caps)
 		out.Ungrantable = Ungrantable(out.Capabilities)

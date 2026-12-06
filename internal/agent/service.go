@@ -130,7 +130,7 @@ func New(cfg Config) (*Service, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Service{
 		cfg: cfg, log: cfg.Logger.With("component", "assistant"), reg: reg,
-		deps:     &deps{fleet: cfg.Fleet, design: cfg.Design, runtimes: cfg.Runtimes, changes: cfg.Changes, sentinelNotes: cfg.SentinelNotes},
+		deps:     &deps{fleet: cfg.Fleet, design: cfg.Design, runtimes: cfg.Runtimes, changes: cfg.Changes, sentinelNotes: cfg.SentinelNotes, proposals: &proposals{}},
 		prompt:   prompt,
 		user:     &profile{reg: reg, system: systemPrompt, prompt: prompt, budget: cfg.Budget},
 		sentinel: sentinel,

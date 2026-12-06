@@ -157,6 +157,49 @@ func TestAutoscaleOnlyWhileRunning(t *testing.T) {
 	}
 }
 
+// The cooldown counts from the last step across a restart of the Factory.
+func TestCooldownAcrossARestart(t *testing.T) {
+	r, rt := autoscaled(t)
+	if s := r.look(rt, 35); s.Replicas != 4 {
+		t.Fatalf("first step: %d", s.Replicas)
+	}
+	r.clock.advance(10 * time.Second)
+	r.reopen()
+	r.event("api", running("api", rt.srv.URL, r.clock.Now(), 0))
+	r.poll()
+	r.f.checkRollouts(context.Background())
+	if s := r.look(rt, 60); s.State != StateRunning || s.Replicas != 4 {
+		t.Errorf("a step within the cooldown after a restart: %s, %d", s.State, s.Replicas)
+	}
+	r.clock.advance(51 * time.Second)
+	if s := r.look(rt, 60); s.Replicas != 5 {
+		t.Errorf("after the cooldown: %d", s.Replicas)
+	}
+}
+
+// A step decided before a deploy started a rollout is not taken after it.
+func TestNoStepAfterARolloutStarted(t *testing.T) {
+	r, _ := autoscaled(t)
+	ctx := context.Background()
+	if _, err := r.db.AddVersion(ctx, "api", 1, store.NewVersion{Source: "v2", Derived: &store.Derived{
+		Parsed: true, Graph: "{}", FlowCount: 1, Scaling: store.ScalingScalable,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	r.f.SetScaling("api", 2, store.ScalingScalable, "")
+	// Decided: 1 -> 4. Then the deploy.
+	if s, err := r.f.Deploy(ctx, "api", 2); err != nil || s.Rollout.Phase != RolloutProgressing {
+		t.Fatalf("deploy: %+v, %v", s.Rollout, err)
+	}
+	applied := len(r.orch.specs())
+	if err := r.f.autoscaleStep(ctx, "api", 1, 4, "in flight 35 over 1 ready instance, target 10"); err != nil {
+		t.Fatal(err)
+	}
+	if s := r.summary("api"); s.Replicas != 1 || !s.Scaling.Autoscale.Last.At.IsZero() || len(r.orch.specs()) != applied {
+		t.Errorf("a step during the rollout: wanted %d, last %+v", s.Replicas, s.Scaling.Autoscale.Last)
+	}
+}
+
 func TestAManualScaleTurnsAutoscalingOff(t *testing.T) {
 	r, rt := autoscaled(t)
 	r.look(rt, 35) // 1 -> 4

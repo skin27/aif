@@ -28,6 +28,20 @@
             "protocol": "TCP",
             "port": 53
           }
+        ],
+        "to": [
+          {
+            "podSelector": {
+              "matchLabels": {
+                "k8s-app": "kube-dns"
+              }
+            },
+            "namespaceSelector": {
+              "matchLabels": {
+                "kubernetes.io/metadata.name": "kube-system"
+              }
+            }
+          }
         ]
       },
       {

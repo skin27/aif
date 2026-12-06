@@ -338,6 +338,35 @@ func TestNoSecondPendingProposal(t *testing.T) {
 	}
 }
 
+// The tool calls of one answer run at once: two proposals of one kind for
+// one integration in one answer make one change request.
+func TestNoSecondProposalInOneAnswer(t *testing.T) {
+	e := newEnv(t, agentrig.Options{})
+	e.fleet.set("orders", fleet.StateFailed, "exited")
+	var uses []agenttest.ToolUse
+	for i := 0; i < 4; i++ {
+		uses = append(uses, agenttest.ToolUse{Name: "propose_stop", Input: map[string]any{"integration": "orders", "rationale": "it fails"}})
+	}
+	e.r.Script.Add(agenttest.Step{Tools: uses}, agenttest.Step{Text: "Proposed a stop."})
+	o := e.runNow().LastOutcome
+	if len(o.Changes) != 1 {
+		t.Errorf("proposed %v, want one", o.Changes)
+	}
+	list, _ := e.r.Changes.List(context.Background(), changes.StatusPending, "orders")
+	if len(list) != 1 {
+		t.Errorf("%d pending, want one", len(list))
+	}
+	refused := 0
+	for _, r := range agentrig.ToolResults(e.r.Script.Requests()[1]) {
+		if r.IsError && strings.Contains(r.Content, "pending already") {
+			refused++
+		}
+	}
+	if refused != 3 {
+		t.Errorf("%d refused, want 3", refused)
+	}
+}
+
 func TestUnavailableWithoutCredentials(t *testing.T) {
 	checker := &agentrig.Checker{St: agent.Status{Available: false, Reason: "no credentials: run ant auth login"}}
 	e := newEnv(t, agentrig.Options{Checker: checker})

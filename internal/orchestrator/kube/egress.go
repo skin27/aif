@@ -20,14 +20,23 @@ import (
 // integration.
 func EgressPolicyName(id string) string { return "aif-" + id + "-egress" }
 
-// dnsPort is the port of DNS, which every runtime may reach: it resolves the
-// names of its grants.
-const dnsPort = 53
+// DNS, which every runtime may reach: it resolves the names of its grants.
+// The cluster's DNS pods, as kube-dns and CoreDNS are labelled, in
+// kube-system, on port 53.
+const (
+	dnsPort           = 53
+	dnsNamespaceLabel = "kubernetes.io/metadata.name"
+	dnsNamespace      = "kube-system"
+	dnsPodLabel       = "k8s-app"
+	dnsPodName        = "kube-dns"
+)
 
 // RenderEgressPolicy renders the egress NetworkPolicy of an integration: its
-// pods may reach DNS, and the ports of its net.connect grants, on any
-// address, and nothing else. ports are those ports, sorted; version is the
-// version last applied, for its label.
+// pods may reach the cluster's DNS (the kube-dns pods in kube-system, port
+// 53), and the ports of its net.connect grants on any address, and nothing
+// else. ports are those ports, sorted; version is the version last applied,
+// for its label. A cluster whose DNS pods are labelled otherwise needs a
+// policy of its own that admits them.
 //
 // Hosts are enforced by DIF's sandbox, not by the network: a NetworkPolicy
 // selects addresses, and a granted host name says nothing about where DNS
@@ -38,6 +47,10 @@ func RenderEgressPolicy(namespace, id string, version int, ports []int32) *netwo
 	tcp, udp := corev1.ProtocolTCP, corev1.ProtocolUDP
 	dns := intstr.FromInt32(dnsPort)
 	rules := []networkingv1.NetworkPolicyEgressRule{{
+		To: []networkingv1.NetworkPolicyPeer{{
+			NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{dnsNamespaceLabel: dnsNamespace}},
+			PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{dnsPodLabel: dnsPodName}},
+		}},
 		Ports: []networkingv1.NetworkPolicyPort{{Protocol: &udp, Port: &dns}, {Protocol: &tcp, Port: &dns}},
 	}}
 	if len(ports) > 0 {

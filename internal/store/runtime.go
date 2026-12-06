@@ -15,6 +15,9 @@ type Capability struct {
 	Kind    string `json:"kind"`
 	Target  string `json:"target"`
 	Dynamic bool   `json:"dynamic,omitempty"`
+	// Undeclared says that the step declares no capabilities, so that
+	// nobody can tell what it touches: Kind and Target are then *.
+	Undeclared bool `json:"undeclared,omitempty"`
 }
 
 // VersionCapabilities is the manifest of one version whose manifest is
@@ -93,6 +96,10 @@ type Runtime interface {
 	// SetCapabilities records the manifest of a version that was derived
 	// before manifests were kept. A manifest that is known is not changed.
 	SetCapabilities(ctx context.Context, id string, number int, caps []Capability) error
+	// SetDraftCapabilities records the manifest of a draft kept before
+	// manifests were, when it is still the draft last updated at that time
+	// and has none known; otherwise it changes nothing.
+	SetDraftCapabilities(ctx context.Context, id string, updatedAt time.Time, caps []Capability) error
 	// VersionCapabilities returns the manifest of every version whose
 	// manifest is known.
 	VersionCapabilities(ctx context.Context) ([]VersionCapabilities, error)

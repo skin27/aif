@@ -252,6 +252,9 @@ func serve(ctx context.Context, opts options, stderr io.Writer) (err error) {
 			failed <- err
 		}
 	})
+	// What Prime could not derive (the workbench was down) is tried again,
+	// so that a version that runs gets its grants.
+	fleetDone.Go(func() { ds.Run(fleetCtx) })
 	serverDone.Go(func() {
 		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			failed <- fmt.Errorf("serve: %w", err)

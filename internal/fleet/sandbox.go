@@ -25,16 +25,29 @@ func (e *UngrantableError) Error() string {
 // UngrantableText says in words which capabilities the sandbox cannot grant.
 func UngrantableText(caps []store.Capability) string {
 	parts := make([]string, 0, len(caps))
+	var undeclared []string
 	for _, c := range caps {
+		if c.Undeclared {
+			undeclared = append(undeclared, c.Flow+"/"+c.Step)
+			continue
+		}
 		parts = append(parts, c.Kind+" "+c.Target)
 	}
 	slices.Sort(parts)
 	parts = slices.Compact(parts)
-	what := "a capability"
-	if len(parts) > 1 {
-		what = "capabilities"
+	var out []string
+	if len(parts) > 0 {
+		what := "a capability"
+		if len(parts) > 1 {
+			what = "capabilities"
+		}
+		out = append(out, what+" the sandbox cannot grant, as each is known only per message: "+strings.Join(parts, ", "))
 	}
-	return what + " the sandbox cannot grant, as each is known only per message: " + strings.Join(parts, ", ")
+	if len(undeclared) > 0 {
+		slices.Sort(undeclared)
+		out = append(out, "steps that declare no capabilities, so that the sandbox cannot tell what they touch: "+strings.Join(slices.Compact(undeclared), ", "))
+	}
+	return strings.Join(out, "; and ")
 }
 
 // Ungrantable returns the capabilities of a manifest that DIF's sandbox
@@ -42,7 +55,7 @@ func UngrantableText(caps []store.Capability) string {
 func Ungrantable(caps []store.Capability) []store.Capability {
 	out := []store.Capability{}
 	for _, c := range caps {
-		if !orchestrator.Grantable(c.Kind, c.Target, c.Dynamic) {
+		if c.Undeclared || !orchestrator.Grantable(c.Kind, c.Target, c.Dynamic) {
 			out = append(out, c)
 		}
 	}
@@ -54,7 +67,7 @@ func Ungrantable(caps []store.Capability) []store.Capability {
 func Grants(caps []store.Capability) []orchestrator.Grant {
 	grants := make([]orchestrator.Grant, 0, len(caps))
 	for _, c := range caps {
-		if orchestrator.Grantable(c.Kind, c.Target, c.Dynamic) {
+		if !c.Undeclared && orchestrator.Grantable(c.Kind, c.Target, c.Dynamic) {
 			grants = append(grants, orchestrator.Grant{Kind: c.Kind, Target: c.Target})
 		}
 	}

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/skin27/aif/internal/changes"
@@ -167,6 +168,30 @@ func targetName(id, flow, step string) string {
 	return target
 }
 
+// proposals serialises the sentinel's proposals per integration, so that
+// the check of what is pending and the proposal it allows are one step:
+// the tool calls of one answer run at once.
+type proposals struct {
+	mu    sync.Mutex
+	locks map[string]*sync.Mutex
+}
+
+// lock takes the turn of an integration and returns what releases it.
+func (p *proposals) lock(id string) func() {
+	p.mu.Lock()
+	if p.locks == nil {
+		p.locks = make(map[string]*sync.Mutex)
+	}
+	l, ok := p.locks[id]
+	if !ok {
+		l = &sync.Mutex{}
+		p.locks[id] = l
+	}
+	p.mu.Unlock()
+	l.Lock()
+	return l.Unlock
+}
+
 // sentinelPropose is a mutate tool by the sentinel's rule: it does not
 // propose a change of a kind the integration has pending already.
 func sentinelPropose(kind string, run func(ctx context.Context, c *call) (any, error)) func(ctx context.Context, c *call) (any, error) {
@@ -175,6 +200,7 @@ func sentinelPropose(kind string, run func(ctx context.Context, c *call) (any, e
 		if err := json.Unmarshal(c.input, &in); err != nil {
 			return nil, fmt.Errorf("read the input: %w", err)
 		}
+		defer c.deps.proposals.lock(in.Integration)()
 		pending, err := c.deps.changes.List(ctx, changes.StatusPending, in.Integration)
 		if err != nil {
 			return nil, err

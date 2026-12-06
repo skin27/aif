@@ -61,6 +61,19 @@ func (s *SQLite) SetCapabilities(ctx context.Context, id string, number int, cap
 	return nil
 }
 
+// SetDraftCapabilities implements Runtime.
+func (s *SQLite) SetDraftCapabilities(ctx context.Context, id string, updatedAt time.Time, caps []Capability) error {
+	column, err := encodeCapabilities(true, caps)
+	if err != nil {
+		return err
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE draft SET capabilities = ?
+		WHERE integration_id = ? AND updated_at = ? AND capabilities = ''`, column, id, toMillis(updatedAt)); err != nil {
+		return fmt.Errorf("set draft capabilities: %w", err)
+	}
+	return nil
+}
+
 // VersionCapabilities implements Runtime.
 func (s *SQLite) VersionCapabilities(ctx context.Context) ([]VersionCapabilities, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT integration_id, number, capabilities FROM version

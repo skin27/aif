@@ -133,12 +133,14 @@ func (s *Service) Prime(ctx context.Context) error {
 			// Nor its manifest, which grants its runtimes what they may
 			// touch: a version of before slice 6 that runs needs it now.
 			if _, err := s.manifest(ctx, k.id, &v); err != nil {
-				s.log.Warn("manifest of a version not derived; it runs granted nothing until it is", "integration", k.id, "version", k.version, "error", err)
+				s.log.Warn("manifest of a version not derived; it runs granted nothing until it is, which is tried again", "integration", k.id, "version", k.version, "error", err)
+				s.retryLater(k.id, k.version)
 			}
 			continue
 		}
 		if _, _, err := s.deriveNow(ctx, k.id, &v, counted[k]); err != nil {
-			s.log.Warn("version not derived, it will be when it is needed", "integration", k.id, "version", k.version, "error", err)
+			s.log.Warn("version not derived, it is tried again", "integration", k.id, "version", k.version, "error", err)
+			s.retryLater(k.id, k.version)
 		}
 	}
 	return nil

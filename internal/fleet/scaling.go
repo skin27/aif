@@ -214,12 +214,16 @@ func (f *Fleet) scale(ctx context.Context, id string, replicas int, expect *Expe
 // ErrInvalidBounds. A singleton runs 1 to 1: other bounds are a
 // *SingletonError, and 1 to 1 changes nothing that is stored.
 func (f *Fleet) SetBounds(ctx context.Context, id string, minReplicas, maxReplicas int) (Summary, error) {
+	f.commands.Lock()
+	defer f.commands.Unlock()
+	return f.setBounds(ctx, id, minReplicas, maxReplicas)
+}
+
+// setBounds is SetBounds; the caller holds f.commands.
+func (f *Fleet) setBounds(ctx context.Context, id string, minReplicas, maxReplicas int) (Summary, error) {
 	if minReplicas < 1 || maxReplicas < minReplicas {
 		return Summary{}, fmt.Errorf("%d to %d: %w", minReplicas, maxReplicas, ErrInvalidBounds)
 	}
-	f.commands.Lock()
-	defer f.commands.Unlock()
-
 	f.mu.Lock()
 	e := f.entries[id]
 	if e == nil {

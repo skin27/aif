@@ -136,6 +136,42 @@ func TestGrantsLearnedLater(t *testing.T) {
 	}
 }
 
+// A Factory that starts again in the middle of a rollout learns the grants
+// of the versions that run from their Secrets: the old version's ports stay
+// open until its pods are gone.
+func TestEgressAfterARestartMidRollout(t *testing.T) {
+	v1, v2 := spec("orders", 1, 1, false), spec("orders", 2, 1, false)
+	v1.Grants = []orchestrator.Grant{{Kind: "net.connect", Target: "api.example.com:443"}}
+	v2.Grants = []orchestrator.Grant{{Kind: "net.connect", Target: "db.example.com:5432"}}
+	s1, err := RenderSecret(ns, v1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2, err := RenderSecret(ns, v2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newFixture(t, Config{}, s1, s2, runningPod("orders", "aif-orders-a", 1, "10.0.0.7", t0, 0))
+	f.instances("orders", func(in []orchestrator.Instance) bool { return len(in) == 1 })
+	f.apply(v2)
+	np, err := f.client.NetworkingV1().NetworkPolicies(ns).Get(context.Background(), EgressPolicyName("orders"), metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ports []int
+	for _, rule := range np.Spec.Egress[1:] {
+		for _, p := range rule.Ports {
+			ports = append(ports, p.Port.IntValue())
+		}
+	}
+	if !reflect.DeepEqual(ports, []int{443, 5432}) {
+		t.Errorf("ports after a restart mid-rollout = %v", ports)
+	}
+	if f.actions("create", "secrets") != 0 {
+		t.Error("a Secret that exists with its grants was made again")
+	}
+}
+
 // The egress policy opens DNS and the ports of the net.connect grants of the
 // versions that run: during a rollout both, after it the new one's.
 func TestEgressFollowsTheVersionsThatRun(t *testing.T) {

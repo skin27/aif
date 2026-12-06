@@ -80,6 +80,9 @@ type Capability struct {
 	Kind    string `json:"kind"`
 	Target  string `json:"target"`
 	Dynamic bool   `json:"dynamic,omitempty"`
+	// Undeclared says that the step declares no capabilities, so that
+	// nobody can tell what it touches: Kind and Target are then *.
+	Undeclared bool `json:"undeclared,omitempty"`
 }
 
 // TestReport is what dif_test says of the test blocks of a document. The
