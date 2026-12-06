@@ -80,7 +80,10 @@ export interface Api {
 
 	listVersions(id: string): Promise<Answer<P<'/versions'>, 'get', 200>>;
 	getVersion(id: string, version: number): Promise<VersionAnswer>;
-	/** The draft, or `undefined` when there is none. */
+	/**
+	 * The draft, or `undefined` when there is none (a 404 with `code:
+	 * no-draft`). Any other 404 is a missing integration, and is thrown.
+	 */
 	getDraft(id: string): Promise<DraftAnswer | undefined>;
 	putDraft(id: string, body: BodyOf<P<'/draft'>, 'put'>): Promise<DraftAnswer>;
 	editDraft(id: string, body: BodyOf<P<'/draft/edits'>, 'post'>): Promise<DraftAnswer>;
@@ -112,6 +115,9 @@ export interface ApiOptions {
 	 */
 	designTimeout?: number;
 }
+
+/** The largest document the Factory takes, in bytes of UTF-8. */
+export const MAX_DOCUMENT_BYTES = 1024 * 1024;
 
 function isProblem(value: unknown): value is Problem {
 	return (
@@ -267,11 +273,22 @@ export function createApi(
 			try {
 				return await get('/api/integrations/{id}/draft', { id });
 			} catch (error) {
-				if (error instanceof ApiError && error.status === 404) return undefined;
+				if (error instanceof ApiError && error.status === 404 && error.problem.code === 'no-draft') return undefined;
 				throw error;
 			}
 		},
-		putDraft: (id, body) => change('PUT', '/api/integrations/{id}/draft', { id }, body),
+		async putDraft(id, body) {
+			// Refused before it is sent: the Factory would answer 413.
+			const size = new TextEncoder().encode(body.source).length;
+			if (size > MAX_DOCUMENT_BYTES) {
+				throw new ApiError({
+					title: 'The document is too large',
+					status: 413,
+					detail: `It is ${Math.ceil(size / 1024)} KiB; a document is at most 1 MiB.`
+				});
+			}
+			return change('PUT', '/api/integrations/{id}/draft', { id }, body);
+		},
 		editDraft: (id, body) => change('POST', '/api/integrations/{id}/draft/edits', { id }, body),
 		saveDraft: (id, body) => change('POST', '/api/integrations/{id}/draft/save', { id }, body),
 		discardDraft: (id) => remove('/api/integrations/{id}/draft', { id }),

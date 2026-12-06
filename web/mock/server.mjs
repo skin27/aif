@@ -26,8 +26,13 @@
 //   DELETE /__mock/integrations/{id}           removes one
 //   POST   /__mock/stream                      {"up":false} drops the stream and refuses
 //                                              new ones; {"up":true} accepts them again
-//   POST   /__mock/fail-next                   {"status":503,"title":"...","detail":"..."}
-//                                              the next Play or Stop answers this Problem
+//   POST   /__mock/fail-next                   {"status":503,"title":"...","detail":"...",
+//                                               "code":"...","diagnostics":[...],"route":"..."}
+//                                              the next call of that route answers this
+//                                              Problem: `command` (Play or Stop, the
+//                                              default), `draft` (GET), `versions`,
+//                                              `version`, `catalog` (an entry), `diff`,
+//                                              `deploy` or `save`
 //   POST   /__mock/integrations/{id}/version   {"message":"..."} saves a version as if
 //                                              someone else did (a draft becomes stale)
 
@@ -72,7 +77,8 @@ const REVISION = /^([1-9][0-9]*|draft)$/;
 
 const ID_PATTERN = /^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$/;
 const STATES = ['stopped', 'starting', 'running', 'degraded', 'failed', 'stopping'];
-const MAX_SOURCE_BYTES = 4 * 1024 * 1024;
+const MAX_SOURCE_BYTES = 1024 * 1024;
+const ROUTES = ['command', 'draft', 'versions', 'version', 'catalog', 'diff', 'deploy', 'save'];
 const MINUTE = 60_000;
 
 const CONTENT_TYPES = {
@@ -511,13 +517,27 @@ export function createMock(options = {}) {
 		response.end(text);
 	}
 
-	function problem(response, status, title, detail) {
+	function problem(response, status, title, detail, extra = {}) {
 		const body = { title, status };
 		if (detail !== undefined) body.detail = detail;
+		Object.assign(body, extra);
 		json(response, status, body, 'application/problem+json');
 	}
 
-	async function readJson(request, limit = MAX_SOURCE_BYTES + 64 * 1024) {
+	/** Answers the failure a test queued for this route, if any; true when it did. */
+	function forced(response, route) {
+		const index = failNext.findIndex((failure) => failure.route === route);
+		if (index < 0) return false;
+		const [failure] = failNext.splice(index, 1);
+		const extra = {};
+		if (failure.code) extra.code = failure.code;
+		if (failure.diagnostics) extra.diagnostics = failure.diagnostics;
+		problem(response, failure.status, failure.title, failure.detail, extra);
+		return true;
+	}
+
+	// A JSON-escaped document of 1 MiB fits; the size rule is checked on the decoded source.
+	async function readJson(request, limit = 6 * MAX_SOURCE_BYTES + 64 * 1024) {
 		const chunks = [];
 		let size = 0;
 		for await (const chunk of request) {
@@ -576,6 +596,7 @@ export function createMock(options = {}) {
 		}
 		if (resource === 'catalog' && method === 'GET') {
 			if (parts.length === 1) return json(response, 200, CATALOG_LIST);
+			if (forced(response, 'catalog')) return;
 			const entry = parts.length === 2 ? CATALOG[parts[1]] : undefined;
 			if (!entry) return problem(response, 404, 'No such step', `The catalog has no step "${parts[1]}".`);
 			return json(response, 200, entry);
@@ -594,8 +615,7 @@ export function createMock(options = {}) {
 		if (parts.length === 2 && method === 'GET') return json(response, 200, detail(item));
 
 		if (parts.length === 3 && (action === 'play' || action === 'stop') && method === 'POST') {
-			const forced = failNext.shift();
-			if (forced) return problem(response, forced.status, forced.title, forced.detail);
+			if (forced(response, 'command')) return;
 			if (action === 'play') play(item);
 			else stop(item);
 			return json(response, 202, summary(item));
@@ -616,7 +636,7 @@ export function createMock(options = {}) {
 	// --- slice 2: versions, the draft, deploy, diff, notes -------------------
 
 	function invalid(response, status, title, detail, diagnostics) {
-		const body = { title, status };
+		const body = { title, status, code: 'invalid-document' };
 		if (detail !== undefined) body.detail = detail;
 		if (diagnostics) body.diagnostics = diagnostics.slice(0, 200);
 		json(response, status, body, 'application/problem+json');
@@ -704,7 +724,7 @@ export function createMock(options = {}) {
 			try {
 				body = await readJson(request);
 			} catch (error) {
-				if (error.status === 413) return problem(response, 413, 'The document is too large', 'A source is at most 4 MiB.');
+				if (error.status === 413) return problem(response, 413, 'The document is too large', 'A source is at most 1 MiB.');
 				return problem(response, 400, 'Invalid request', error.message);
 			}
 			if (typeof body !== 'object' || body === null || Array.isArray(body)) {
@@ -713,6 +733,7 @@ export function createMock(options = {}) {
 		}
 
 		if (what === 'versions' && method === 'GET') {
+			if (forced(response, rest.length === 1 ? 'versions' : 'version')) return;
 			if (rest.length === 1) {
 				return json(response, 200, { versions: [...item.versions].reverse().map((version) => versionSummary(item, version)) });
 			}
@@ -724,7 +745,8 @@ export function createMock(options = {}) {
 
 		if (what === 'draft' && rest.length === 1) {
 			if (method === 'GET') {
-				if (!item.draft) return problem(response, 404, 'No draft', `Integration "${item.id}" has no draft.`);
+				if (forced(response, 'draft')) return;
+				if (!item.draft) return problem(response, 404, 'No draft', `Integration "${item.id}" has no draft.`, { code: 'no-draft' });
 				return json(response, 200, draftOut(item));
 			}
 			if (method === 'DELETE') {
@@ -738,7 +760,7 @@ export function createMock(options = {}) {
 			if (method === 'PUT') {
 				if (typeof body.source !== 'string') return problem(response, 400, 'Invalid source', 'source is required.');
 				if (Buffer.byteLength(body.source) > MAX_SOURCE_BYTES) {
-					return problem(response, 413, 'The document is too large', 'A source is at most 4 MiB.');
+					return problem(response, 413, 'The document is too large', 'A source is at most 1 MiB.');
 				}
 				const baseNumber = item.draft?.baseVersion ?? body.baseVersion ?? latestOf(item).number;
 				const base = versionOf(item, baseNumber);
@@ -796,8 +818,9 @@ export function createMock(options = {}) {
 		}
 
 		if (what === 'draft' && sub === 'save' && rest.length === 2 && method === 'POST') {
+			if (forced(response, 'save')) return;
 			const draft = item.draft;
-			if (!draft) return problem(response, 404, 'No draft', `Integration "${item.id}" has no draft.`);
+			if (!draft) return problem(response, 404, 'No draft', `Integration "${item.id}" has no draft.`, { code: 'no-draft' });
 			if (body.message !== undefined && (typeof body.message !== 'string' || body.message.length > 500)) {
 				return problem(response, 400, 'Invalid message', 'message is text of at most 500 characters.');
 			}
@@ -807,11 +830,14 @@ export function createMock(options = {}) {
 					response,
 					409,
 					'The draft is not based on the latest version',
-					`It was made from version ${draft.baseVersion}; version ${latest.number} was saved since.`
+					`It was made from version ${draft.baseVersion}; version ${latest.number} was saved since.`,
+					{ code: 'stale-base' }
 				);
 			}
 			if (draft.canonical === latest.canonical) {
-				return problem(response, 409, 'The draft does not differ from its base version', 'There is nothing to save.');
+				return problem(response, 409, 'The draft does not differ from its base version', 'There is nothing to save.', {
+					code: 'no-change'
+				});
 			}
 			const validation = draft.graph ? validate(draft.graph, draft.source, CATALOG, iso()) : draft.validation;
 			if (!validation.valid) {
@@ -833,6 +859,7 @@ export function createMock(options = {}) {
 		}
 
 		if (what === 'deploy' && rest.length === 1 && method === 'POST') {
+			if (forced(response, 'deploy')) return;
 			const number = body.version;
 			if (!Number.isInteger(number) || number < 1) return problem(response, 400, 'Invalid version', 'version is a whole number from 1.');
 			if (!versionOf(item, number)) return problem(response, 404, 'Version not found', `There is no version ${number}.`);
@@ -841,6 +868,7 @@ export function createMock(options = {}) {
 		}
 
 		if (what === 'diff' && rest.length === 1 && method === 'GET') {
+			if (forced(response, 'diff')) return;
 			const from = url.searchParams.get('from');
 			const to = url.searchParams.get('to');
 			if (!from || !to || !REVISION.test(from) || !REVISION.test(to)) {
@@ -896,7 +924,7 @@ export function createMock(options = {}) {
 		try {
 			body = await readJson(request);
 		} catch (error) {
-			if (error.status === 413) return problem(response, 413, 'The document is too large', 'A source is at most 4 MiB.');
+			if (error.status === 413) return problem(response, 413, 'The document is too large', 'A source is at most 1 MiB.');
 			return problem(response, 400, 'Invalid request', error.message);
 		}
 		const { name, source } = body;
@@ -905,7 +933,7 @@ export function createMock(options = {}) {
 		}
 		if (typeof source !== 'string') return problem(response, 400, 'Invalid source', 'source is required.');
 		if (Buffer.byteLength(source) > MAX_SOURCE_BYTES) {
-			return problem(response, 413, 'The document is too large', 'A source is at most 4 MiB.');
+			return problem(response, 413, 'The document is too large', 'A source is at most 1 MiB.');
 		}
 		const id = body.id ?? deriveId(name);
 		if (typeof id !== 'string' || !ID_PATTERN.test(id)) {
@@ -945,10 +973,15 @@ export function createMock(options = {}) {
 			return json(response, 200, { up: streamUp });
 		}
 		if (parts[0] === 'fail-next' && method === 'POST') {
+			const route = body.route ?? 'command';
+			if (!ROUTES.includes(route)) return problem(response, 400, 'Invalid route', `route is one of ${ROUTES.join(', ')}.`);
 			failNext.push({
+				route,
 				status: Number.isInteger(body.status) ? body.status : 500,
 				title: typeof body.title === 'string' ? body.title : 'The mock was told to fail',
-				detail: typeof body.detail === 'string' ? body.detail : undefined
+				detail: typeof body.detail === 'string' ? body.detail : undefined,
+				code: typeof body.code === 'string' ? body.code : undefined,
+				diagnostics: Array.isArray(body.diagnostics) ? body.diagnostics : undefined
 			});
 			return json(response, 200, { queued: failNext.length });
 		}

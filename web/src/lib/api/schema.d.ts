@@ -361,6 +361,11 @@ export interface components {
             title: string;
             status: number;
             detail?: string;
+            /**
+             * @description A stable word for the cases a client tells apart, where one status has several meanings; absent elsewhere. `no-draft`: the 404 of a draft operation on an integration that exists but has no draft. `stale-base`: the 409 of a save whose draft is not based on the latest version. `no-change`: the 409 of a save whose draft does not differ from its base. `invalid-document`: every 422 that refuses a document (with `diagnostics`). `workbench-unavailable`: a 503 because the workbench cannot be reached.
+             * @enum {string}
+             */
+            code?: "no-draft" | "stale-base" | "no-change" | "invalid-document" | "workbench-unavailable";
             /** @description Only on a 422 that refuses a document; at most 200. */
             diagnostics?: components["schemas"]["Diagnostic"][];
         };
@@ -380,7 +385,7 @@ export interface components {
         Counters: {
             /**
              * Format: int64
-             * @description Messages processed to the end, also those an error route handled. Cumulative; never goes down. For an integration: the sum over its entry flows only (see FlowSummary.entry), so that a message that crosses several flows counts once; when the deployed version has no entry flow, the sum over all its flows.
+             * @description Messages processed to the end, also those an error route handled. Cumulative; never goes down. For an integration: for each version that ran, what that version's entry flows counted while it ran (all its flows when it has no entry flow), summed over the versions, so that a message that crosses several flows counts once. After a deploy that changes which flows are entry flows, this can differ from the sum of the flows marked `entry` in the detail, which are those of the deployed version. The per-minute buckets of `/stats` follow the same rule, minute by minute.
              */
             processed: number;
             /**
@@ -480,7 +485,7 @@ export interface components {
             /** @description Optional. Derived from the name when absent. */
             id?: components["schemas"]["IntegrationId"];
             name: string;
-            /** @description One DIL document: DIL text, JSON, YAML or XML. At most 4 MiB. */
+            /** @description One DIL document: DIL text, JSON, YAML or XML. At most 1 MiB. */
             source: string;
         };
         StatsBucket: {
@@ -685,7 +690,7 @@ export interface components {
         PutDraft: {
             /** @description Only when there is no draft yet: the version it is based on. Default, the latest version. Ignored when a draft exists. */
             baseVersion?: number;
-            /** @description One DIL document, DIL text, JSON, YAML or XML. At most 4 MiB. */
+            /** @description One DIL document, DIL text, JSON, YAML or XML. At most 1 MiB. Larger is refused with 413. */
             source: string;
         };
         SetOption: {
@@ -1053,6 +1058,15 @@ export interface operations {
                 };
             };
             404: components["responses"]["Problem"];
+            /** @description The version's canonical forms are not derived yet (a version made before slice 2) and the workbench cannot derive them now. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
         };
     };
     getDraft: {
@@ -1075,8 +1089,17 @@ export interface operations {
                     "application/json": components["schemas"]["Draft"];
                 };
             };
-            /** @description The integration does not exist, or has no draft. */
+            /** @description The integration does not exist, or has no draft (then with `code: no-draft`). */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The draft's base version is not derived yet and the workbench cannot derive it now. */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1288,6 +1311,15 @@ export interface operations {
             400: components["responses"]["Problem"];
             /** @description The integration, a version, or the draft does not exist. */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A version's canonical forms are not derived yet and the workbench cannot derive them now. */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

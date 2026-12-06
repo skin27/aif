@@ -169,11 +169,23 @@ describe('the client of slice 2', () => {
 		]);
 	});
 
-	it('answers no draft for a 404, and throws any other problem of it', async () => {
-		const missing = createApi(answering(404, { title: 'No draft', status: 404 }, 'application/problem+json'));
-		expect(await missing.getDraft('orders')).toBeUndefined();
-		const down = createApi(answering(503, { title: 'Down', status: 503 }, 'application/problem+json'));
-		expect(await problemOf(down.getDraft('orders'))).toMatchObject({ status: 503 });
+	it('answers no draft for a 404 with code no-draft; another 404 is a missing integration', async () => {
+		const none = createApi(answering(404, { title: 'No draft', status: 404, code: 'no-draft' }, 'application/problem+json'));
+		expect(await none.getDraft('orders')).toBeUndefined();
+		const gone = createApi(answering(404, { title: 'Integration not found', status: 404 }, 'application/problem+json'));
+		expect(await problemOf(gone.getDraft('orders'))).toMatchObject({ status: 404, title: 'Integration not found' });
+		const down = createApi(answering(503, { title: 'Down', status: 503, code: 'workbench-unavailable' }, 'application/problem+json'));
+		expect(await problemOf(down.getDraft('orders'))).toMatchObject({ status: 503, code: 'workbench-unavailable' });
+	});
+
+	it('refuses a document over 1 MiB before it is sent', async () => {
+		const fetch = answering(200, {});
+		const problem = await problemOf(createApi(fetch).putDraft('orders', { source: 'x'.repeat(1024 * 1024 + 1) }));
+
+		expect(problem).toMatchObject({ status: 413, title: 'The document is too large' });
+		expect(fetch).not.toHaveBeenCalled();
+		await createApi(fetch).putDraft('orders', { source: 'é'.repeat(512 * 1024) });
+		expect(fetch).toHaveBeenCalledTimes(1);
 	});
 
 	it('keeps the diagnostics of a 422', async () => {

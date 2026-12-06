@@ -329,6 +329,7 @@ describe('the mock answers with the shapes of the contract', () => {
 
 		expect(refused.status).toBe(422);
 		expect(check(refused.body, 'Problem')).toEqual([]);
+		expect(refused.body).toMatchObject({ code: 'invalid-document' });
 		expect((refused.body as { diagnostics: unknown[] }).diagnostics).toHaveLength(1);
 	});
 
@@ -567,6 +568,11 @@ describe('slice 2: the mock answers with the shapes of the contract', () => {
 		const none = await call('GET', '/api/integrations/orders/draft');
 		expect(none.status).toBe(404);
 		expect(check(none.body, 'Problem')).toEqual([]);
+		expect(none.body).toMatchObject({ code: 'no-draft' });
+		// A missing integration is a 404 without that code.
+		const gone = await call('GET', '/api/integrations/nope/draft');
+		expect(gone.status).toBe(404);
+		expect((gone.body as { code?: string }).code).toBeUndefined();
 
 		const edited = await call('POST', '/api/integrations/orders/draft/edits', {
 			edits: [{ op: 'setOption', flow: 'intake', step: 'tick', option: 'period', value: 2500 }]
@@ -602,6 +608,7 @@ describe('slice 2: the mock answers with the shapes of the contract', () => {
 		const save = await call('POST', '/api/integrations/orders/draft/save', {});
 		expect(save.status).toBe(422);
 		expect(check(save.body, 'Problem')).toEqual([]);
+		expect(save.body).toMatchObject({ code: 'invalid-document' });
 		expect((save.body as { diagnostics: unknown[] }).diagnostics).toHaveLength(1);
 	});
 
@@ -692,7 +699,7 @@ describe('slice 2: the mock answers with the shapes of the contract', () => {
 		const unchanged = await call('POST', '/api/integrations/orders/draft/save', {});
 		expect(unchanged.status).toBe(409);
 		expect(check(unchanged.body, 'Problem')).toEqual([]);
-		expect((unchanged.body as { title: string }).title).toMatch(/does not differ/);
+		expect(unchanged.body).toMatchObject({ code: 'no-change' });
 
 		await call('POST', '/api/integrations/orders/draft/edits', {
 			edits: [{ op: 'setOption', flow: 'intake', step: 'tick', option: 'period', value: 3000 }]
@@ -700,7 +707,8 @@ describe('slice 2: the mock answers with the shapes of the contract', () => {
 		await call('POST', '/__mock/integrations/orders/version', { message: 'Elsewhere' });
 		const stale = await call('POST', '/api/integrations/orders/draft/save', {});
 		expect(stale.status).toBe(409);
-		expect((stale.body as { title: string }).title).toMatch(/latest/);
+		expect(stale.body).toMatchObject({ code: 'stale-base' });
+		expect(check(stale.body, 'Problem')).toEqual([]);
 	});
 
 	it('DELETE draft discards it, and again changes nothing', async () => {
@@ -754,6 +762,48 @@ describe('slice 2: the mock answers with the shapes of the contract', () => {
 		// The source as text keeps it too.
 		const put = await call('PUT', '/api/integrations/pricing/draft', { source: draft.source.replace('["EUR","USD"]', '["EUR", "GBP"]') });
 		expect((put.body as Draft).graph?.flows[0]?.steps.find((s) => s.id === 'currencies')?.options.value).toEqual(['EUR', 'GBP']);
+	});
+
+	it('a document over 1 MiB is refused with 413', async () => {
+		await call('POST', '/__mock/reset');
+		const big = await call('PUT', '/api/integrations/orders/draft', { source: `flow a {}\n#${'x'.repeat(1024 * 1024)}` });
+
+		expect(big.status).toBe(413);
+		expect(check(big.body, 'Problem')).toEqual([]);
+		// One that fits, escaped in JSON to more than 1 MiB, is taken.
+		const quoted = await call('PUT', '/api/integrations/orders/draft', { source: `flow a {}\n#${'"'.repeat(900 * 1024)}` });
+		expect(quoted.status).toBe(200);
+	});
+
+	it('the hooks queue a one-time failure for a read, answered once with its code', async () => {
+		await call('POST', '/__mock/reset');
+		for (const [route, path] of [
+			['draft', '/api/integrations/orders/draft'],
+			['versions', '/api/integrations/orders/versions'],
+			['version', '/api/integrations/orders/versions/1'],
+			['catalog', '/api/catalog/timer'],
+			['diff', '/api/integrations/orders/diff?from=1&to=1']
+		] as const) {
+			await call('POST', '/__mock/fail-next', { route, status: 503, title: 'Service Unavailable', code: 'workbench-unavailable' });
+
+			const failed = await call('GET', path);
+			expect(failed.status, route).toBe(503);
+			expect(check(failed.body, 'Problem'), route).toEqual([]);
+			expect(failed.body, route).toMatchObject({ code: 'workbench-unavailable' });
+			expect((await call('GET', path)).status, route).not.toBe(503);
+		}
+		expect((await call('POST', '/__mock/fail-next', { route: 'nope' })).status).toBe(400);
+	});
+
+	it('a deploy refused with 422 carries its diagnostics', async () => {
+		await call('POST', '/__mock/reset');
+		const diagnostics = [{ severity: 'error', code: 'unknown-option', message: 'timer: unknown option x', flow: 'intake', step: 'tick', option: 'x' }];
+		await call('POST', '/__mock/fail-next', { route: 'deploy', status: 422, title: 'Unprocessable Entity', code: 'invalid-document', diagnostics });
+
+		const refused = await call('POST', '/api/integrations/orders/deploy', { version: 1 });
+		expect(refused.status).toBe(422);
+		expect(check(refused.body, 'Problem')).toEqual([]);
+		expect(refused.body).toMatchObject({ code: 'invalid-document', diagnostics });
 	});
 
 	it('the catalog: the list, an entry, and 404 for a step it does not have', async () => {
