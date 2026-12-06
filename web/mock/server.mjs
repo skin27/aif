@@ -152,7 +152,9 @@ export function createMock(options = {}) {
 	const tickMs = options.tickMs ?? 250;
 	const deltaMs = options.deltaMs ?? 1000;
 	const pingMs = options.pingMs ?? 15_000;
-	const transitionMs = options.transitionMs ?? 700;
+	// Longer than a delta period, so that a state in between (starting,
+	// stopping) always goes out in a delta before the state it ends in.
+	const transitionMs = options.transitionMs ?? Math.round(deltaMs * 1.3);
 	const staticDir = options.staticDir ? path.resolve(options.staticDir) : undefined;
 
 	/** @type {Map<string, any>} */
