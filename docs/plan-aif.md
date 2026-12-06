@@ -3,7 +3,7 @@
 Status: slices 1 to 3 done (2026-12-05 and 2026-12-06), with the recommended
 decisions of section 9; each slice's "what was decided" records where it
 differs from this plan. Slice 4 is merged; its cluster acceptance waits for
-Docker. Slice 5's plan for DIF (`docs/plan-aif-trace.md` on DIF's branch
+Docker. Slice 6 is merged (2026-12-06), ahead of slice 5. Slice 5's plan for DIF (`docs/plan-aif-trace.md` on DIF's branch
 `aif/trace-plan`) waits for the owner's approval. For slice 5 the changes in the
 DIF repository are approved: a plan there first, then the build.
 
@@ -734,6 +734,94 @@ this slice: the history window at 10, 100 and 1,000 messages a second.
 - Optional: Postgres and leader election for a highly available Factory.
 - A load test: 100 integrations on 300 pods, tiles within 3 seconds of the
   runtime.
+
+#### Slice 6: what was decided
+
+Merged 2026-12-06, before slice 5 (which waits for its DIF plan):
+`aif/6-access`, `aif/6-runtime` (joined to access before its merge) and
+`aif/6-web`. The contract is 0.6.0. On `main` all of these pass:
+- `gofmt`, and `go vet` with every build tag, also for Linux;
+- `go test` with and without a real `dif`, and the race detector in WSL;
+- the six end-to-end demos with the process orchestrator. The new ones:
+  - access: sign in as an operator through a fake issuer, propose through
+    the scripted assistant, refused approval as the operator, approval as an
+    approver;
+  - sandbox: a granted flow runs, and a version that needs what cannot be
+    granted is refused with 422;
+- `npm run check`, 445 Vitest tests, and 139 Playwright specs against the
+  mock;
+- the six specs for a real backend, against the real Factory in open mode
+  and a real `dif`.
+
+**Not verified:**
+- **A real issuer:** sign-in is tested against a fake issuer in the tests.
+- **A real cluster:** Docker still does not start (see slice 4).
+- **The sentinel with the real model:** there are no credentials here; its
+  tests use the scripted model.
+
+Where slice 6 differs from what is written above, or adds to it:
+
+- **Built:**
+  - **Sign-in:** OIDC sign-in (code flow with PKCE) with server-side
+    sessions of 12 hours.
+  - **Roles:** viewer, operator, approver, admin, on every operation
+    (`x-aif-role`).
+  - **Personal access tokens,** which never approve, reject or make tokens.
+  - **Ownership:** conversations by owner, and who requested and decided
+    each change.
+  - **The Factory's MCP endpoint** at `/mcp`.
+  - **Sandboxed runtimes,** granted exactly their version's capabilities.
+  - **The autoscaler.**
+  - **The sentinel.**
+- **Two modes:**
+  - **Open mode:** no issuer, loopback only. Every request is the user
+    `local` with every role, so slices 1 to 4 run as before.
+  - **`--allow-remote` needs an issuer.** Startup refuses it without one.
+  - **The kind cluster runs in open mode:** the overlay `deploy/kind/open`
+    listens on the pod's loopback only. It is reached by port-forward, and
+    probed with `aif probe`. The base `deploy/k8s` runs in oidc mode; its
+    `--oidc-role` group names are placeholders.
+- **Not in slice 6, though listed above:**
+  - **The payload reader role:** it belongs with slice 5's payload proxy.
+  - **Auto-approval of a narrow class:** the sentinel only proposes.
+  - **Pooled placement.**
+  - **Postgres and leader election.**
+  - **The load test:** it needs a cluster.
+  - **R4:** DIF's record policy.
+- **The sandbox:**
+  - Every runtime runs with DIF's `--sandbox`, its `permissions` granting its
+    version's capabilities.
+  - **A version whose capabilities are not yet known runs granted nothing.**
+    That never means granted everything. The Factory retries their derivation
+    every 30 seconds.
+  - **What cannot be granted is refused before it runs (422):**
+    - a target known only per message (DIF's `dynamic`: `${...}`, `@{...}`,
+      `ENC(...)`, `*`);
+    - a listener on port 0, which DIF cannot grant;
+    - a step that declares no capabilities.
+
+    After an upgrade, a running version that needs any of these reads
+    `failed`.
+  - **In a cluster:** an egress NetworkPolicy per integration allows DNS to
+    kube-dns and the ports of its `net.connect` grants. Hosts are enforced by
+    DIF, not by the network.
+- **Attribution:**
+  - **The sentinel acts as the fixed user `sentinel`:** it proposes as
+    `requestedBy {kind: sentinel}`.
+  - **No agent writes over a note written by a person,** or by another user.
+  - **A logout the Factory cannot complete answers 503** (amended in the
+    contract), and the UI says the session still counts.
+- **Known limits:**
+  - **Passive FTP and FTPS** are blocked where NetworkPolicies are enforced:
+    their data ports are chosen by the server.
+  - **The sentinel's "backed up" rule** needs 5 minutes of data, so it finds
+    nothing in the first 5 minutes after a Factory restart.
+  - **Interrupted sign-ins:** a sign-in in progress across a Factory restart
+    ends as `authError=expired`.
+  - **Gaps in the contract:**
+    - there is no list of users, so an admin types a user id;
+    - there is no cheap "cannot be granted" flag on the summary;
+    - nothing warns before a session's 12 hours end.
 
 ## 8. How subagents build it
 
