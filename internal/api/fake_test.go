@@ -34,6 +34,44 @@ type fakeFleet struct {
 	played  []string
 	stopped []string
 	stats   []statsCall
+	scaled  []string // "id=replicas" or "id=min..max"
+	// scaleErr, when set, is what Scale and SetBounds return.
+	scaleErr error
+}
+
+func (f *fakeFleet) Scale(_ context.Context, id string, replicas int) (fleet.Summary, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.scaled = append(f.scaled, fmt.Sprintf("%s=%d", id, replicas))
+	if f.scaleErr != nil {
+		return fleet.Summary{}, f.scaleErr
+	}
+	d, ok := f.details[id]
+	if !ok {
+		return fleet.Summary{}, fmt.Errorf("integration %q: %w", id, fleet.ErrNotFound)
+	}
+	d.Replicas = replicas
+	if d.Desired == store.DesiredRunning {
+		d.ReplicasDesired = replicas
+	}
+	f.details[id] = d
+	return d.Summary, nil
+}
+
+func (f *fakeFleet) SetBounds(_ context.Context, id string, minReplicas, maxReplicas int) (fleet.Summary, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.scaled = append(f.scaled, fmt.Sprintf("%s=%d..%d", id, minReplicas, maxReplicas))
+	if f.scaleErr != nil {
+		return fleet.Summary{}, f.scaleErr
+	}
+	d, ok := f.details[id]
+	if !ok {
+		return fleet.Summary{}, fmt.Errorf("integration %q: %w", id, fleet.ErrNotFound)
+	}
+	d.Scaling.Min, d.Scaling.Max = minReplicas, maxReplicas
+	f.details[id] = d
+	return d.Summary, nil
 }
 
 func newFakeFleet(details ...fleet.Detail) *fakeFleet {
@@ -139,7 +177,9 @@ func ordersDetail() fleet.Detail {
 	return fleet.Detail{
 		Summary: fleet.Summary{
 			ID: "orders", Name: "Orders", Desired: store.DesiredRunning, State: fleet.StateDegraded,
-			Reason: "the runtime does not answer", Version: 3, ReplicasDesired: 1, ReplicasReady: 0,
+			Reason: "the runtime does not answer", Version: 3, ReplicasDesired: 1, ReplicasReady: 0, Replicas: 1,
+			Scaling:         fleet.Scaling{Class: fleet.ClassScalable, Min: 1, Max: 5},
+			Rollout:         fleet.Rollout{From: 2, To: 3, Phase: fleet.RolloutReverted, Reason: "version 3 kept failing (3 restarts): bind", StartedAt: at, EndedAt: at},
 			Counters:        fleet.Counters{Processed: 42, Failed: 2, InFlight: 1},
 			LastProcessedAt: at, LastFailedAt: at, UpdatedAt: at,
 		},
@@ -153,7 +193,7 @@ func ordersDetail() fleet.Detail {
 			{ID: "quiet", State: "unknown"},
 		},
 		Instances: []fleet.Instance{
-			{ID: "orders-0", State: fleet.InstanceUnreachable, StartedAt: at, Restarts: 2, Reason: "no answer"},
+			{ID: "orders-0", Version: 3, Node: "kind-worker", State: fleet.InstanceUnreachable, StartedAt: at, Restarts: 2, Reason: "no answer"},
 			{ID: "orders-1", State: fleet.InstanceStarting},
 		},
 		CreatedAt: at,
@@ -166,7 +206,8 @@ func billingDetail() fleet.Detail {
 	return fleet.Detail{
 		Summary: fleet.Summary{
 			ID: "billing", Name: "Billing", Desired: store.DesiredStopped, State: fleet.StateStopped,
-			Version: 1, UpdatedAt: at,
+			Version: 1, UpdatedAt: at, Replicas: 1,
+			Scaling: fleet.Scaling{Class: fleet.ClassSingleton, Reason: "flow tick, source t (timer)", Min: 1, Max: 1},
 		},
 		CreatedAt: at,
 	}

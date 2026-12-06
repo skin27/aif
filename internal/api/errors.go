@@ -14,6 +14,8 @@ const (
 	codeInvalidDocument      = "invalid-document"
 	codeWorkbenchUnavailable = "workbench-unavailable"
 	codeWorkbenchTimeout     = "workbench-timeout"
+	codeSingleton            = "singleton"
+	codeOutOfBounds          = "out-of-bounds"
 )
 
 // problemWith answers with a Problem whose title is not the status text, or

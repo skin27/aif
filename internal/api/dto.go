@@ -54,6 +54,8 @@ type integrationSummary struct {
 	LatestVersion   int      `json:"latestVersion"`
 	HasDraft        bool     `json:"hasDraft"`
 	Replicas        replicas `json:"replicas"`
+	Scaling         scaling  `json:"scaling"`
+	Rollout         *rollout `json:"rollout,omitempty"`
 	Counters        counters `json:"counters"`
 	LastProcessedAt utc      `json:"lastProcessedAt,omitzero"`
 	LastFailedAt    utc      `json:"lastFailedAt,omitzero"`
@@ -73,8 +75,26 @@ type flowSummary struct {
 	LastDurationMs  *float64 `json:"lastDurationMs,omitempty"`
 }
 
+type scaling struct {
+	Class       string `json:"class"`
+	Reason      string `json:"reason,omitempty"`
+	MinReplicas int    `json:"minReplicas"`
+	MaxReplicas int    `json:"maxReplicas"`
+}
+
+type rollout struct {
+	FromVersion int    `json:"fromVersion,omitempty"`
+	ToVersion   int    `json:"toVersion"`
+	Phase       string `json:"phase"`
+	Reason      string `json:"reason,omitempty"`
+	StartedAt   utc    `json:"startedAt"`
+	EndedAt     utc    `json:"endedAt,omitzero"`
+}
+
 type instance struct {
 	ID        string `json:"id"`
+	Version   int    `json:"version,omitempty"`
+	Node      string `json:"node,omitempty"`
 	State     string `json:"state"`
 	StartedAt utc    `json:"startedAt,omitzero"`
 	Restarts  int    `json:"restarts"`
@@ -140,11 +160,24 @@ func summaryView(s fleet.Summary) integrationSummary {
 		LatestVersion:   s.LatestVersion,
 		HasDraft:        s.HasDraft,
 		Replicas:        replicas{Desired: s.ReplicasDesired, Ready: s.ReplicasReady},
+		Scaling:         scalingView(s.Scaling),
+		Rollout:         rolloutView(s.Rollout),
 		Counters:        counterView(s.Counters),
 		LastProcessedAt: utc(s.LastProcessedAt),
 		LastFailedAt:    utc(s.LastFailedAt),
 		UpdatedAt:       utc(s.UpdatedAt),
 	}
+}
+
+func scalingView(s fleet.Scaling) scaling {
+	return scaling{Class: s.Class, Reason: s.Reason, MinReplicas: s.Min, MaxReplicas: s.Max}
+}
+
+func rolloutView(r fleet.Rollout) *rollout {
+	if !r.Active() {
+		return nil
+	}
+	return &rollout{FromVersion: r.From, ToVersion: r.To, Phase: r.Phase, Reason: r.Reason, StartedAt: utc(r.StartedAt), EndedAt: utc(r.EndedAt)}
 }
 
 func summaryViews(list []fleet.Summary) []integrationSummary {
@@ -180,6 +213,8 @@ func detailView(d fleet.Detail) integrationDetail {
 	for _, in := range d.Instances {
 		out.Instances = append(out.Instances, instance{
 			ID:        in.ID,
+			Version:   in.Version,
+			Node:      in.Node,
 			State:     string(in.State),
 			StartedAt: utc(in.StartedAt),
 			Restarts:  in.Restarts,

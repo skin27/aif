@@ -27,6 +27,8 @@ type Fleet interface {
 	Play(ctx context.Context, id string) (fleet.Summary, error)
 	Stop(ctx context.Context, id string) (fleet.Summary, error)
 	Stats(ctx context.Context, id, flow string, minutes int) ([]store.Bucket, error)
+	Scale(ctx context.Context, id string, replicas int) (fleet.Summary, error)
+	SetBounds(ctx context.Context, id string, minReplicas, maxReplicas int) (fleet.Summary, error)
 }
 
 // Design is what the routes need of the Design mode: everything on DIL
@@ -126,6 +128,8 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	api.Handle("/api/integrations/{id}/play", s.methods(map[string]http.HandlerFunc{http.MethodPost: s.playIntegration}))
 	api.Handle("/api/integrations/{id}/stop", s.methods(map[string]http.HandlerFunc{http.MethodPost: s.stopIntegration}))
 	api.Handle("/api/integrations/{id}/stats", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.getStats}))
+	api.Handle("/api/integrations/{id}/scale", s.methods(map[string]http.HandlerFunc{http.MethodPost: s.scaleIntegration}))
+	api.Handle("/api/integrations/{id}/scaling", s.methods(map[string]http.HandlerFunc{http.MethodPut: s.setScaling}))
 	api.Handle("/api/integrations/{id}/versions", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.slow(s.listVersions)}))
 	api.Handle("/api/integrations/{id}/versions/{version}", s.methods(map[string]http.HandlerFunc{http.MethodGet: s.slow(s.getVersion)}))
 	api.Handle("/api/integrations/{id}/draft", s.methods(map[string]http.HandlerFunc{

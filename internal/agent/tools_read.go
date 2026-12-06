@@ -83,6 +83,14 @@ func readTools() []*tool {
 			run:   getIntegration,
 		},
 		{
+			name: "get_rollout", tier: TierRead,
+			description: "Read how an integration is scaled and rolled out: its scaling class and bounds, the instances it " +
+				"should run and those ready, the last deploy as it reached the instances (progressing, or reverted or " +
+				"failed with the reason), and each instance with the version it runs and where.",
+			input: object([]string{"integration"}, map[string]*schema{"integration": idSchema()}),
+			run:   getRollout,
+		},
+		{
 			name: "get_graph", tier: TierRead,
 			description: "Read the structure of a revision of an integration: its flows, their steps (function, kind, links, " +
 				"the names of their options) and the links between flows. Option values are in get_source.",
@@ -199,12 +207,18 @@ type integrationRow struct {
 	Failed        int64      `json:"failed"`
 	InFlight      int64      `json:"inFlight"`
 	LastFailedAt  string     `json:"lastFailedAt,omitempty"`
+	// Replicas is how many instances run while it runs; Scaling its class.
+	Replicas      int    `json:"replicas"`
+	ReplicasReady int    `json:"replicasReady"`
+	Scaling       string `json:"scaling"`
+	Rollout       string `json:"rollout,omitempty"` // the phase of the last rollout, when there is one
 }
 
 func rowOf(s fleet.Summary) integrationRow {
 	return integrationRow{
 		ID: s.ID, Name: data(s.Name, 200), State: string(s.State), DesiredState: string(s.Desired), Reason: data(s.Reason, 300),
 		Version: s.Version, LatestVersion: s.LatestVersion, HasDraft: s.HasDraft,
+		Replicas: s.Replicas, ReplicasReady: s.ReplicasReady, Scaling: s.Scaling.Class, Rollout: s.Rollout.Phase,
 		Processed: s.Counters.Processed, Failed: s.Counters.Failed, InFlight: s.Counters.InFlight, LastFailedAt: stamp(s.LastFailedAt),
 	}
 }
@@ -279,6 +293,7 @@ func getIntegration(ctx context.Context, c *call) (any, error) {
 	}
 	type instanceRow struct {
 		ID       any        `json:"id"`
+		Version  int        `json:"version,omitempty"`
 		State    string     `json:"state"`
 		Restarts int        `json:"restarts"`
 		Reason   *untrusted `json:"reason,omitempty"`
@@ -313,7 +328,7 @@ func getIntegration(ctx context.Context, c *call) (any, error) {
 		})
 	}
 	for _, in := range d.Instances {
-		out.Instances = append(out.Instances, instanceRow{ID: ident(in.ID), State: string(in.State), Restarts: in.Restarts, Reason: data(in.Reason, 300)})
+		out.Instances = append(out.Instances, instanceRow{ID: ident(in.ID), Version: in.Version, State: string(in.State), Restarts: in.Restarts, Reason: data(in.Reason, 300)})
 	}
 	versions, err := c.deps.design.Versions(ctx, d.ID)
 	if err != nil {
@@ -340,6 +355,86 @@ func getIntegration(ctx context.Context, c *call) (any, error) {
 		out.Notes = append(out.Notes, noteRow{Flow: ident(n.Flow), Step: ident(n.Step), Author: n.Author, Markdown: data(n.Markdown, maxNoteBytes)})
 	}
 	c.summary = fmt.Sprintf("Read %s (%s, v%d)", d.ID, d.State, d.Version)
+	return out, nil
+}
+
+// rolloutView is what get_rollout answers.
+type rolloutView struct {
+	Integration  string `json:"integration"`
+	Version      int    `json:"version"`
+	State        string `json:"state"`
+	DesiredState string `json:"desiredState"`
+	Scaling      struct {
+		Class       string     `json:"class"`
+		Reason      *untrusted `json:"reason,omitempty"`
+		MinReplicas int        `json:"minReplicas"`
+		MaxReplicas int        `json:"maxReplicas"`
+	} `json:"scaling"`
+	Replicas struct {
+		Set     int `json:"set"`
+		Desired int `json:"desired"`
+		Ready   int `json:"ready"`
+	} `json:"replicas"`
+	Rollout   *rolloutRow    `json:"rollout"`
+	Note      string         `json:"note,omitempty"`
+	Instances []instanceInfo `json:"instances"`
+}
+
+type rolloutRow struct {
+	FromVersion int        `json:"fromVersion,omitempty"`
+	ToVersion   int        `json:"toVersion"`
+	Phase       string     `json:"phase"`
+	Reason      *untrusted `json:"reason,omitempty"`
+	StartedAt   string     `json:"startedAt"`
+	EndedAt     string     `json:"endedAt,omitempty"`
+}
+
+type instanceInfo struct {
+	ID        any        `json:"id"`
+	Version   int        `json:"version"`
+	Node      any        `json:"node,omitempty"`
+	State     string     `json:"state"`
+	Restarts  int        `json:"restarts"`
+	StartedAt string     `json:"startedAt,omitempty"`
+	Reason    *untrusted `json:"reason,omitempty"`
+}
+
+func getRollout(_ context.Context, c *call) (any, error) {
+	var in integrationIn
+	if err := c.decode(&in); err != nil {
+		return nil, err
+	}
+	d, err := c.deps.fleet.Get(in.Integration)
+	if err != nil {
+		return nil, err
+	}
+	out := rolloutView{Integration: d.ID, Version: d.Version, State: string(d.State), DesiredState: string(d.Desired), Instances: []instanceInfo{}}
+	out.Scaling.Class, out.Scaling.Reason = d.Scaling.Class, data(d.Scaling.Reason, 300)
+	out.Scaling.MinReplicas, out.Scaling.MaxReplicas = d.Scaling.Min, d.Scaling.Max
+	out.Replicas.Set, out.Replicas.Desired, out.Replicas.Ready = d.Replicas, d.ReplicasDesired, d.ReplicasReady
+	if r := d.Rollout; r.Active() {
+		out.Rollout = &rolloutRow{
+			FromVersion: r.From, ToVersion: r.To, Phase: r.Phase, Reason: data(r.Reason, 500),
+			StartedAt: stamp(r.StartedAt), EndedAt: stamp(r.EndedAt),
+		}
+	} else {
+		out.Note = "no rollout to show: the last deploy reached every instance, or none was made while it ran"
+	}
+	for _, i := range d.Instances {
+		var node any
+		if i.Node != "" {
+			node = ident(i.Node)
+		}
+		out.Instances = append(out.Instances, instanceInfo{
+			ID: ident(i.ID), Version: i.Version, Node: node, State: string(i.State), Restarts: i.Restarts,
+			StartedAt: stamp(i.StartedAt), Reason: data(i.Reason, 300),
+		})
+	}
+	phase := "no rollout"
+	if out.Rollout != nil {
+		phase = "rollout " + out.Rollout.Phase
+	}
+	c.summary = fmt.Sprintf("Read the rollout of %s (%s, %d of %d ready)", d.ID, phase, d.ReplicasReady, d.ReplicasDesired)
 	return out, nil
 }
 

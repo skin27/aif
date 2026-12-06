@@ -33,6 +33,7 @@ const (
 	KindDeploy = "deploy"
 	KindPlay   = "play"
 	KindStop   = "stop"
+	KindScale  = "scale"
 )
 
 // The statuses of a change request.
@@ -58,6 +59,7 @@ type Change struct {
 	Integration string
 	Kind        string
 	Version     int // for a deploy
+	Replicas    int // for a scale
 	Status      string
 	Title       string
 	Rationale   string
@@ -80,6 +82,11 @@ type Review struct {
 	Tests             *design.TestReport  `json:"tests,omitempty"`
 	Capabilities      []design.Capability `json:"capabilities"`
 	CapabilitiesAdded []design.Capability `json:"capabilitiesAdded"`
+	// For a scale: the replicas from and to, and how the integration may
+	// be scaled.
+	FromReplicas int            `json:"fromReplicas,omitempty"`
+	ToReplicas   int            `json:"toReplicas,omitempty"`
+	Scaling      *fleet.Scaling `json:"scaling,omitempty"`
 }
 
 // Proposal is a change the assistant proposes.
@@ -87,6 +94,7 @@ type Proposal struct {
 	Kind        string
 	Integration string
 	Version     int // for a deploy
+	Replicas    int // for a scale
 	Rationale   string
 	SessionID   string
 	ToolUseID   string
@@ -97,6 +105,8 @@ type Fleet interface {
 	Get(id string) (fleet.Detail, error)
 	PlayIf(ctx context.Context, id string, expect fleet.Expect) (fleet.Summary, error)
 	StopIf(ctx context.Context, id string, expect fleet.Expect) (fleet.Summary, error)
+	ScaleIf(ctx context.Context, id string, replicas int, expect fleet.Expect) (fleet.Summary, error)
+	CheckScale(id string, replicas int) error
 	LastRan(id string) (version int, ok bool, err error)
 }
 
@@ -207,11 +217,13 @@ func newID() string {
 	return "cr-" + hex.EncodeToString(b)
 }
 
-// payloadHash is the hash of what a change would execute and of what it
-// assumes of the integration. The id makes it the hash of one request.
-func payloadHash(id, kind, integration string, version, assumedVersion int, assumedDesired string) string {
+// payloadHash is the hash of what a change would execute (the version of a
+// deploy, the replicas of a scale) and of what it assumes of the
+// integration. The id makes it the hash of one request.
+func payloadHash(id, kind, integration string, version, replicas, assumedVersion int, assumedDesired string, assumedReplicas int) string {
 	h := sha256.New()
-	for _, part := range []string{"aif-change-v1", id, kind, integration, strconv.Itoa(version), strconv.Itoa(assumedVersion), assumedDesired} {
+	for _, part := range []string{"aif-change-v2", id, kind, integration, strconv.Itoa(version), strconv.Itoa(replicas),
+		strconv.Itoa(assumedVersion), assumedDesired, strconv.Itoa(assumedReplicas)} {
 		h.Write([]byte(part))
 		h.Write([]byte{0})
 	}
@@ -235,6 +247,7 @@ func (s *Service) Propose(ctx context.Context, p Proposal) (Change, error) {
 		Rationale: p.Rationale, SessionID: p.SessionID, ToolUseID: p.ToolUseID, CreatedAt: s.now(),
 	}
 	review := Review{State: d.State, Capabilities: []design.Capability{}, CapabilitiesAdded: []design.Capability{}}
+	assumedReplicas := 0 // only a scale assumes the replicas
 	switch p.Kind {
 	case KindDeploy:
 		if err := s.reviewDeploy(ctx, d, p.Version, &review); err != nil {
@@ -253,19 +266,27 @@ func (s *Service) Propose(ctx context.Context, p Proposal) (Change, error) {
 			return Change{}, &RefusedError{Reason: fmt.Sprintf("%s is stopped already: there is nothing to stop", d.ID)}
 		}
 		c.Title = fmt.Sprintf("Stop %s (v%d)", d.ID, d.Version)
+	case KindScale:
+		if err := s.reviewScale(d, p.Replicas, &review); err != nil {
+			return Change{}, err
+		}
+		c.Replicas = p.Replicas
+		c.Title = fmt.Sprintf("Scale %s from %d to %d instances", d.ID, d.Replicas, p.Replicas)
+		assumedReplicas = d.Replicas
 	default:
 		return Change{}, fmt.Errorf("changes: no kind %q", p.Kind)
 	}
 	c.Review = review
-	c.PayloadHash = payloadHash(c.ID, c.Kind, c.Integration, c.Version, d.Version, string(d.Desired))
+	c.PayloadHash = payloadHash(c.ID, c.Kind, c.Integration, c.Version, c.Replicas, d.Version, string(d.Desired), assumedReplicas)
 	raw, err := json.Marshal(review)
 	if err != nil {
 		return Change{}, fmt.Errorf("encode the review: %w", err)
 	}
 	if err := s.cfg.Store.CreateChange(ctx, store.Change{
-		ID: c.ID, IntegrationID: c.Integration, Kind: c.Kind, Version: c.Version, Status: c.Status, Title: c.Title,
+		ID: c.ID, IntegrationID: c.Integration, Kind: c.Kind, Version: c.Version, Replicas: c.Replicas, Status: c.Status, Title: c.Title,
 		Rationale: c.Rationale, PayloadHash: c.PayloadHash, AssumedVersion: d.Version, AssumedDesired: string(d.Desired),
-		Review: string(raw), SessionID: c.SessionID, ToolUseID: c.ToolUseID, CreatedAt: c.CreatedAt,
+		AssumedReplicas: assumedReplicas,
+		Review:          string(raw), SessionID: c.SessionID, ToolUseID: c.ToolUseID, CreatedAt: c.CreatedAt,
 	}); err != nil {
 		return Change{}, err
 	}
@@ -332,6 +353,37 @@ func (s *Service) reviewDeploy(ctx context.Context, d fleet.Detail, n int, r *Re
 		r.CapabilitiesAdded = slices.Clone(caps)
 	}
 	return nil
+}
+
+// reviewScale reviews a scale: the replicas from and to, and the scaling of
+// the integration. A scale the fleet would refuse (more than one instance of
+// a singleton, a number outside the bounds) or that changes nothing is not
+// proposed.
+func (s *Service) reviewScale(d fleet.Detail, replicas int, r *Review) error {
+	var single *fleet.SingletonError
+	var bounds *fleet.BoundsError
+	switch err := s.cfg.Fleet.CheckScale(d.ID, replicas); {
+	case errors.As(err, &single):
+		return &RefusedError{Reason: fmt.Sprintf("%s is a singleton (%s): it cannot run more than one instance", d.ID, single.Reason)}
+	case errors.As(err, &bounds):
+		return &RefusedError{Reason: fmt.Sprintf("%d instances is outside the scaling bounds of %s, %d to %d", replicas, d.ID, bounds.Min, bounds.Max)}
+	case err != nil:
+		return err
+	}
+	if replicas == d.Replicas {
+		return &RefusedError{Reason: fmt.Sprintf("%s is set to run %s already: there is nothing to scale", d.ID, instances(replicas))}
+	}
+	scaling := d.Scaling
+	r.FromReplicas, r.ToReplicas, r.Scaling = d.Replicas, replicas, &scaling
+	return nil
+}
+
+// instances says how many instances, in words.
+func instances(n int) string {
+	if n == 1 {
+		return "1 instance"
+	}
+	return strconv.Itoa(n) + " instances"
 }
 
 // reviewPlay reviews the start of an integration: what would run (the
@@ -457,7 +509,7 @@ func (s *Service) List(ctx context.Context, status, integration string) ([]Chang
 
 func changeOf(row store.Change) (Change, error) {
 	c := Change{
-		ID: row.ID, Integration: row.IntegrationID, Kind: row.Kind, Version: row.Version, Status: row.Status,
+		ID: row.ID, Integration: row.IntegrationID, Kind: row.Kind, Version: row.Version, Replicas: row.Replicas, Status: row.Status,
 		Title: row.Title, Rationale: row.Rationale, PayloadHash: row.PayloadHash, SessionID: row.SessionID,
 		ToolUseID: row.ToolUseID, CreatedAt: row.CreatedAt, DecidedAt: row.DecidedAt, Outcome: row.Outcome,
 	}
@@ -525,15 +577,27 @@ func (s *Service) Approve(ctx context.Context, id, hash string) (Change, error) 
 	case KindStop:
 		_, err = s.cfg.Fleet.StopIf(ctx, c.Integration, expect)
 		outcome = fmt.Sprintf("Stopped %s.", c.Integration)
+	case KindScale:
+		// What a scale assumes is the replicas and the desired state.
+		scaleExpect := fleet.Expect{Desired: expect.Desired, Replicas: row.AssumedReplicas}
+		_, err = s.cfg.Fleet.ScaleIf(ctx, c.Integration, c.Replicas, scaleExpect)
+		outcome = fmt.Sprintf("Scaled %s from %d to %d instances.", c.Integration, row.AssumedReplicas, c.Replicas)
 	default:
 		err = fmt.Errorf("no kind %q", c.Kind)
 	}
 	var moved *fleet.MovedError
+	var single *fleet.SingletonError
+	var bounds *fleet.BoundsError
 	missing := errors.Is(err, fleet.ErrNotFound) && !errors.As(err, new(*design.NotFoundError))
-	if errors.As(err, &moved) || missing {
+	if errors.As(err, &moved) || missing || errors.As(err, &single) || errors.As(err, &bounds) {
 		reason := c.Integration + " does not exist any more"
-		if moved != nil {
+		switch {
+		case moved != nil:
 			reason = moved.Reason
+		case single != nil:
+			reason = fmt.Sprintf("%s is a singleton now (%s)", c.Integration, single.Reason)
+		case bounds != nil:
+			reason = fmt.Sprintf("its scaling bounds are %d to %d now", bounds.Min, bounds.Max)
 		}
 		decided, err := s.decide(ctx, c, StatusStale, "Not executed: "+reason+".")
 		if err != nil {

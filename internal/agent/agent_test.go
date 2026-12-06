@@ -84,7 +84,7 @@ func TestATurnStreamsText(t *testing.T) {
 	}
 	// The request had the frozen system prompt and the sorted tools.
 	req := r.Script.Requests()[0]
-	if !strings.Contains(req.System, "Agentic Integration Factory") || len(req.Tools) != 23 {
+	if !strings.Contains(req.System, "Agentic Integration Factory") || len(req.Tools) != 25 {
 		t.Errorf("system %q, %d tools", req.System[:40], len(req.Tools))
 	}
 	if !slices.IsSortedFunc(req.Tools, func(a, b agent.ToolSpec) int { return strings.Compare(a.Name, b.Name) }) {

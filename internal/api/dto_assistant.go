@@ -125,6 +125,9 @@ type changeReview struct {
 	Tests             *testReport  `json:"tests,omitempty"`
 	Capabilities      []capability `json:"capabilities"`
 	CapabilitiesAdded []capability `json:"capabilitiesAdded"`
+	FromReplicas      int          `json:"fromReplicas,omitempty"`
+	ToReplicas        int          `json:"toReplicas,omitempty"`
+	Scaling           *scaling     `json:"scaling,omitempty"`
 }
 
 type changeRequest struct {
@@ -132,6 +135,7 @@ type changeRequest struct {
 	Integration string       `json:"integration"`
 	Kind        string       `json:"kind"`
 	Version     int          `json:"version,omitempty"`
+	Replicas    int          `json:"replicas,omitempty"`
 	Status      string       `json:"status"`
 	Title       string       `json:"title"`
 	Rationale   string       `json:"rationale,omitempty"`
@@ -250,6 +254,11 @@ func changeViewOf(c changereq.Change, withDiff bool) changeRequest {
 	review := changeReview{
 		State: string(r.State), FromVersion: r.FromVersion, ToVersion: r.ToVersion,
 		Capabilities: capabilityViews(r.Capabilities), CapabilitiesAdded: capabilityViews(r.CapabilitiesAdded),
+		FromReplicas: r.FromReplicas, ToReplicas: r.ToReplicas,
+	}
+	if r.Scaling != nil {
+		s := scalingView(*r.Scaling)
+		review.Scaling = &s
 	}
 	if r.Diff != nil && withDiff {
 		d := diffView(*r.Diff)
@@ -267,7 +276,7 @@ func changeViewOf(c changereq.Change, withDiff bool) changeRequest {
 		review.Tests = &t
 	}
 	return changeRequest{
-		ID: c.ID, Integration: c.Integration, Kind: c.Kind, Version: c.Version, Status: c.Status, Title: c.Title,
+		ID: c.ID, Integration: c.Integration, Kind: c.Kind, Version: c.Version, Replicas: c.Replicas, Status: c.Status, Title: c.Title,
 		Rationale: c.Rationale, PayloadHash: c.PayloadHash, Review: review, SessionID: c.SessionID,
 		CreatedAt: utc(c.CreatedAt), DecidedAt: utc(c.DecidedAt), Outcome: c.Outcome,
 	}

@@ -154,8 +154,8 @@ func wantUTC(t *testing.T, what string, v any, want time.Time) {
 }
 
 var (
-	summaryRequired = []string{"id", "name", "desiredState", "state", "version", "latestVersion", "hasDraft", "replicas", "counters", "updatedAt"}
-	summaryAll      = append([]string{"reason", "lastProcessedAt", "lastFailedAt"}, summaryRequired...)
+	summaryRequired = []string{"id", "name", "desiredState", "state", "version", "latestVersion", "hasDraft", "replicas", "scaling", "counters", "updatedAt"}
+	summaryAll      = append([]string{"reason", "rollout", "lastProcessedAt", "lastFailedAt"}, summaryRequired...)
 )
 
 func TestHealth(t *testing.T) {
@@ -188,6 +188,7 @@ func TestListIntegrations(t *testing.T) {
 		"reason": "the runtime does not answer", "version": float64(3),
 		"replicas": map[string]any{"desired": float64(1), "ready": float64(0)},
 		"counters": map[string]any{"processed": float64(42), "failed": float64(2), "inFlight": float64(1)},
+		"scaling":  map[string]any{"class": "scalable", "minReplicas": float64(1), "maxReplicas": float64(5)},
 	}
 	for k, v := range want {
 		if !reflect.DeepEqual(orders[k], v) {
@@ -197,6 +198,16 @@ func TestListIntegrations(t *testing.T) {
 	at := ordersDetail().UpdatedAt
 	for _, k := range []string{"lastProcessedAt", "lastFailedAt", "updatedAt"} {
 		wantUTC(t, k, orders[k], at)
+	}
+	ro := orders["rollout"].(map[string]any)
+	wantKeys(t, "rollout", ro, "fromVersion", "toVersion", "phase", "reason", "startedAt", "endedAt")
+	if ro["fromVersion"] != float64(2) || ro["toVersion"] != float64(3) || ro["phase"] != "reverted" || ro["reason"] != "version 3 kept failing (3 restarts): bind" {
+		t.Errorf("rollout = %v", ro)
+	}
+	wantUTC(t, "rollout startedAt", ro["startedAt"], at)
+	wantKeys(t, "singleton scaling", billing["scaling"].(map[string]any), "class", "reason", "minReplicas", "maxReplicas")
+	if billing["scaling"].(map[string]any)["reason"] != "flow tick, source t (timer)" {
+		t.Errorf("scaling = %v", billing["scaling"])
 	}
 }
 
@@ -239,8 +250,8 @@ func TestGetIntegration(t *testing.T) {
 		t.Fatalf("instances = %v", instances)
 	}
 	first, second := instances[0].(map[string]any), instances[1].(map[string]any)
-	wantKeys(t, "instance", first, "id", "state", "startedAt", "restarts", "reason")
-	if first["state"] != "unreachable" || first["restarts"] != float64(2) {
+	wantKeys(t, "instance", first, "id", "version", "node", "state", "startedAt", "restarts", "reason")
+	if first["state"] != "unreachable" || first["restarts"] != float64(2) || first["version"] != float64(3) || first["node"] != "kind-worker" {
 		t.Errorf("instance = %v", first)
 	}
 	wantUTC(t, "startedAt", first["startedAt"], at)
