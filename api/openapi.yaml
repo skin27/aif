@@ -990,14 +990,15 @@ components:
 
         `stopped`: desired stopped and no runtime runs.
 
-        `starting`: desired running; no instance of the deployed version is
-        ready yet.
+        `starting`: desired running; no instance is ready yet.
 
         `running`: desired running, at least one instance is ready, and none
         of the instances that should run has failed or stopped answering.
         While it scales up or rolls out, `replicas.ready` can be below
-        `replicas.desired` and the state is still `running`; instances being
-        removed do not count.
+        `replicas.desired` and the state is still `running`. During a
+        rollout, the ready instances of the version being replaced count, so
+        an integration that keeps serving reads `running`; instances being
+        removed after they were replaced do not count.
 
         `degraded`: desired running and it ran, but now an instance that was
         ready does not answer, is not ready, or a flow's source failed.
