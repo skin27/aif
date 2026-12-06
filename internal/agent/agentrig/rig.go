@@ -60,6 +60,10 @@ type Options struct {
 	Checker      agent.Checker
 	// Publisher is told of change requests besides the rig's Published.
 	Publisher changes.Publisher
+	// Model, when set, is the model instead of the script, and Workbench
+	// the workbench instead of the fake one: the live evaluations use both.
+	Model     agent.Model
+	Workbench workbench.Workbench
 }
 
 // Rig is the assistant on the Factory's services.
@@ -91,6 +95,9 @@ func New(t testing.TB, opts Options) *Rig {
 	t.Cleanup(client.Close)
 	client.SetEndpoint(srv.URL+"/mcp", token)
 	r.WB = workbench.NewMCP(client)
+	if opts.Workbench != nil {
+		r.WB = opts.Workbench
+	}
 	r.open()
 	t.Cleanup(r.close)
 	return r
@@ -135,8 +142,13 @@ func (r *Rig) open() {
 		t.Fatal(err)
 	}
 	r.Changes = chg
+	var model agent.Model = r.Script
+	name := "scripted"
+	if r.Opts.Model != nil {
+		model, name = r.Opts.Model, "live"
+	}
 	a, err := agent.New(agent.Config{
-		Store: db, Model: r.Script, Checker: r.Opts.Checker, ModelName: "scripted",
+		Store: db, Model: model, Checker: r.Opts.Checker, ModelName: name,
 		Fleet: r.Monitors, Design: ds, Runtimes: r.Runtimes, Changes: chg,
 		Budget: r.Opts.Budget, MaxToolCalls: r.Opts.MaxToolCalls, Logger: discard,
 	})
