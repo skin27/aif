@@ -1,0 +1,13 @@
+# The image of the runtime pods: dif:dev, loaded into kind like the Factory's.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aif-factory
+spec:
+  template:
+    spec:
+      containers:
+        - name: aif
+          env:
+            - name: AIF_RUNTIME_IMAGE
+              value: dif:dev

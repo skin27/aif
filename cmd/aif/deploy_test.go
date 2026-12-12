@@ -103,3 +103,30 @@ func TestTheBaseRunsInOIDCMode(t *testing.T) {
 		t.Errorf("the base has %d optional references to the OIDC configuration, want 4", n)
 	}
 }
+
+// TestTheOverlaysRunTheirImages: deploy/kind/open runs the released images,
+// the same DIF for the workbench and the runtime pods; deploy/kind/dev runs
+// it all on images built from source, and is open as well.
+func TestTheOverlaysRunTheirImages(t *testing.T) {
+	open := deployment(t, string(render(t, filepath.Join("..", "..", "deploy", "kind", "open"))))
+	for _, want := range []string{"image: ghcr.io/skin27/aif:", "image: ghcr.io/skin27/dif:", "value: ghcr.io/skin27/dif:"} {
+		if !strings.Contains(open, want) {
+			t.Errorf("the open overlay lacks %q", want)
+		}
+	}
+	if strings.Contains(open, ":dev") {
+		t.Error("the open overlay runs an image built from source")
+	}
+
+	rendered := string(render(t, filepath.Join("..", "..", "deploy", "kind", "dev")))
+	checkOpenOverlay(t, rendered)
+	dev := deployment(t, rendered)
+	for _, want := range []string{"image: aif:dev", "image: dif:dev", "name: AIF_RUNTIME_IMAGE\n          value: dif:dev"} {
+		if !strings.Contains(dev, want) {
+			t.Errorf("the dev overlay lacks %q", want)
+		}
+	}
+	if strings.Contains(dev, "ghcr.io") {
+		t.Error("the dev overlay runs a released image")
+	}
+}

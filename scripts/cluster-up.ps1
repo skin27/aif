@@ -4,36 +4,44 @@ Makes the local kind cluster "aif" with the Factory in it, and forwards the
 Factory to http://127.0.0.1:18080.
 
 .DESCRIPTION
-Idempotent: run it again to rebuild the images and roll the Factory onto them.
-Steps: create the kind cluster (unless it exists); build dif:dev from a DIF
-checkout and aif:dev from this repository; load both into kind; make the
-Secret aif-workbench-token with a random value (unless it exists); apply
-deploy/kind/open (deploy/k8s with the Factory in open mode on its pod's
-loopback); wait until the Factory is ready; port-forward its Service in the
-background, restarting the forward when the Factory's pod is replaced.
+Idempotent: run it again to roll the Factory onto what changed.
+Steps: create the kind cluster (unless it exists); with -Dev, build dif:dev
+from a DIF checkout and aif:dev from this repository and load both into kind;
+make the Secret aif-workbench-token with a random value (unless it exists);
+apply deploy/kind/open (deploy/k8s with the Factory in open mode on its pod's
+loopback, on the released images, which the nodes pull from ghcr.io) or, with
+-Dev, deploy/kind/dev (the same on the images just built); wait until the
+Factory is ready; port-forward its Service in the background, restarting the
+forward when the Factory's pod is replaced.
 
 Needs Docker (running), kind and kubectl on the PATH.
 
+.PARAMETER Dev
+Run images built from source: build dif:dev and aif:dev, load them into kind
+and apply deploy/kind/dev. Also $env:AIF_DEV=1. Run it again after a change
+to rebuild and roll out.
+
 .PARAMETER DifDir
-The DIF checkout to build dif:dev from. Default: $env:AIF_DIF_DIR, else ../dif
-next to this repository.
+The DIF checkout to build dif:dev from (-Dev). Default: $env:AIF_DIF_DIR,
+else ../dif next to this repository.
 
 .PARAMETER DifDockerfile
-The Dockerfile for dif:dev. Default: $env:AIF_DIF_DOCKERFILE, else
-deploy/dif/Dockerfile of this repository (see the comment in it for why not
-DIF's own).
+The Dockerfile for dif:dev (-Dev). Default: $env:AIF_DIF_DOCKERFILE, else
+DIF's own, the Dockerfile in the DIF checkout.
 
 .PARAMETER Port
 The local port of the forward. Default 18080.
 
 .PARAMETER SkipBuild
-Use the images already loaded into the cluster; do not build or load.
+Use the images dif:dev and aif:dev already loaded into the cluster; do not
+build or load. Implies -Dev.
 #>
 [CmdletBinding()]
 param(
     [string]$DifDir = $env:AIF_DIF_DIR,
     [string]$DifDockerfile = $env:AIF_DIF_DOCKERFILE,
     [int]$Port = 18080,
+    [switch]$Dev,
     [switch]$SkipBuild
 )
 
@@ -46,13 +54,15 @@ try {
     Assert-Tool kubectl 'Install kubectl: https://kubernetes.io/docs/tasks/tools/'
     Assert-DockerRunning
 
+    if ($SkipBuild -or $env:AIF_DEV -eq '1') { $Dev = $true }
+    $build = $Dev -and -not $SkipBuild
     if (-not $DifDir) { $DifDir = Join-Path $RepoRoot '..\dif' }
-    if (-not $DifDockerfile) { $DifDockerfile = Join-Path $RepoRoot 'deploy\dif\Dockerfile' }
-    if (-not $SkipBuild) {
+    if ($build) {
         if (-not (Test-Path (Join-Path $DifDir 'go.mod'))) {
             throw "No DIF checkout at $DifDir. Give -DifDir or set AIF_DIF_DIR."
         }
         $DifDir = (Resolve-Path $DifDir).Path
+        if (-not $DifDockerfile) { $DifDockerfile = Join-Path $DifDir 'Dockerfile' }
         if (-not (Test-Path $DifDockerfile)) {
             throw "No Dockerfile at $DifDockerfile."
         }
@@ -68,8 +78,9 @@ try {
         }
     }
 
-    # 2. The images, built and loaded into every node.
-    if (-not $SkipBuild) {
+    # 2. With -Dev, the images, built and loaded into every node. Otherwise
+    # the nodes pull the released images when the Factory is applied.
+    if ($build) {
         Write-Host "Building dif:dev from $DifDir..."
         Invoke-Checked 'docker build dif:dev' { docker build -t dif:dev -f $DifDockerfile $DifDir }
         Write-Host 'Building aif:dev...'
@@ -103,11 +114,12 @@ try {
         }
     }
 
-    # 4. The Factory. A Deployment that existed is restarted, so that its pod
-    # runs the image just loaded (the tag dev does not change).
+    # 4. The Factory. With images just built, a Deployment that existed is
+    # restarted, so that its pod runs them (the tag dev does not change).
+    $overlay = if ($Dev) { 'dev' } else { 'open' }
     $existed = Test-Native { kubectl --context $KubeContext -n $Namespace get deployment aif-factory }
-    Invoke-Checked 'kubectl apply -k deploy/kind/open' { kubectl --context $KubeContext apply -k (Join-Path $RepoRoot 'deploy\kind\open') }
-    if ($existed -and -not $SkipBuild) {
+    Invoke-Checked "kubectl apply -k deploy/kind/$overlay" { kubectl --context $KubeContext apply -k (Join-Path $RepoRoot "deploy\kind\$overlay") }
+    if ($existed -and $build) {
         Invoke-Checked 'kubectl rollout restart' { kubectl --context $KubeContext -n $Namespace rollout restart deployment/aif-factory }
     }
     Write-Host 'Waiting for the Factory to be ready...'

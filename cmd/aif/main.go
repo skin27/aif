@@ -17,8 +17,10 @@ import (
 	"syscall"
 )
 
-// version is the version of the Factory. /api/health reports it.
-const version = "0.4.0"
+// version is the version of the Factory. /api/health reports it. A release
+// build sets it with -ldflags "-X main.version=<version>" (see Dockerfile);
+// a build from source without that reports "dev".
+var version = "dev"
 
 // Exit codes.
 const (

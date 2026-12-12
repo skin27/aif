@@ -1,0 +1,28 @@
+# AIF on Docker Desktop, built from source: this repository and a DIF
+# checkout (AIF_DIF_DIR, default ../dif). An override of compose.yaml:
+#
+#   docker compose -f compose.yaml -f compose.dev.yaml up --build
+#
+# The same container as compose.yaml, with the image aif-standalone:dev built
+# from the Dockerfile at the root (target standalone) and its dif binary from
+# the image dif:dev, built from the DIF checkout with DIF's own Dockerfile.
+# The first build takes several minutes; later builds take seconds.
+
+services:
+  # The image dif:dev. Built, never started: the Factory's image takes its
+  # binary.
+  dif-image:
+    image: dif:dev
+    build:
+      context: ${AIF_DIF_DIR:-../dif}
+    scale: 0
+
+  aif:
+    image: aif-standalone:dev
+    build:
+      context: .
+      target: standalone
+      args:
+        DIF_IMAGE: dif-dev
+      additional_contexts:
+        dif-dev: service:dif-image
