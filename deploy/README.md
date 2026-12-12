@@ -3,6 +3,11 @@
 The Factory in a local kind cluster, with every integration as a Deployment
 of its own: the setup of slice 4 and its demo.
 
+For any other cluster, the release has these manifests rendered:
+`aif-open.yaml` (`kind/open/`, open mode) and `aif.yaml` (`k8s/`, oidc mode).
+The README's "Run it on Kubernetes" applies `aif-open.yaml` to a cluster in
+four commands; everything below about the manifests holds for them too.
+
 ## From a clean machine
 
 You need:
@@ -14,20 +19,21 @@ You need:
   images from Docker Desktop's containerd image store.
 - **kubectl**, of about the cluster's Kubernetes version.
 - **A checkout of DIF** next to this repository, at `../dif` (or anywhere,
-  with `AIF_DIF_DIR`): the runtime image is built from it.
+  with `AIF_DIF_DIR`), only to build the images from source (`-Dev`, below).
 - **PowerShell** 5.1 or later on Windows, or a POSIX shell with **curl**
   elsewhere. Every script comes in both: `scripts/<name>.ps1` and
   `scripts/<name>.sh`.
 - **Go** and network access to the Go module proxy, only for the acceptance
-  test. The images are built inside Docker; they need network access to
-  Docker Hub, gcr.io, the npm registry and the Go module proxy.
+  test. The nodes pull the released images from ghcr.io. Images built from
+  source are built inside Docker; they need network access to Docker Hub,
+  gcr.io, the npm registry and the Go module proxy.
 
 Then, from the repository root. Windows PowerShell's default execution
 policy refuses to run scripts, so run them through `-ExecutionPolicy Bypass`
 (which applies to that one run only):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\cluster-up.ps1     # cluster, images, Factory; forwards http://127.0.0.1:18080
+powershell -ExecutionPolicy Bypass -File scripts\cluster-up.ps1     # cluster, Factory; forwards http://127.0.0.1:18080
 powershell -ExecutionPolicy Bypass -File scripts\cluster-seed.ps1   # the three demo integrations, running
 start http://127.0.0.1:18080
 ```
@@ -37,8 +43,14 @@ scripts/cluster-up.sh
 scripts/cluster-seed.sh
 ```
 
-The first `cluster-up` takes several minutes (images and nodes); later runs
-rebuild the images and roll the Factory onto them. To remove everything:
+The first `cluster-up` takes a few minutes (nodes, and pulling the released
+images `ghcr.io/skin27/aif` and `ghcr.io/skin27/dif`); later runs apply the
+manifests again. To run images built from this checkout and the DIF checkout
+instead, add `-Dev` (PowerShell) or `AIF_DEV=1` (sh): it builds `aif:dev` and
+`dif:dev`, loads them into kind and applies `kind/dev/`; run it again after a
+change to rebuild and roll the Factory onto them. `-SkipBuild` /
+`AIF_SKIP_BUILD=1` applies `kind/dev/` with the images already loaded. To
+remove everything:
 `scripts/cluster-down` (the cluster, its volumes and every integration in
 it; the images stay in Docker).
 
@@ -75,19 +87,20 @@ restarting forward of `cluster-up`, since it deletes the pod a plain
 
 | Piece | What it is |
 |---|---|
-| `../Dockerfile` | `aif:dev`: the web UI built with Node, the Factory built as a static Go binary, in distroless static as UID 65532, the UI at `/app/web`. Entrypoint `aif serve`; the manifest gives the options. |
-| `dif/Dockerfile` | `dif:dev`, the DIF runtime, built from the DIF checkout as context. DIF's own Dockerfile does not build at its commit 7a8e705 (the comment in the file says why); this is it with that fixed. `AIF_DIF_DOCKERFILE=../dif/Dockerfile` selects DIF's own once it builds. |
+| `../Dockerfile` | `ghcr.io/skin27/aif` (target `factory`, the default; `aif:dev` from source): the web UI built with Node, the Factory built as a static Go binary, in distroless static as UID 65532, the UI at `/app/web`. Entrypoint `aif serve`; the manifest gives the options. Target `standalone` is `ghcr.io/skin27/aif-standalone`, the same with `dif`, for `../compose.yaml`. Both build for linux/amd64 and linux/arm64. |
+| DIF's `Dockerfile` | `ghcr.io/skin27/dif` (`dif:dev` from source, built from the DIF checkout as context): the DIF runtime of the workbench and of every integration. |
 | `kind/cluster.yaml` | The cluster `aif`: one control plane, two workers, so that the pods of a scaled integration can land on different nodes. |
 | `k8s/` | The Factory in `oidc` mode, for a cluster people reach: `kubectl apply -k deploy/k8s`, with the issuer's configuration (see Living with it). |
-| `kind/open/` | The overlay of `k8s/` that `cluster-up` applies (`kubectl --context kind-aif apply -k deploy/kind/open`): the Factory in open mode on its pod's loopback, with exec probes (`aif probe`). |
+| `kind/open/` | The overlay of `k8s/` that `cluster-up` applies (`kubectl --context kind-aif apply -k deploy/kind/open`): the Factory in open mode on its pod's loopback, with exec probes (`aif probe`). The release's `aif-open.yaml` is its rendering. |
+| `kind/dev/` | The overlay of `kind/open/` that `cluster-up -Dev` applies: the images `aif:dev` and `dif:dev` (also as `AIF_RUNTIME_IMAGE`) in place of the released ones. |
 | `k8s/namespace.yaml` | The namespace `aif`, with Pod Security Admission at `restricted`: the Factory's pod and every runtime pod must run as non-root, without privilege escalation, with all capabilities dropped. |
 | `k8s/rbac.yaml` | The ServiceAccount `aif-factory` and its Role, in the namespace only: Deployments, pods (read only), the pod proxy, Secrets, NetworkPolicies, events. |
 | `k8s/pvc.yaml` | 1 GiB for the Factory's SQLite database at `/data`. |
-| `k8s/factory.yaml` | The Factory's Deployment: one replica, `Recreate`; the container `aif` (the kubernetes orchestrator, the runtime image `dif:dev`, the workbench at `http://127.0.0.1:8090/mcp`) and the container `workbench` (DIF, sandboxed, MCP on loopback, and without the ServiceAccount's token: an empty directory covers its mount path). Both read the MCP token from the Secret `aif-workbench-token`. |
+| `k8s/factory.yaml` | The Factory's Deployment: one replica, `Recreate`; the container `aif` (the kubernetes orchestrator, the runtime image `ghcr.io/skin27/dif:<release>`, the workbench at `http://127.0.0.1:8090/mcp`) and the container `workbench` (DIF, sandboxed, MCP on loopback, and without the ServiceAccount's token: an empty directory covers its mount path). Both read the MCP token from the Secret `aif-workbench-token`. |
 | `k8s/service.yaml` | The ClusterIP Service `aif-factory`, port 8080: what the port-forward goes to. |
 | `k8s/networkpolicy.yaml` | No ingress to the Factory's pod from any pod: nothing in the cluster needs its API. A port-forward and the kubelet's probes are not pod traffic and still reach it. |
 | `seed/` | Two of the three demo integrations; the third is `examples/orders.dil`. |
-| `../scripts/cluster-up` | Creates the cluster, builds and loads both images, makes the workbench token, applies `kind/open/`, waits for the Factory, starts the forward. |
+| `../scripts/cluster-up` | Creates the cluster, makes the workbench token, applies `kind/open/` (or with `-Dev` builds and loads both images and applies `kind/dev/`), waits for the Factory, starts the forward. |
 | `../scripts/cluster-forward` | The forward to `127.0.0.1:18080`, which starts `kubectl port-forward` again whenever the Factory's pod is replaced. `cluster-up` runs it in the background and keeps its process id in `aif-cluster-forward.pid` in the temporary directory; the forward removes that file when it ends, and the scripts stop a process only when its command line names the forward. Its log is next to it, kept under 1 MiB (the one before is `.1`). |
 | `../scripts/cluster-seed` | Creates and plays the demo integrations through the API. |
 | `../scripts/cluster-down` | Stops the forward, deletes the cluster. |
@@ -112,11 +125,12 @@ and finds it again by its labels (`aif.dev/managed-by: aif`).
   aif` (or `-c workbench`); a runtime: `kubectl --context kind-aif -n aif
   logs deploy/aif-<id>`. Why a pod does not start: `kubectl --context
   kind-aif -n aif get events --sort-by=.lastTimestamp`.
-- **A new DIF:** `cluster-up` rebuilds and loads `dif:dev`, but runtime pods
-  that run keep the image they started with (the tag does not change) until
-  they are replaced: by a deploy, a scale up, or `kubectl --context kind-aif
-  -n aif rollout restart deploy/aif-<id>`. The workbench is in the Factory's
-  pod and is restarted with it.
+- **A new DIF:** a new release of the manifests names a new
+  `ghcr.io/skin27/dif` tag; runtime pods that run keep the image they started
+  with until they are replaced: by a deploy, a scale up, or `kubectl
+  --context kind-aif -n aif rollout restart deploy/aif-<id>`. The same holds
+  for `cluster-up -Dev`, which rebuilds and loads `dif:dev` under the same
+  tag. The workbench is in the Factory's pod and is restarted with it.
 - **The workbench token** is made once and kept. To change it: `kubectl
   --context kind-aif -n aif delete secret aif-workbench-token`, then
   `cluster-up` again.

@@ -1,0 +1,28 @@
+# The Factory of the local kind cluster on images built from source:
+# deploy/kind/open with aif:dev and dif:dev in place of the released images.
+# scripts/cluster-up applies this when it builds (-Dev, AIF_DEV=1):
+#
+#   kubectl --context kind-aif apply -k deploy/kind/dev
+#
+# The images are loaded into the nodes (kind load docker-image), never pulled.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../open
+
+# The containers aif and workbench.
+images:
+  - name: ghcr.io/skin27/aif
+    newName: aif
+    newTag: dev
+  - name: ghcr.io/skin27/dif
+    newName: dif
+    newTag: dev
+
+patches:
+  # The runtime pods' image is a value, not an image field: set it apart.
+  - path: runtime-image.yaml
+    target:
+      kind: Deployment
+      name: aif-factory

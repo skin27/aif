@@ -52,8 +52,9 @@ spec:
           type: RuntimeDefault
       containers:
         - name: aif
-          image: aif:dev
-          # The image is loaded into the cluster (kind load), never pulled.
+          # The release this manifest belongs to. deploy/kind/dev replaces it
+          # (and the DIF image below) with images built from source.
+          image: ghcr.io/skin27/aif:0.4.0
           imagePullPolicy: IfNotPresent
           # The entrypoint is `aif serve`; these are its options.
           args:
@@ -84,9 +85,10 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
-            # The image of every runtime pod, loaded into kind like this one.
+            # The image of every runtime pod: the workers. The DIF release
+            # this AIF release is tested with, the same as the workbench's.
             - name: AIF_RUNTIME_IMAGE
-              value: dif:dev
+              value: ghcr.io/skin27/dif:0.1.0
             # Runtime pods are reached by their pod IP on port 9090 (the
             # default in a pod).
             - name: AIF_MONITOR_ACCESS
@@ -197,7 +199,7 @@ spec:
         # A plain second container, not a native sidecar (an init container
         # with restartPolicy Always), which needs Kubernetes 1.29 or later.
         - name: workbench
-          image: dif:dev
+          image: ghcr.io/skin27/dif:0.1.0
           imagePullPolicy: IfNotPresent
           args:
             - run

@@ -20,3 +20,5 @@ docs
 e2e
 deploy
 scripts
+# ...but the demo integrations of the standalone image.
+!deploy/seed

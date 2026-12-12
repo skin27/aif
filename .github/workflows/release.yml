@@ -1,0 +1,111 @@
+# A tag v* releases AIF: the checks (ci.yml), then the images for linux/amd64
+# and linux/arm64 on ghcr.io, then the GitHub release with what the README's
+# quick starts download:
+#
+#   ghcr.io/skin27/aif             the Factory, for Kubernetes (deploy/k8s)
+#   ghcr.io/skin27/aif-standalone  the Factory with dif, for compose.yaml
+#   compose.yaml                   AIF on one machine
+#   aif-open.yaml                  AIF in a cluster, open mode (deploy/kind/open)
+#   aif.yaml                       AIF in a cluster, oidc mode (deploy/k8s)
+#
+# The version is written in compose.yaml and deploy/k8s/factory.yaml; the
+# release refuses a tag that does not match them. Only the workflow's own
+# GITHUB_TOKEN is used.
+#
+#   git tag v0.4.0 && git push origin v0.4.0
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  versions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: The tag matches the files
+        run: |
+          v=${GITHUB_REF_NAME#v}
+          grep -q "image: ghcr.io/skin27/aif:$v\$" deploy/k8s/factory.yaml ||
+            { echo "deploy/k8s/factory.yaml does not run ghcr.io/skin27/aif:$v"; exit 1; }
+          grep -q "aif-standalone:\${AIF_VERSION:-$v}" compose.yaml ||
+            { echo "compose.yaml does not default to $v"; exit 1; }
+          dif=$(sed -n 's|^ARG DIF_IMAGE=||p' Dockerfile)
+          grep -q "$dif" deploy/k8s/factory.yaml ||
+            { echo "deploy/k8s/factory.yaml does not run $dif, the DIF of the Dockerfile"; exit 1; }
+
+  check:
+    needs: versions
+    uses: ./.github/workflows/ci.yml
+
+  images:
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: factory
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/skin27/aif
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+      - id: standalone
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/skin27/aif-standalone
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+      - name: The Factory
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: factory
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.factory.outputs.tags }}
+          labels: ${{ steps.factory.outputs.labels }}
+          build-args: VERSION=${{ steps.factory.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: The standalone Factory
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: standalone
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.standalone.outputs.tags }}
+          labels: ${{ steps.standalone.outputs.labels }}
+          build-args: VERSION=${{ steps.standalone.outputs.version }}
+          cache-from: type=gha
+
+  release:
+    needs: images
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: The manifests
+        run: |
+          kubectl kustomize deploy/kind/open >aif-open.yaml
+          kubectl kustomize deploy/k8s >aif.yaml
+      - name: The release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=
+          case "$GITHUB_REF_NAME" in *-*) prerelease=--prerelease ;; esac
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes $prerelease \
+            compose.yaml aif-open.yaml aif.yaml
