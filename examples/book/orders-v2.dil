@@ -1,0 +1,79 @@
+# Integration Language Design 6.3, version 2 of orders.dil: the priority desk
+# parks a rush order nobody approved on the queue orders.review, where the
+# review flow logs it, instead of failing it. Deployed over version 1 in AIF,
+# it shows a version diff, a rollout and a rollback.
+#
+# intake makes an order every two seconds. Every fifth order is a rush order
+# (priority high) and goes to the priority desk; the others go straight to
+# fulfilment. The desk only passes an order that a person approved (the header
+# approved is yes), so every rush order fails there: Trace mode shows where and
+# why, and a replay with approved=yes completes it. fulfil prices the order
+# over a flow link and logs it.
+
+flow intake(name: "Order intake") {
+  timer:orders(period: 2000) as tick
+    -> setbody(language: "simple", expression: `{"orderId":"PO-${body}","customer":"ACME","seq":${body},"lines":[{"sku":"BOOK-1","qty":2},{"sku":"PEN-2","qty":10}]}`) as make-order
+    -> setheader(name: "orderId", language: "simple", value: "${jq('.orderId')}") as extract-id
+    -> setheader(name: "priority", language: "simple", value: "${jq('if .seq % 5 == 0 then \"high\" else \"normal\" end')}") as extract-priority
+    -> content as by-priority {
+         when simple "${header.priority} == 'high'" -> queue:orders.priority as expedite
+         otherwise -> queue:fulfil as to-fulfil
+       }
+}
+
+flow priority-desk(name: "Priority desk") {
+  queue:orders.priority as next
+    -> simplevalidator(expression: "${header.approved} == 'yes'") as approve
+         catch { queue:orders.review as park }
+    -> queue:fulfil as to-fulfil
+}
+
+flow review(name: "Review rush orders") {
+  queue:orders.review as next
+    -> log(showBody: true) as done
+}
+
+flow fulfil(name: "Fulfil orders") {
+  queue:fulfil as next
+    -> flowlink(targetFlowId: "price") as ask-price
+    -> log(showBody: true, showHeaders: false) as done
+}
+
+flow price(name: "Price an order") {
+  flowlink as in
+    -> setbody(language: "simple", expression: `{"orderId":"${header.orderId}","units":${jq('[.lines[].qty] | add')}}`) as total
+}
+
+test "a normal order goes to fulfilment" {
+  flow: "intake"
+  input: {body: "3"}
+  mocks: [{step: "to-fulfil", called: 1}, {step: "expedite", called: 0}]
+  expect: {status: "ok", headers: {orderId: "PO-3", priority: "normal"}}
+}
+
+test "every fifth order is a rush order" {
+  flow: "intake"
+  input: {body: "5"}
+  mocks: [{step: "expedite", called: 1}, {step: "to-fulfil", called: 0}]
+  expect: {status: "ok", headers: {orderId: "PO-5", priority: "high"}}
+}
+
+test "the desk parks an order nobody approved" {
+  flow: "priority-desk"
+  input: {body: `{"orderId":"PO-5"}`, headers: {orderId: "PO-5", priority: "high"}}
+  mocks: [{step: "to-fulfil", called: 0}, {step: "park", called: 1}]
+  expect: {status: "handled"}
+}
+
+test "the desk passes an approved order" {
+  flow: "priority-desk"
+  input: {body: `{"orderId":"PO-5"}`, headers: {orderId: "PO-5", priority: "high", approved: "yes"}}
+  mocks: [{step: "to-fulfil", called: 1}]
+  expect: {status: "ok"}
+}
+
+test "fulfilment counts the units" {
+  flow: "price"
+  input: {body: `{"orderId":"PO-3","lines":[{"sku":"BOOK-1","qty":2},{"sku":"PEN-2","qty":10}]}`, headers: {orderId: "PO-3"}}
+  expect: {status: "ok", body: `{"orderId":"PO-3","units":12}`}
+}
