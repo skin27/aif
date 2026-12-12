@@ -150,6 +150,17 @@
 		return element?.dataset.id;
 	}
 
+	// While a fit runs, the wheel is the canvas's own: a wheel would stop the
+	// fit's animation where it is, and the canvas would settle with its nodes
+	// off screen. The wheel that zoomed into a flow often goes on for a moment
+	// after the flow's canvas opened (a trackpad's momentum), and it must not
+	// spoil that canvas's first fit.
+	function wheel(event: WheelEvent) {
+		if (settled) return;
+		event.preventDefault();
+		event.stopPropagation();
+	}
+
 	function dblclick(event: MouseEvent) {
 		const id = nodeIdOf(event.target);
 		if (id) void drill(id);
@@ -166,7 +177,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="canvas" data-testid={testid} data-laid-out={laidOut ? '' : undefined} data-settled={settled ? '' : undefined} ondblclick={dblclick} onkeydown={keydown}>
+<div class="canvas" data-testid={testid} data-laid-out={laidOut ? '' : undefined} data-settled={settled ? '' : undefined} onwheelcapture={wheel} ondblclick={dblclick} onkeydown={keydown}>
 	{#if failure}
 		<p class="note" role="alert">The layout failed: {failure}</p>
 	{/if}

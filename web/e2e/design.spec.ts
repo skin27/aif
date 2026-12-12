@@ -90,6 +90,9 @@ test.describe('the canvases', () => {
 			await page.mouse.wheel(0, -240);
 			await page.waitForTimeout(60);
 		}
+		// The wheel goes on for a moment after the flow opened, as a trackpad's
+		// does: it must not stop the new canvas's first fit halfway.
+		await page.mouse.wheel(0, -240);
 
 		await expect(page).toHaveURL(/\/i\/orders\/f\/review$/);
 		await canvasReady(page, 'flow');
