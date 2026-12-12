@@ -172,13 +172,26 @@ export function replayable(message: TraceMessage): boolean {
 }
 
 /**
+ * Whether a name is the message's id or its metadata, which a correction
+ * neither sets nor removes: `Message-Id`, `body` (replaced on its own), and
+ * DIF's metadata (keys that start with `metadata.`, as DIF's
+ * `message.IsMetadata` says).
+ */
+export function isMetadata(name: string): boolean {
+	const lower = name.trim().toLowerCase();
+	return lower === 'message-id' || lower === 'body' || lower.startsWith('metadata.');
+}
+
+/**
  * The headers a correction may start from: those that are text or a number,
- * neither masked nor left out nor cut. A masked header is never offered:
- * `***` is not its value.
+ * neither masked nor left out nor cut, nor the message's id or metadata (DIF's
+ * history lists `Message-Id` among the headers). A masked header is never
+ * offered: `***` is not its value.
  */
 export function editableHeaders(message: TraceMessage): Record<string, string> {
 	const out: Record<string, string> = {};
 	for (const row of headerRows(message)) {
+		if (isMetadata(row.name)) continue;
 		if (row.masked || row.incomplete || row.cut || row.value === undefined) continue;
 		if (row.type !== 'text' && row.type !== 'number' && row.type !== 'boolean') continue;
 		out[row.name] = row.value;
@@ -190,7 +203,8 @@ export function editableHeaders(message: TraceMessage): Record<string, string> {
 export function lockedHeaders(message: TraceMessage): { name: string; why: string }[] {
 	const out: { name: string; why: string }[] = [];
 	for (const row of headerRows(message)) {
-		if (row.masked) out.push({ name: row.name, why: 'masked: its value is not known here; it can be removed or set anew' });
+		if (isMetadata(row.name)) out.push({ name: row.name, why: "the message's id or metadata: a replay keeps it" });
+		else if (row.masked) out.push({ name: row.name, why: 'masked: its value is not known here; it can be removed or set anew' });
 		else if (row.incomplete) out.push({ name: row.name, why: 'left out by the history' });
 		else if (row.cut) out.push({ name: row.name, why: 'cut in the answer' });
 		else if (row.type === 'map' || row.type === 'list' || row.type === 'null') out.push({ name: row.name, why: `a ${row.type}, which a correction cannot set` });

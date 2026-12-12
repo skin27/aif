@@ -7,7 +7,9 @@
 
 import { ApiError, type Api } from '../api/client.ts';
 import type { Problem, ReplayReport, ReplayRequest, TraceMessage } from '../api/types.ts';
-import { MASKED, editableBody, editableHeaders, headerRows } from './message.ts';
+import { MASKED, editableBody, editableHeaders, headerRows, isMetadata } from './message.ts';
+
+export { isMetadata };
 
 export type ReplayApi = Pick<Api, 'replayTrace'>;
 
@@ -32,16 +34,6 @@ export const MOST_HEADERS = 50;
 export const MOST_BODY_BYTES = 4 * 1024 * 1024;
 /** How long the Factory waits for the outcome of a replay, in milliseconds. */
 export const REPLAY_WAIT_MS = 30_000;
-/**
- * Whether a name is the message's id or its metadata, which a correction
- * neither sets nor removes: `Message-Id`, `body` (replaced on its own), and
- * DIF's metadata (keys that start with `metadata.`, as DIF's
- * `message.IsMetadata` says).
- */
-export function isMetadata(name: string): boolean {
-	const lower = name.trim().toLowerCase();
-	return lower === 'message-id' || lower === 'body' || lower.startsWith('metadata.');
-}
 
 export interface ReplayErrors {
 	/** Per header row key. */

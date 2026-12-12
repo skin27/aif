@@ -45,6 +45,18 @@ describe('the headers of a message', () => {
 		expect(editableHeaders(message({ masked: [] }))).not.toHaveProperty('Authorization');
 		expect(lockedHeaders(input).map((locked) => locked.name)).toEqual(['Authorization', 'tags', 'X-Attachment']);
 	});
+
+	it("never offer the message's id or metadata to edit, as DIF's history lists them among the headers", () => {
+		const input = message({
+			headers: { 'Message-Id': 'm-1', 'Correlation-Id': 'm-1', 'metadata.trail': 'flow:a', orderId: 'PO-5' },
+			masked: []
+		});
+		expect(editableHeaders(input)).toEqual({ 'Correlation-Id': 'm-1', orderId: 'PO-5' });
+		expect(lockedHeaders(input)).toEqual([
+			{ name: 'Message-Id', why: "the message's id or metadata: a replay keeps it" },
+			{ name: 'metadata.trail', why: "the message's id or metadata: a replay keeps it" }
+		]);
+	});
 });
 
 describe('the body of a message', () => {
